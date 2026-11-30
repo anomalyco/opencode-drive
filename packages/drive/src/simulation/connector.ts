@@ -170,8 +170,9 @@ export const ui = Effect.fn("SimulationConnector.ui")(function* (
   const rpc = yield* RpcClient.make(UiRpcs).pipe(
     Effect.provideService(RpcClient.Protocol, protocol),
   )
-  const optional: ReadonlyArray<FrontendProtocol.Capability> = [
+  const optional: ReadonlyArray<Handshake.Capability> = [
     "ui.snapshot", "ui.click.semantic", "ui.mouse", "ui.recording.pointer",
+    ...FrontendProtocol.ImageCapabilities,
   ]
   const required = FrontendProtocol.Capabilities.filter((capability) => !optional.includes(capability))
   const compatibility = yield* negotiate(

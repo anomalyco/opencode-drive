@@ -611,6 +611,50 @@ export default defineScript({
 Desktop runs with an isolated profile and never touches your installed app's
 data.
 
+Set `launch: "gui-rune"` to drive the Rune desktop app
+([`anomalyco/rune-desktop`](https://github.com/anomalyco/rune-desktop)) headless.
+Drive starts the shared server, launches Rune with no window against it, and
+connects to Rune's simulation UI endpoint, so `run` gets a normal `ui`: `type`,
+`press`, `submit`, `click` (by element or semantic node), `mouse`, `resize`,
+`state`, `snapshot` (Rune's element tree: ids, roles, labels, bounds),
+`waitFor` and `getNode`. `ui.screenshot` saves Rune's own pixels, rendered
+offscreen, through the protocol's `ui.capture.image`. Coordinates and sizes are
+logical points rather than terminal cells. `tui` and `gui` are undefined.
+
+```ts
+import { Effect } from "effect"
+import { defineScript, Llm } from "opencode-drive"
+
+export default defineScript({
+  launch: "gui-rune",
+  rune: { viewport: { width: 1280, height: 800 }, scale: 2, theme: "dark" },
+  run: ({ ui, llm }) =>
+    Effect.gen(function* () {
+      yield* llm.queue(Llm.text("Hello from Rune"))
+      yield* ui.submit("Say hello")
+      yield* ui.waitFor("Hello from Rune")
+      yield* ui.screenshot("hello")
+    }),
+})
+```
+
+Pick the app with `--rune <path>` (an `opencode-desktop` executable, or a
+rune-desktop checkout that Drive builds with `cargo build -p opencode-desktop`),
+`rune.binary`, `rune.dev`, or `OPENCODE_DRIVE_RUNE`:
+
+```sh
+opencode-drive start --name rune --script ./rune.ts --rune ~/rune-desktop
+```
+
+Rune connects with the server's credential, runs in folders of its own under the
+run's artifacts (`RUNE_DIRS_ROOT`), skips onboarding and opens a new session in
+the script's project with its composer focused before `run` starts. On Linux
+it renders with Mesa's lavapipe (`VK_ICD_FILENAMES`) unless that variable is
+already set, so it needs no GPU or display. Captures land moving animations
+first, so screenshots are repeatable apart from looping indicators and
+run-specific text such as the artifacts path. Recording (`--record`,
+`ui.recording.finish`) is not available for Rune yet.
+
 Set `launch: "manual"` to launch the shared OpenCode server and every TUI
 explicitly:
 

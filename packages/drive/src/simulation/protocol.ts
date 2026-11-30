@@ -127,6 +127,14 @@ export namespace Frontend {
   ] as const satisfies ReadonlyArray<Handshake.Capability>
   export type Capability = typeof Capabilities[number]
 
+  /**
+   * Capabilities a frontend that draws pixels rather than terminal cells (OpenCode in Rune) adds to
+   * `Capabilities`. Such a frontend takes coordinates and sizes (`ui.mouse`, `ui.click`,
+   * `ui.resize`, `Element`) in logical points where a terminal takes cells.
+   */
+  export const ImageCapabilities = ["ui.capture.image"] as const satisfies ReadonlyArray<Handshake.Capability>
+  export type ImageCapability = typeof ImageCapabilities[number]
+
   export const KeyModifiers = Schema.Struct({
     ctrl: Schema.optional(Schema.Boolean),
     shift: Schema.optional(Schema.Boolean),
@@ -303,6 +311,18 @@ export namespace Frontend {
   export interface CapturedFrame
     extends Schema.Schema.Type<typeof CapturedFrame> {}
 
+  /** `ui.capture.image`: the frontend's frame as an image, `width` by `height` device pixels. */
+  export const CapturedImageFrame = Schema.Struct({
+    format: Schema.Literal("png"),
+    width: Schema.Int.check(Schema.isGreaterThan(0)),
+    height: Schema.Int.check(Schema.isGreaterThan(0)),
+    /** Device pixels per logical point. */
+    scale: Schema.Number.check(Schema.isGreaterThan(0)),
+    data: Schema.String.check(Schema.isBase64()),
+  })
+  export interface CapturedImageFrame
+    extends Schema.Schema.Type<typeof CapturedImageFrame> {}
+
   export const RecordingFinish = Schema.String
   export type RecordingFinish = Schema.Schema.Type<typeof RecordingFinish>
 
@@ -407,6 +427,10 @@ export namespace Frontend {
     Schema.Struct({
       ...JsonRpc.RequestFields,
       method: Schema.Literal("ui.capture"),
+    }),
+    Schema.Struct({
+      ...JsonRpc.RequestFields,
+      method: Schema.Literal("ui.capture.image"),
     }),
   ])
   export type Request = Schema.Schema.Type<typeof Request>

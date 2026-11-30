@@ -20,6 +20,7 @@ const commandInfo = {
   "ui.resize": true,
   "ui.screenshot": "optional",
   "ui.capture": false,
+  "ui.capture.image": false,
   "ui.state": false,
   "ui.snapshot": false,
   "ui.matches": true,
@@ -214,6 +215,8 @@ function dispatch(
       return connection.rpc["ui.resize"](request.params)
     case "ui.capture":
       return connection.rpc["ui.capture"]()
+    case "ui.capture.image":
+      return OpenCodeUi.make(connection).captureImage()
     case "ui.state":
       return connection.rpc["ui.state"]()
     case "ui.snapshot":

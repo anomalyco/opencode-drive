@@ -11,7 +11,7 @@ import {
 import { Frontend } from "../client/protocol.js"
 import type { SimulationRequestError } from "../simulation/rpc.js"
 import { mediaDirectory } from "../instance/media.js"
-import { renderScreenshot } from "./screenshot.js"
+import { renderScreenshot, writeScreenshot } from "./screenshot.js"
 import {
   appendKeypress,
   formatArrow,
@@ -98,7 +98,7 @@ export class UiNodeAmbiguousError extends Schema.TaggedError<UiNodeAmbiguousErro
 export class UiCapabilityError extends Schema.TaggedError<UiCapabilityError>()(
   "UiCapabilityError",
   {
-    capability: Schema.Literals(["ui.snapshot", "ui.click.semantic", "ui.mouse"]),
+    capability: Schema.Literals(["ui.snapshot", "ui.click.semantic", "ui.mouse", "ui.capture.image"]),
     message: Schema.String,
   },
 ) {}
@@ -158,6 +158,8 @@ export interface Ui {
   readonly state: () => Effect.Effect<Frontend.State, OperationError>
   readonly snapshot: () => Effect.Effect<Frontend.SemanticSnapshot, SemanticOperationError>
   readonly capture: () => Effect.Effect<Frontend.CapturedFrame, OperationError>
+  /** The frontend's pixels, from an endpoint with `ui.capture.image` (OpenCode in Rune). */
+  readonly captureImage: () => Effect.Effect<Frontend.CapturedImageFrame, OperationError | UiCapabilityError>
   readonly matches: (text: string) => Effect.Effect<boolean, OperationError>
   readonly screenshot: (
     name?: string,
@@ -227,6 +229,7 @@ export const transform = (ui: Ui, apply: Transform): Ui => ({
   state: () => apply(ui.state()),
   snapshot: () => apply(ui.snapshot()),
   capture: () => apply(ui.capture()),
+  captureImage: () => apply(ui.captureImage()),
   matches: (text) => apply(ui.matches(text)),
   screenshot: (name) => apply(ui.screenshot(name)),
   type: (text) => apply(ui.type(text)),
@@ -314,10 +317,31 @@ export const make = (connection: UiConnection, options?: Options): Control => {
   const capture = Effect.fn("Ui.capture")(() =>
     call("capture", rpc["ui.capture"]()),
   )
+  const capturesImages = supportsCapability(connection.compatibility, "ui.capture.image")
+  const captureImage = Effect.fn("Ui.captureImage")(function* () {
+    if (!capturesImages)
+      return yield* Effect.fail(new UiCapabilityError({
+        capability: "ui.capture.image",
+        message: "ui.capture.image is not available on this OpenCode endpoint",
+      }))
+    return yield* call("captureImage", rpc["ui.capture.image"]())
+  })
   const matches = Effect.fn("Ui.matches")((text: string) =>
     read("matches", rpc["ui.matches"]({ text })),
   )
   const screenshot = Effect.fn("Ui.screenshot")(function* (name?: string) {
+    // A pixel frontend's screenshot is its own frame, as it drew it.
+    if (capturesImages) {
+      const image = yield* call("captureImage", rpc["ui.capture.image"]())
+      return yield* Effect.tryPromise({
+        try: () => writeScreenshot(Buffer.from(image.data, "base64"), options?.screenshotDirectory ?? mediaDirectory(), name),
+        catch: (cause) =>
+          new UiScreenshotError({
+            cause,
+            message: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+    }
     const frame = yield* capture()
     const keys = options?.keypressTimeline
       ? yield* Effect.promise(() => loadRecentKeypresses(options.keypressTimeline!))
@@ -683,6 +707,7 @@ export const make = (connection: UiConnection, options?: Options): Control => {
     state,
     snapshot,
     capture,
+    captureImage,
     matches,
     screenshot,
     finishRecording,

@@ -134,6 +134,10 @@ const startCommand = Command.make(
       Flag.optional,
       Flag.withDescription("Path to an OpenCode development checkout"),
     ),
+    rune: Flag.String("rune").pipe(
+      Flag.optional,
+      Flag.withDescription("For a gui-rune script: an opencode-desktop executable, or a rune-desktop checkout to build"),
+    ),
   },
   (config) =>
     executeEffect(
@@ -239,6 +243,7 @@ function toStartOptions(
     readonly keypressOverlay: boolean
     readonly pointerOverlay: boolean
     readonly dev: Option.Option<string>
+    readonly rune: Option.Option<string>
   },
   commands: ReadonlyArray<DriveCommand>,
   app: ReadonlyArray<string>,
@@ -258,6 +263,7 @@ function toStartOptions(
     keypressOverlay: config.keypressOverlay,
     pointerOverlay: config.pointerOverlay,
     dev: Option.getOrUndefined(config.dev),
+    rune: Option.getOrUndefined(config.rune),
     command: app,
   }
   if (options.dev !== undefined && app.length > 0)
@@ -266,6 +272,8 @@ function toStartOptions(
     throw new Error("--keypress-overlay requires --record")
   if (options.pointerOverlay && !options.record)
     throw new Error("--pointer-overlay requires --record")
+  if (options.rune !== undefined && options.script === undefined)
+    throw new Error("--rune requires a gui-rune --script")
   return options
 }
 

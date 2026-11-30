@@ -1033,6 +1033,13 @@ describe("opencode-drive", () => {
     )
     const gui = spawn(["check", join(directory, "gui.ts")], root)
     expect(await gui.exited).toBe(0)
+
+    await Bun.write(
+      join(directory, "gui-rune.ts"),
+      'import { defineScript, Effect } from "opencode-drive"\nexport default defineScript({ launch: "gui-rune", rune: { binary: "opencode-desktop", viewport: { width: 1280, height: 800 }, scale: 2, theme: "light" }, run: ({ ui }) => ui.submit("Hello").pipe(Effect.andThen(ui.screenshot("rune")), Effect.asVoid) })\n',
+    )
+    const rune = spawn(["check", join(directory, "gui-rune.ts")], root)
+    expect(await rune.exited).toBe(0)
   }, 60_000)
 
   test("runs a script imported from the Drive source checkout", async () => {

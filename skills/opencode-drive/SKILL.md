@@ -178,7 +178,8 @@ yield* llm.serve((_request, index) =>
 Use the capability names literally: `opencode` is the generated OpenCode SDK,
 `tui` is the primary frontend process, `ui` is `tui.ui`, `tuis` launches
 additional frontend processes, and `gui` is the OpenCode Desktop window in
-`launch: "gui"` scripts. `environment` holds the variables that point any
+`launch: "gui"` scripts (in `launch: "gui-rune"` scripts `ui` is the Rune
+app's). `environment` holds the variables that point any
 other process, such as `opencode run` or an SDK script, at the isolated
 OpenCode; spread it over `process.env` and use `directory` as the working
 directory.
@@ -546,6 +547,49 @@ when the script ends; do not call `gui.close()`.
 Cancellation uses Effect interruption. Interrupting the script or an
 operation's fiber interrupts in-flight work and runs scoped finalizers; do not
 introduce `AbortSignal` or Promise cancellation wrappers.
+
+
+### Rune desktop
+
+Set `launch: "gui-rune"` to drive the Rune desktop app (`anomalyco/rune-desktop`)
+headless. Drive starts the shared server, launches Rune with no window against
+it, and connects to Rune's simulation UI endpoint, so `run` gets a normal `ui`
+(`tui` and `gui` are `undefined`). Coordinates and sizes are points, not cells.
+`ui.snapshot()` is Rune's element tree (ids are element keys, else paths; roles
+and labels as a screen reader gets them), so prefer `ui.getNode({ role, label })`
+and `ui.click(node)` over coordinates. `ui.screenshot(name)` saves Rune's own
+pixels (`ui.capture.image`); `ui.capture()` is only a text approximation.
+
+```ts
+import { Effect } from "effect"
+import { defineScript, Llm } from "opencode-drive"
+
+export default defineScript({
+  launch: "gui-rune",
+  rune: { viewport: { width: 1280, height: 800 }, scale: 2, theme: "dark" },
+  project: { git: true, files: { "README.md": "# Fixture\n" } },
+  run: ({ ui, llm }) =>
+    Effect.gen(function* () {
+      yield* llm.queue(Llm.reasoning("Checking"), Llm.text("Hello from Rune"))
+      yield* ui.submit("Say hello")
+      yield* ui.waitFor("Hello from Rune")
+      const copy = yield* ui.getNode({ role: "button", label: "Copy response" })
+      yield* ui.screenshot("hello")
+      yield* ui.click(copy)
+    }),
+})
+```
+
+```bash
+# A built app, or a rune-desktop checkout Drive builds first (cargo build -p opencode-desktop)
+opencode-drive start --name rune --script ./rune.ts --rune ~/projects/rune-desktop
+```
+
+`rune.binary`/`rune.dev` or `OPENCODE_DRIVE_RUNE` pick the app without
+`--rune`. Rune starts in a new session of the script's project with its
+composer focused. On Linux it renders with lavapipe unless `VK_ICD_FILENAMES`
+is set. Reply text may wrap paths in Unicode isolates; `ui.waitFor(text)`
+ignores them. Recording is not available for Rune yet.
 
 ## Prepare An Instance
 

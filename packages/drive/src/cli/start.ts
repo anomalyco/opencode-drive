@@ -69,16 +69,21 @@ const startScoped = Effect.fn("DriveCli.startScoped")(function* (options: StartO
         Effect.tap(() => Effect.sync(() => logSuccess(`loading script ${scriptModule}`))),
       )
     : undefined
-  const script = loadedScript && (options.keypressOverlay || options.pointerOverlay)
+  if (options.rune !== undefined && loadedScript !== undefined && (!("launch" in loadedScript) || loadedScript.launch !== "gui-rune"))
+    return yield* Effect.fail(new Error("--rune requires a script with launch: \"gui-rune\""))
+  const withRune = options.rune !== undefined && loadedScript !== undefined && "launch" in loadedScript && loadedScript.launch === "gui-rune"
+    ? { ...loadedScript, rune: { ...loadedScript.rune, binary: undefined, dev: options.rune } }
+    : loadedScript
+  const script = withRune && (options.keypressOverlay || options.pointerOverlay)
     ? {
-        ...loadedScript,
+        ...withRune,
         tui: {
-          ...loadedScript.tui,
+          ...withRune.tui,
           ...(options.keypressOverlay ? { keypressOverlay: true } : {}),
           ...(options.pointerOverlay ? { pointerOverlay: true } : {}),
         },
       }
-    : loadedScript
+    : withRune
   if (script && "launch" in script && options.record) {
     return yield* Effect.fail(new Error(`--record is not supported when launch is ${script.launch}`))
   }

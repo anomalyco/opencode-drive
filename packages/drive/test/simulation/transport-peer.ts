@@ -45,13 +45,14 @@ export function startTransportPeer(
             protocolVersion: 1,
             role: params.expectedRole,
             server: { name: "opencode", version: "test" },
+            // A terminal frontend by default: it captures cells, not images.
             capabilities: options?.capabilities?.([
               ...params.requiredCapabilities,
               ...params.optionalCapabilities,
             ]) ?? [
               ...params.requiredCapabilities,
               ...params.optionalCapabilities,
-            ],
+            ].filter((capability) => capability !== "ui.capture.image"),
           })
           return
         }

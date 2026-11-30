@@ -231,6 +231,41 @@ describe("OpenCodeUi", () => {
     })
   })
 
+  it.live("saves a pixel frontend's ui.capture.image PNG as its screenshot", () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+    const peer = startTransportPeer(
+      ({ request, socket }) => sendResult(socket, request, { format: "png", width: 1, height: 1, scale: 2, data: png }),
+      { capabilities: (offered) => offered },
+    )
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const directory = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "opencode-drive-pixel-screenshot-")))
+      yield* Effect.addFinalizer(() => Effect.promise(() => rm(directory, { recursive: true, force: true })))
+      const connection = yield* SimulationConnector.ui(peer.url)
+      const ui = OpenCodeUi.make(connection, { screenshotDirectory: directory })
+      const path = yield* ui.screenshot("rune")
+
+      expect(path).toBe(join(directory, "rune.png"))
+      expect(Buffer.from(yield* Effect.promise(() => Bun.file(path).arrayBuffer()))).toEqual(Buffer.from(png, "base64"))
+      expect((yield* ui.captureImage()).scale).toBe(2)
+      expect(peer.received.map(({ request }) => request.method)).toEqual(["ui.capture.image", "ui.capture.image"])
+    })
+  })
+
+  it.live("refuses ui.capture.image on a terminal endpoint without asking it", () => {
+    const peer = startTransportPeer(({ request, socket }) => sendResult(socket, request, frame))
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const connection = yield* SimulationConnector.ui(peer.url)
+      const error = yield* Effect.flip(OpenCodeUi.make(connection).captureImage())
+
+      expect(error).toMatchObject({ _tag: "UiCapabilityError", capability: "ui.capture.image" })
+      expect(peer.received).toEqual([])
+    })
+  })
+
   it.live("composites captured terminal images into screenshots", () => {
     const imageFrame = {
       ...frame,

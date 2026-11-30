@@ -49,6 +49,7 @@ export const UiRpcs = RpcGroup.make(
   request("ui.state", { success: Frontend.State }),
   request("ui.snapshot", { success: Frontend.SemanticSnapshot }),
   request("ui.capture", { success: Frontend.CapturedFrame }),
+  request("ui.capture.image", { success: Frontend.CapturedImageFrame }),
   request("ui.matches", {
     payload: Frontend.MatchesParams,
     success: Frontend.Matches,

@@ -15,6 +15,8 @@ export interface StartOptions {
   readonly keypressOverlay: boolean
   readonly pointerOverlay?: boolean
   readonly dev?: string
+  /** A gui-rune script's Rune: an `opencode-desktop` executable or a rune-desktop checkout. */
+  readonly rune?: string
   readonly command: ReadonlyArray<string>
 }
 
