@@ -18,5 +18,5 @@ export type ScopedIsRunnable = Assert<Equal<Effect.Services<Scoped>, never>>
 declare const driver: OpenCodeDriver.Driver
 export type PrimaryUiIsCanonical = Assert<Equal<typeof driver.ui, typeof driver.tui.ui>>
 export type AdditionalUiIsCanonical = Assert<
-  Equal<Effect.Success<ReturnType<typeof driver.tuis.launch>>["ui"], OpenCodeDriver.Ui>
+  Equal<Effect.Success<ReturnType<typeof driver.tuis.launch>>["ui"], OpenCodeDriver.TerminalUi>
 >

@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { Frontend } from "opencode-drive/client"
+import { Terminal } from "opencode-drive/client"
 import { Patterns, ScreenCategories, States, Surfaces } from "./dsl"
 
 const Slug = Schema.NonEmptyString.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/))
@@ -88,7 +88,7 @@ export interface Flow extends Schema.Schema.Type<typeof Flow> {}
 
 export const FrameArtifact = Schema.Struct({
   format: Schema.Literal("opencode-terminal-frame-v1"),
-  ...Frontend.CapturedFrame.fields,
+  ...Terminal.CapturedFrame.fields,
   cols: PositiveInt,
   rows: PositiveInt,
 })
