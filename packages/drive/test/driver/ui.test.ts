@@ -231,38 +231,96 @@ describe("OpenCodeUi", () => {
     })
   })
 
-  it.live("saves a pixel frontend's ui.capture.image PNG as its screenshot", () => {
+  it.live("saves an image frontend's ui.captureImage PNG as its screenshot", () => {
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
     const peer = startTransportPeer(
       ({ request, socket }) => sendResult(socket, request, { format: "png", width: 1, height: 1, scale: 2, data: png }),
-      { capabilities: (offered) => offered },
+      { surface: "image" },
     )
 
     return Effect.gen(function* () {
       yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
       const directory = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "opencode-drive-pixel-screenshot-")))
       yield* Effect.addFinalizer(() => Effect.promise(() => rm(directory, { recursive: true, force: true })))
-      const connection = yield* SimulationConnector.ui(peer.url)
-      const ui = OpenCodeUi.make(connection, { screenshotDirectory: directory })
+      const connection = yield* SimulationConnector.ui(peer.url, { surface: "image" })
+      expect(connection.surface).toBe("image")
+      expect(SimulationConnector.supportsUiCapability(connection, "ui.captureImage")).toBe(true)
+      expect(SimulationConnector.supportsUiCapability(connection, "ui.capture")).toBe(false)
+      const ui = OpenCodeUi.makeImage(connection, { screenshotDirectory: directory })
+      expect("capture" in ui).toBe(false)
       const path = yield* ui.screenshot("rune")
 
       expect(path).toBe(join(directory, "rune.png"))
       expect(Buffer.from(yield* Effect.promise(() => Bun.file(path).arrayBuffer()))).toEqual(Buffer.from(png, "base64"))
       expect((yield* ui.captureImage()).scale).toBe(2)
-      expect(peer.received.map(({ request }) => request.method)).toEqual(["ui.capture.image", "ui.capture.image"])
+      expect(peer.received.map(({ request }) => request.method)).toEqual(["ui.captureImage", "ui.captureImage"])
     })
   })
 
-  it.live("refuses ui.capture.image on a terminal endpoint without asking it", () => {
-    const peer = startTransportPeer(({ request, socket }) => sendResult(socket, request, frame))
+  it.live("treats a handshake without a surface as a terminal that answers ui.capture", () => {
+    // An endpoint from before surfaces: no surface field, and it offers whatever was asked, ui.captureImage included.
+    const peer = startTransportPeer(({ request, socket }) => sendResult(socket, request, frame), {
+      capabilities: (offered) => offered,
+    })
 
     return Effect.gen(function* () {
       yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
-      const connection = yield* SimulationConnector.ui(peer.url)
-      const error = yield* Effect.flip(OpenCodeUi.make(connection).captureImage())
+      const connection = yield* SimulationConnector.ui(peer.url, { surface: "terminal" })
+      expect(connection.surface).toBe("terminal")
+      // A surface's capability counts only when that surface is declared.
+      expect(SimulationConnector.supportsUiCapability(connection, "ui.captureImage")).toBe(false)
+      const ui = OpenCodeUi.make(connection)
+      expect("captureImage" in ui).toBe(false)
+      expect(yield* ui.capture()).toEqual(frame)
+      expect(peer.received.map(({ request }) => request.method)).toEqual(["ui.capture"])
+    })
+  })
 
-      expect(error).toMatchObject({ _tag: "UiCapabilityError", capability: "ui.capture.image" })
-      expect(peer.received).toEqual([])
+  it.live("refuses an endpoint whose declared surface is not the one Drive drives", () =>
+    Effect.gen(function* () {
+      const image = startTransportPeer(() => {}, { surface: "image" })
+      const terminal = startTransportPeer(() => {}, { surface: "terminal" })
+      yield* Effect.addFinalizer(() => Effect.promise(() => Promise.all([image.stop(), terminal.stop()])))
+
+      expect(yield* Effect.flip(SimulationConnector.ui(image.url, { surface: "terminal" }))).toMatchObject({
+        _tag: "SimulationCompatibilityError",
+        message: "Expected the terminal UI surface, but the endpoint declares the image surface",
+      })
+      expect(yield* Effect.flip(SimulationConnector.ui(terminal.url, { surface: "image" }))).toMatchObject({
+        _tag: "SimulationCompatibilityError",
+        message: "Expected the image UI surface, but the endpoint declares the terminal surface",
+      })
+      expect([...image.received, ...terminal.received]).toEqual([])
+    }))
+
+  it.live("refuses an image endpoint without ui.captureImage", () =>
+    Effect.gen(function* () {
+      const peer = startTransportPeer(() => {}, {
+        surface: "image",
+        capabilities: (offered) => offered.filter((capability) => capability !== "ui.captureImage"),
+      })
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+
+      expect(yield* Effect.flip(SimulationConnector.ui(peer.url, { surface: "image" }))).toMatchObject({
+        _tag: "SimulationCompatibilityError",
+        message: "Simulation endpoint with the image surface is missing required capabilities: ui.captureImage",
+      })
+    }))
+
+  it.live("gives up an image wait without a terminal frame", () => {
+    const peer = startTransportPeer(({ request, socket }) =>
+      sendResult(socket, request, { focused: { editor: false }, elements: [] }), { surface: "image" })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const connection = yield* SimulationConnector.ui(peer.url, { surface: "image" })
+      const error = yield* Effect.flip(
+        OpenCodeUi.makeImage(connection).waitFor((state) => state.focused.editor, { timeout: 30, interval: 10 }),
+      )
+
+      expect(error).toMatchObject({ _tag: "UiWaitTimeoutError" })
+      expect(error).not.toHaveProperty("frame")
+      expect(peer.received.map(({ request }) => request.method)).not.toContain("ui.capture")
     })
   })
 
@@ -457,7 +515,7 @@ describe("OpenCodeUi", () => {
 
     return Effect.gen(function* () {
       yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
-      const connection = yield* SimulationConnector.ui(peer.url)
+      const connection = yield* SimulationConnector.ui(peer.url, { surface: "terminal" })
       const ui = OpenCodeUi.make(connection)
 
       expect(yield* ui.state()).toEqual(state)

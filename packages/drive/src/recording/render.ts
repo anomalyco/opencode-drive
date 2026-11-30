@@ -11,7 +11,7 @@ import {
   baselineOffset,
   drawBlockGlyph,
 } from "../frame/index.js"
-import type { Frontend } from "../client/protocol.js"
+import type { Terminal } from "../client/protocol.js"
 import type { CapturedFrame } from "./types.js"
 import type { PointerFrame } from "./pointer.js"
 
@@ -52,7 +52,7 @@ for (const [file, family] of [
     throw new Error(`Failed to register capture symbol font: ${path}`)
 }
 
-function color(value: number | Frontend.Color, opacity = 1) {
+function color(value: number | Terminal.Color, opacity = 1) {
   if (typeof value === "number")
     return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${opacity})`
   return `rgba(${value[0]}, ${value[1]}, ${value[2]}, ${(value[3] / 255) * opacity})`
@@ -87,7 +87,7 @@ export function formatTimecode(ms: number) {
   return `${minutes}:${String(seconds).padStart(2, "0")}`
 }
 
-export function renderFrame(frame: CapturedFrame | Frontend.CapturedFrame, options: RenderFrameOptions = {}): Buffer {
+export function renderFrame(frame: CapturedFrame | Terminal.CapturedFrame, options: RenderFrameOptions = {}): Buffer {
   const cols = Math.max(frame.cols, options.cols ?? frame.cols)
   const rows = Math.max(frame.rows, options.rows ?? frame.rows)
   const headerHeight = options.header ? HeaderHeight : 0

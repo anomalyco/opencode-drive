@@ -1,6 +1,6 @@
 import { Effect, Stream } from "effect"
 import { Llm } from "../../../src/index.js"
-import type { OpenCode, Ui } from "../../../src/index.js"
+import type { OpenCode, TerminalUi as Ui } from "../../../src/index.js"
 import type { Llm as LlmControl } from "../../../src/driver/llm.js"
 
 /**

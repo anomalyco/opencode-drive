@@ -37,7 +37,7 @@ export interface ScriptContext {
   readonly fs: ProjectFileSystem
   readonly tui: OpenCodeTui.Tui
   /** Convenience alias for the primary TUI's UI. */
-  readonly ui: OpenCodeUi.Ui
+  readonly ui: OpenCodeUi.TerminalUi
   /** OpenCode Desktop, available when the script sets `launch: "gui"`. */
   readonly gui: undefined
   readonly tuis: OpenCodeTui.Tuis
@@ -67,8 +67,8 @@ export interface GuiScriptContext extends Omit<ScriptContext, "tui" | "ui" | "gu
 
 export interface RuneScriptContext extends Omit<ScriptContext, "tui" | "ui" | "gui"> {
   readonly tui: undefined
-  /** The Rune desktop app's simulation UI. Coordinates and sizes are points, not cells. */
-  readonly ui: OpenCodeUi.Ui
+  /** The Rune desktop app's simulation UI, an image surface. Coordinates and sizes are points, not cells. */
+  readonly ui: OpenCodeUi.ImageUi
   readonly gui: undefined
 }
 

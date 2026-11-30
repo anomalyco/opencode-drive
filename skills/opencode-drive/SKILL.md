@@ -137,7 +137,7 @@ name. Drive pins `OPENCODE_CONFIG_DIR` to the isolated project's `.opencode`, so
 UI operations are Effects:
 
 - `ui.submit(text)` types and presses Enter.
-- `ui.state()`, `ui.capture()`, and `ui.matches(text)` inspect the terminal. `ui.capture()` returns the raw terminal frame as data.
+- `ui.state()`, `ui.capture()`, and `ui.matches(text)` inspect the terminal. `ui.capture()` returns the raw terminal frame as data; it exists only on a terminal `ui` (a TUI's), as `ui.captureImage()` exists only on an image `ui` (Rune's).
 - `ui.snapshot()` returns the versioned semantic tree; `ui.getNode(query, options?)` polls for one exact semantic match.
 - `ui.waitFor(textOrPredicate, options?)` polls until a match.
 - `ui.getElement(query, options?)`, `ui.focus(...)`, and `ui.click(...)` target interactive elements.
@@ -553,12 +553,14 @@ introduce `AbortSignal` or Promise cancellation wrappers.
 
 Set `launch: "gui-rune"` to drive the Rune desktop app (`anomalyco/rune-desktop`)
 headless. Drive starts the shared server, launches Rune with no window against
-it, and connects to Rune's simulation UI endpoint, so `run` gets a normal `ui`
-(`tui` and `gui` are `undefined`). Coordinates and sizes are points, not cells.
+it, and connects to Rune's simulation UI endpoint. Rune declares the image
+surface, so `run` gets an `ImageUi`: the core `ui` every surface shares plus
+`ui.captureImage()`, with no terminal `ui.capture()` (`tui` and `gui` are
+`undefined`). Coordinates and sizes are points, not cells.
 `ui.snapshot()` is Rune's element tree (ids are element keys, else paths; roles
 and labels as a screen reader gets them), so prefer `ui.getNode({ role, label })`
 and `ui.click(node)` over coordinates. `ui.screenshot(name)` saves Rune's own
-pixels (`ui.capture.image`); `ui.capture()` is only a text approximation.
+pixels; `ui.captureImage()` returns them as a base64 PNG with its size and scale.
 
 ```ts
 import { Effect } from "effect"
@@ -589,7 +591,8 @@ opencode-drive start --name rune --script ./rune.ts --rune ~/projects/rune-deskt
 `--rune`. Rune starts in a new session of the script's project with its
 composer focused. On Linux it renders with lavapipe unless `VK_ICD_FILENAMES`
 is set. Reply text may wrap paths in Unicode isolates; `ui.waitFor(text)`
-ignores them. Recording is not available for Rune yet.
+ignores them. Recording (terminal-only) is not available for Rune yet, and wait
+timeouts carry no `error.frame`.
 
 ## Prepare An Instance
 
@@ -633,8 +636,11 @@ opencode-drive stop --name demo
 
 Image commands have one simple distinction:
 
-- `--command.ui.capture` prints the raw terminal frame as JSON.
-- `--command.ui.screenshot` saves that frame as a PNG and prints its absolute path.
+- `--command.ui.capture` prints the raw terminal frame as JSON (TUI instances).
+- `--command.ui.captureImage` prints the image frame (a base64 PNG with width, height and scale) as JSON (Rune instances).
+- `--command.ui.screenshot` saves the instance's frame as a PNG and prints its absolute path, on either.
+
+`send` checks each command against the surface the instance's UI declares: a TUI is the terminal surface and refuses `ui.captureImage`, Rune is the image surface and refuses `ui.capture` and `ui.recording.finish`, each with an error naming the surface.
 
 Drive chooses the PNG directory. Do not configure a media directory or expect the OpenCode endpoint to provide one. Run `--command.ui.screenshot` as its own `send` invocation when the path is needed on stdout; a multi-command batch reports only whether the batch succeeded.
 
@@ -651,9 +657,10 @@ Drive chooses the PNG directory. Do not configure a media directory or expect th
 - `--command.ui.screenshot` or `--command.ui.screenshot '{"name":"home"}'`
 - `--command.ui.state`
 - `--command.ui.snapshot`
-- `--command.ui.capture`
+- `--command.ui.capture` (terminal)
+- `--command.ui.captureImage` (image)
 - `--command.ui.matches '{"text":"OpenCode"}'`
-- `--command.ui.recording.finish`
+- `--command.ui.recording.finish` (terminal)
 
 Use `meta` for the terminal Alt modifier. For example:
 `--command.ui.press '{"key":"down","modifiers":{"meta":true}}'`.

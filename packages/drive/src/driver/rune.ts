@@ -47,7 +47,7 @@ export class RuneLaunchError extends Schema.TaggedError<RuneLaunchError>()(
 
 export interface LaunchedRune {
   /** The Rune app's simulation UI: coordinates and sizes in points. */
-  readonly ui: OpenCodeUi.Ui
+  readonly ui: OpenCodeUi.ImageUi
   /** Fails if Rune exits while the script is running. */
   readonly failure: Effect.Effect<never, RuneLaunchError>
 }
@@ -124,11 +124,11 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
     return error("exit", new Error(`Rune exited with status ${status}\n\n${stderr.slice(-4000)}`))
   }).pipe(Effect.flatMap(Effect.fail))
   yield* waitForSocket(endpoint, deadline).pipe(Effect.raceFirst(exited))
-  const connection = yield* SimulationConnector.ui(endpoint).pipe(
+  const connection = yield* SimulationConnector.ui(endpoint, { surface: "image" }).pipe(
     Effect.mapError((cause) => error("connect", cause)),
     Effect.raceFirst(exited),
   )
-  const ui = OpenCodeUi.make(connection, { screenshotDirectory: media })
+  const ui = OpenCodeUi.makeImage(connection, { screenshotDirectory: media })
   // Connected to Drive's server, in a new session of Drive's project with its composer focused.
   yield* ui.waitFor((state) => state.focused.editor, { timeout: Math.max(1, deadline - Date.now()), interval: 100 }).pipe(
     Effect.mapError((cause) => error("ready", cause)),

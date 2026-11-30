@@ -576,7 +576,7 @@ diagnostics. Use `Effect.sleep(milliseconds)` for unconditional delays.
 
 The `fs`, `ui`, `llm`, `tools`, `server`, and `tuis` capabilities expose
 Effect-returning operations. Compose them with `yield*`, `Effect.flatMap`, or
-other Effect operators. Scripts receive the same `Ui`, `Tui`, `Tuis`, and TUI
+other Effect operators. Scripts receive the same `TerminalUi`, `Tui`, `Tuis`, and TUI
 options as `OpenCodeDriver`; `defineScript` does not define a second
 programmatic interface. Predicates passed to `ui.waitFor` may return a boolean
 or an Effect.
@@ -614,12 +614,19 @@ data.
 Set `launch: "gui-rune"` to drive the Rune desktop app
 ([`anomalyco/rune-desktop`](https://github.com/anomalyco/rune-desktop)) headless.
 Drive starts the shared server, launches Rune with no window against it, and
-connects to Rune's simulation UI endpoint, so `run` gets a normal `ui`: `type`,
-`press`, `submit`, `click` (by element or semantic node), `mouse`, `resize`,
-`state`, `snapshot` (Rune's element tree: ids, roles, labels, bounds),
-`waitFor` and `getNode`. `ui.screenshot` saves Rune's own pixels, rendered
-offscreen, through the protocol's `ui.capture.image`. Coordinates and sizes are
-logical points rather than terminal cells. `tui` and `gui` are undefined.
+connects to Rune's simulation UI endpoint. Rune declares the protocol's image
+surface, so `run` gets an `ImageUi`: the core every surface shares (`type`,
+`press`, `submit`, `click` by element or semantic node, `mouse`, `resize`,
+`state`, `snapshot` of Rune's element tree with ids, roles, labels and bounds,
+`matches`, `waitFor`, `getNode`, `screenshot`) plus `ui.captureImage()`, Rune's
+own pixels rendered offscreen as a PNG (`ui.captureImage` on the wire).
+`ui.screenshot` saves that PNG. Coordinates and sizes are logical points rather
+than terminal cells. `tui` and `gui` are undefined.
+
+The surfaces are typed apart: a TUI script's `ui` is a `TerminalUi` with
+`ui.capture()` (the cell frame) and no `captureImage`, and a Rune script's `ui`
+has `captureImage` and no `capture`. `ui.screenshot(name)` is the one way to
+get an image from either.
 
 ```ts
 import { Effect } from "effect"
@@ -653,7 +660,8 @@ it renders with Mesa's lavapipe (`VK_ICD_FILENAMES`) unless that variable is
 already set, so it needs no GPU or display. Captures land moving animations
 first, so screenshots are repeatable apart from looping indicators and
 run-specific text such as the artifacts path. Recording (`--record`,
-`ui.recording.finish`) is not available for Rune yet.
+`ui.recording.finish`) belongs to the terminal surface and is not available for
+Rune yet. Wait timeouts on Rune carry no `error.frame`.
 
 Set `launch: "manual"` to launch the shared OpenCode server and every TUI
 explicitly:
@@ -783,7 +791,7 @@ owner-fatal even when caught. `UiWaitTimeoutError` means a wait deadline
 stayed responsive; scripts may catch it to branch on "did X appear in time?".
 Recover locally only from errors for which the script has a truthful fallback:
 
-Wait timeouts make one best-effort, bounded `ui.capture` request. When it
+Wait timeouts on a terminal make one best-effort, bounded `ui.capture` request. When it
 succeeds, the resulting normalized terminal frame is available as
 `error.frame` without creating or retaining a screenshot file. RPC-level
 timeouts and failed diagnostic captures leave `error.frame` undefined.

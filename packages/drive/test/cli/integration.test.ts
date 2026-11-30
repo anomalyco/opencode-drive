@@ -98,6 +98,44 @@ describe("opencode-drive", () => {
     }
   })
 
+  test("validates send commands against the instance's UI surface", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+    const frame = { cols: 1, rows: 1, cursor: [0, 0], lines: [{ spans: [] }] }
+    const terminal = startTransportPeer(({ request, socket }) => sendResult(socket, request, frame))
+    const image = startTransportPeer(
+      ({ request, socket }) => sendResult(socket, request, { format: "png", width: 1, height: 1, scale: 2, data: png }),
+      { surface: "image" },
+    )
+    try {
+      // A TUI declares no surface (a terminal): it refuses the image capture and answers ui.capture.
+      await expect(executeCommands(terminal.url, [{ operation: "ui.captureImage" }])).rejects.toMatchObject({
+        reason: {
+          name: "SimulationError",
+          method: "ui.captureImage",
+          message: "ui.captureImage belongs to the image surface, but this instance's UI is the terminal surface; use ui.capture or ui.screenshot",
+        },
+      })
+      expect(await executeCommands(terminal.url, [{ operation: "ui.capture" }])).toEqual({
+        results: [{ command: "ui.capture", result: frame }],
+      })
+      // Rune declares the image surface: it refuses the terminal capture and answers ui.captureImage.
+      await expect(executeCommands(image.url, [{ operation: "ui.capture" }])).rejects.toMatchObject({
+        reason: {
+          name: "SimulationError",
+          method: "ui.capture",
+          message: "ui.capture belongs to the terminal surface, but this instance's UI is the image surface; use ui.captureImage or ui.screenshot",
+        },
+      })
+      expect(await executeCommands(image.url, [{ operation: "ui.captureImage" }])).toMatchObject({
+        results: [{ command: "ui.captureImage", result: { format: "png", scale: 2 } }],
+      })
+      expect(terminal.received.map(({ request }) => request.method)).toEqual(["ui.capture"])
+      expect(image.received.map(({ request }) => request.method)).toEqual(["ui.captureImage"])
+    } finally {
+      await Promise.all([terminal.stop(), image.stop()])
+    }
+  })
+
   test("requires an explicit name to initialize or start headless", async () => {
     const root = await temporary()
     for (const command of ["init", "start"]) {

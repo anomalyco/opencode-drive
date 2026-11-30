@@ -11,10 +11,14 @@ export interface ReceivedRequest {
   readonly socket: Bun.ServerWebSocket<undefined>
 }
 
+const terminalCapabilities = new Set(["ui.capture", "ui.recording.finish", "ui.recording.pointer"])
+
 export function startTransportPeer(
   onRequest: (received: ReceivedRequest) => void,
   options?: {
     readonly handshake?: boolean
+    /** The surface the handshake declares; none (a terminal, as endpoints from before surfaces) by default. */
+    readonly surface?: string
     readonly capabilities?: (
       offered: ReadonlyArray<string>,
     ) => ReadonlyArray<string>
@@ -45,14 +49,19 @@ export function startTransportPeer(
             protocolVersion: 1,
             role: params.expectedRole,
             server: { name: "opencode", version: "test" },
-            // A terminal frontend by default: it captures cells, not images.
+            // By default it offers what was asked for, less the other surface's capabilities.
             capabilities: options?.capabilities?.([
               ...params.requiredCapabilities,
               ...params.optionalCapabilities,
             ]) ?? [
               ...params.requiredCapabilities,
               ...params.optionalCapabilities,
-            ].filter((capability) => capability !== "ui.capture.image"),
+            ].filter((capability) =>
+              options?.surface === "image"
+                ? !terminalCapabilities.has(capability)
+                : capability !== "ui.captureImage",
+            ),
+            ...(options?.surface === undefined ? {} : { surface: options.surface }),
           })
           return
         }

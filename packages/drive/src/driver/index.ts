@@ -50,7 +50,7 @@ export interface Driver {
   readonly opencode: OpenCodeSdk.OpenCode
   readonly tui: OpenCodeTui.Tui
   /** Convenience alias for the primary TUI's UI. */
-  readonly ui: OpenCodeUi.Ui
+  readonly ui: OpenCodeUi.TerminalUi
   readonly llm: Llm
   /** Chaos network controls. Operations require the network option. */
   readonly network: OpenCodeNetwork.Network
@@ -234,7 +234,7 @@ export type { Llm } from "./llm.js"
 export type { Network, NetworkConditions } from "./network.js"
 export type { Target as OpenCodeTarget } from "./server.js"
 export type { OpenCode } from "./opencode.js"
-export type { ScreenshotError, Ui } from "./ui.js"
+export type { ImageUi, ScreenshotError, TerminalUi, Ui } from "./ui.js"
 export type { Gui, GuiOptions } from "./gui.js"
 export type { RuneOptions } from "./rune.js"
 export type {

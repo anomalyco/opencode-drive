@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from "@effect/vitest"
-import { Effect } from "effect"
-import { Frontend } from "../../src/client/index.js"
+import { Effect, Schema } from "effect"
+import { Frontend, Image, Terminal } from "../../src/client/protocol.js"
 import * as SimulationConnector from "../../src/simulation/connector.js"
 import { sendResult, startTransportPeer } from "./transport-peer.js"
 
@@ -112,9 +112,19 @@ describe("OpenCode UI simulation transport", () => {
         },
       ])
 
-      for (const { request } of peer.received) expect(Frontend.decodeRequest(request)).toEqual(request)
+      const decode = Schema.decodeUnknownSync(Schema.Union([Frontend.Request, Terminal.Request]))
+      for (const { request } of peer.received) expect(decode(request)).toEqual(request)
     }),
   )
+
+  test("keeps each surface's capture in its own module", () => {
+    for (const method of ["ui.capture", "ui.captureImage", "ui.recording.finish"])
+      expect(() => Frontend.decodeRequest({ jsonrpc: "2.0", id: 1, method })).toThrow()
+    expect(Schema.decodeUnknownSync(Terminal.Request)({ jsonrpc: "2.0", id: 1, method: "ui.capture" }).method).toBe("ui.capture")
+    expect(() => Schema.decodeUnknownSync(Terminal.Request)({ jsonrpc: "2.0", id: 1, method: "ui.captureImage" })).toThrow()
+    expect(Schema.decodeUnknownSync(Image.Request)({ jsonrpc: "2.0", id: 1, method: "ui.captureImage" }).method).toBe("ui.captureImage")
+    expect(() => Schema.decodeUnknownSync(Image.Request)({ jsonrpc: "2.0", id: 1, method: "ui.capture" })).toThrow()
+  })
 
   test("rejects schema-invalid UI requests", () => {
     expect(() => Frontend.decodeRequest({ jsonrpc: "2.0", method: "ui.type", params: {} })).toThrow()

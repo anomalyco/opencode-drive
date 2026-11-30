@@ -1,6 +1,6 @@
-import type { Frontend } from "../../../src/simulation/protocol.js"
+import type { Terminal } from "../../../src/simulation/protocol/terminal.js"
 
-type CapturedFrame = Frontend.CapturedFrame
+type CapturedFrame = Terminal.CapturedFrame
 type Line = CapturedFrame["lines"][number]
 
 export const frameText = (line: Line) => line.spans.map((span) => span.text).join("")

@@ -71,9 +71,11 @@ export const runScript = Effect.fn("DriveCli.runScript")(function* (
     recordings.add(path)
     onRecording?.(path)
   }
-  const adaptUi = (ui: OpenCodeUi.Ui): OpenCodeUi.Ui => {
+  const adaptUi = <U extends OpenCodeUi.Ui>(ui: U): U => {
+    // transform keeps the surface's capture, transformed, alongside the core.
     const transformed = OpenCodeUi.transform(ui, runUi)
     return {
+      ...ui,
       ...transformed,
       screenshot: (name) =>
         transformed.screenshot(name).pipe(

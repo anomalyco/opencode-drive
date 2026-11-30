@@ -514,7 +514,7 @@ function run(
       if (options.pointerOverlay)
         await runEffect(Effect.scoped(Effect.gen(function* () {
           const connection = yield* SimulationConnector.ui(instance.endpoints.ui)
-          if (!SimulationConnector.supportsCapability(connection.compatibility, "ui.recording.pointer"))
+          if (!SimulationConnector.supportsUiCapability(connection, "ui.recording.pointer"))
               yield* Effect.fail(new Error("--pointer-overlay requires an OpenCode endpoint with ui.recording.pointer"))
         })))
       log("OpenCode ready")

@@ -1,9 +1,9 @@
 import { mkdir } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
-import type { Frontend } from "../client/protocol.js";
+import type { Terminal } from "../client/protocol.js";
 
 export async function renderScreenshot(
-  frame: Frontend.CapturedFrame,
+  frame: Terminal.CapturedFrame,
   directory: string,
   name?: string,
   keys?: ReadonlyArray<string>,
