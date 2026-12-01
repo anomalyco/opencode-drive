@@ -84,6 +84,26 @@ it.live("preserves owned-port boot failures and permits launch after the overlap
   ).pipe(Effect.provide(NodeServices.layer)),
 )
 
+it.live("gives scripted TUIs fresh endpoints while a gui-rune frontend holds the primary one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const artifacts = yield* Effect.promise(() => initializeInstance())
+      yield* Effect.addFinalizer(() => Effect.promise(() => rm(artifacts, { recursive: true, force: true })))
+      const instance = yield* OpenCodeInstance.make({
+        artifacts,
+        name: "reserved-ui-test",
+        scripted: true,
+        command: fakeOpenCode,
+        reserveUi: true,
+      })
+      yield* instance.launchServer
+      const tui = yield* instance.launchTui("extra")
+      expect(tui.endpoint).not.toBe(instance.endpoints.ui)
+      yield* instance.stop
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+)
+
 it.live("stops a TUI while its readiness check is pending", () =>
   Effect.scoped(
     Effect.gen(function* () {

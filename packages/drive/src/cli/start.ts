@@ -84,6 +84,8 @@ const startScoped = Effect.fn("DriveCli.startScoped")(function* (options: StartO
         },
       }
     : withRune
+  if (script && "launch" in script && script.launch === "gui-rune" && options.visible)
+    return yield* Effect.fail(new Error("--visible is not supported when launch is gui-rune: Rune runs headless"))
   if (script && "launch" in script && options.record) {
     return yield* Effect.fail(new Error(`--record is not supported when launch is ${script.launch}`))
   }
@@ -101,6 +103,8 @@ const startScoped = Effect.fn("DriveCli.startScoped")(function* (options: StartO
     dev: options.dev,
     scripted: options.script !== undefined,
     network: script?.network,
+    // Rune serves the instance's UI endpoint, so `send --name` reaches it.
+    reserveUi: script !== undefined && "launch" in script && script.launch === "gui-rune",
     visible: options.visible,
     record: options.record,
     viewport: script?.tui?.viewport,
