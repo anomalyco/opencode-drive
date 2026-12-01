@@ -252,7 +252,6 @@ function isRuneOptions(value: unknown) {
   return (
     (value.binary === undefined || typeof value.binary === "string") &&
     (value.dev === undefined || typeof value.dev === "string") &&
-    (value.headless === undefined || value.headless === true) &&
     (value.viewport === undefined ||
       (isRecord(value.viewport) && Number.isInteger(value.viewport.width) && positive(value.viewport.width) &&
         Number.isInteger(value.viewport.height) && positive(value.viewport.height))) &&
