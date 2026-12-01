@@ -557,7 +557,7 @@ it, and connects to Rune's simulation UI endpoint. Rune declares the image
 surface, so `run` gets an `ImageUi`: the core `ui` every surface shares plus
 `ui.captureImage()`, with no terminal `ui.capture()` (`tui` and `gui` are
 `undefined`). Coordinates and sizes are points, not cells.
-`ui.snapshot()` is Rune's element tree (ids are element keys, else paths; roles
+`ui.snapshot()` is Rune's element tree (ids are element keys, else `<keyed ancestor>/<key>`, else paths, made unique with `#2`, `#3`; roles
 and labels as a screen reader gets them), so prefer `ui.getNode({ role, label })`
 and `ui.click(node)` over coordinates. `ui.screenshot(name)` saves Rune's own
 pixels; `ui.captureImage()` returns them as a base64 PNG with its size and scale.
@@ -592,7 +592,17 @@ opencode-drive start --name rune --script ./rune.ts --rune ~/projects/rune-deskt
 composer focused. On Linux it renders with lavapipe unless `VK_ICD_FILENAMES`
 is set. Reply text may wrap paths in Unicode isolates; `ui.waitFor(text)`
 ignores them. Recording (terminal-only) is not available for Rune yet, and wait
-timeouts carry no `error.frame`.
+timeouts carry no `error.frame`. Drive waits for the configured model's
+provider and name in the composer before `run`. `opencode-drive send --name`
+reaches Rune; `--visible` is rejected (headless only).
+
+On Rune every coordinate and size is in points, `ui.resize({ cols, rows })`
+included (width and height in points). On macOS the Cmd key is `super`
+(`ui.press("k", { super: true })`); elsewhere `ctrl` is the shortcut modifier.
+Upgrading from an earlier Drive: the terminal frame types moved from `Frontend`
+to `Terminal` (`Terminal.CapturedFrame`, `Terminal.CapturedImage`,
+`Terminal.Color`, `Terminal.RecordingFinish`), and the UI with `capture()` is
+`TerminalUi` (`Ui` is now the core shared by every surface).
 
 ## Prepare An Instance
 

@@ -628,6 +628,19 @@ The surfaces are typed apart: a TUI script's `ui` is a `TerminalUi` with
 has `captureImage` and no `capture`. `ui.screenshot(name)` is the one way to
 get an image from either.
 
+Upgrading: these are breaking type moves. The terminal frame's schemas moved from
+`Frontend` to the `Terminal` module (`Frontend.CapturedFrame`,
+`Frontend.CapturedImage`, `Frontend.Color` and `Frontend.RecordingFinish` are
+now `Terminal.CapturedFrame`, `Terminal.CapturedImage`, `Terminal.Color` and
+`Terminal.RecordingFinish`), and the UI type that has `capture()` is now
+`TerminalUi`; `Ui` is the core every surface shares, without `capture`.
+
+On an image surface every coordinate and size is in logical points:
+`ui.mouse`, `ui.click` positions, element bounds, and `ui.resize({ cols, rows })`,
+whose `cols` and `rows` are the width and height in points. Rune maps
+`ctrl` to the shortcut modifier off macOS; on macOS the Cmd key is `super`
+(`ui.press("k", { super: true })` is Cmd+K).
+
 ```ts
 import { Effect } from "effect"
 import { defineScript, Llm } from "opencode-drive"
@@ -659,7 +672,13 @@ the script's project with its composer focused before `run` starts. On Linux
 it renders with Mesa's lavapipe (`VK_ICD_FILENAMES`) unless that variable is
 already set, so it needs no GPU or display. Captures land moving animations
 first, so screenshots are repeatable apart from looping indicators and
-run-specific text such as the artifacts path. Recording (`--record`,
+run-specific text such as the artifacts path. Before `run` starts Drive also
+waits for the composer's model picker to show the configured model's provider
+and name, so the first screenshot doesn't depend on how fast the catalog
+arrived. Rune serves the instance's UI endpoint, so
+`opencode-drive send --name <name> --command.ui.captureImage` (or any other
+`--command.ui.*`) reaches it; TUIs a gui-rune script launches get endpoints of
+their own. Rune always runs headless: `--visible` is rejected. Recording (`--record`,
 `ui.recording.finish`) belongs to the terminal surface and is not available for
 Rune yet. Wait timeouts on Rune carry no `error.frame`.
 
