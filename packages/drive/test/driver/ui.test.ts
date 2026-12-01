@@ -293,6 +293,21 @@ describe("OpenCodeUi", () => {
       expect([...image.received, ...terminal.received]).toEqual([])
     }))
 
+  it.live("refuses to screenshot a surface Drive has no module for", () =>
+    Effect.gen(function* () {
+      const peer = startTransportPeer(() => {}, { surface: "vector" })
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const connection = yield* SimulationConnector.ui(peer.url)
+      expect(connection.surface).toBe("vector")
+      const ui = OpenCodeUi.forSurface(connection)
+      expect("capture" in ui || "captureImage" in ui).toBe(false)
+      expect(yield* Effect.flip(ui.screenshot("vector"))).toMatchObject({
+        _tag: "UiScreenshotError",
+        message: "ui.screenshot: Drive can't render the vector surface's frame (it knows the terminal and image surfaces)",
+      })
+      expect(peer.received).toEqual([])
+    }))
+
   it.live("refuses an image endpoint without ui.captureImage", () =>
     Effect.gen(function* () {
       const peer = startTransportPeer(() => {}, {
@@ -502,11 +517,13 @@ describe("OpenCodeUi", () => {
         const params = request.params as {
           readonly requiredCapabilities: ReadonlyArray<string>
         }
+        // An older TUI: the core it requires and its terminal capture, as it answers with every
+        // capability it installed, but no semantic snapshot.
         sendResult(socket, request, {
           protocolVersion: 1,
           role: "ui",
           server: { name: "opencode", version: "older" },
-          capabilities: params.requiredCapabilities,
+          capabilities: [...params.requiredCapabilities, "ui.capture", "ui.recording.finish"],
         })
         return
       }

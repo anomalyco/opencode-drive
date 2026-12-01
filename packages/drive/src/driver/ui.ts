@@ -8,7 +8,7 @@ import {
   supportsCapability,
   type UiConnection,
 } from "../simulation/connector.js"
-import { Frontend, Image, Terminal } from "../client/protocol.js"
+import { Frontend, type Handshake, Image, Terminal } from "../client/protocol.js"
 import type { SimulationRequestError } from "../simulation/rpc.js"
 import { mediaDirectory } from "../instance/media.js"
 import { renderScreenshot, writeScreenshot } from "./screenshot.js"
@@ -180,7 +180,7 @@ export interface Ui {
   readonly focus: (
     target: number | Frontend.Element,
   ) => Effect.Effect<Frontend.State, OperationError>
-  /** Send real terminal mouse input at zero-based absolute cell coordinates. */
+  /** Sends real mouse input at zero-based absolute coordinates in the surface's units: cells for a terminal, points for an image. */
   readonly mouse: (
     params: Frontend.MouseParams,
   ) => Effect.Effect<Frontend.State, SemanticOperationError>
@@ -292,14 +292,21 @@ export const makeImage = (connection: UiConnection, options?: Options): ImageUi 
   return ui
 }
 
-/** The UI of the surface the endpoint declares. */
-export const forSurface = (connection: UiConnection, options?: Options): TerminalUi | ImageUi =>
-  connection.surface === Image.Surface ? makeImage(connection, options) : make(connection, options)
+/**
+ * The UI of the surface the endpoint declares. A surface Drive has no module for gets the core UI,
+ * whose `screenshot` fails: Drive can't render its frame.
+ */
+export const forSurface = (connection: UiConnection, options?: Options): TerminalUi | ImageUi | Ui => {
+  if (connection.surface === Terminal.Surface) return make(connection, options)
+  if (connection.surface === Image.Surface) return makeImage(connection, options)
+  const { capture: _, captureImage: __, finishRecording: ___, ...ui } = build(connection, options, connection.surface)
+  return ui
+}
 
 const build = (
   connection: UiConnection,
   options: Options | undefined,
-  surface: typeof Terminal.Surface | typeof Image.Surface,
+  surface: Handshake.Surface,
 ) => {
   const requestTimeout = RequestTimeout.make(options?.requestTimeout ?? 30_000)
   const evidenceTimeout = Math.min(requestTimeout, 1_000)
@@ -376,6 +383,11 @@ const build = (
           }),
       })
     }
+    if (surface !== Terminal.Surface)
+      return yield* new UiScreenshotError({
+        cause: undefined,
+        message: `ui.screenshot: Drive can't render the ${surface} surface's frame (it knows the terminal and image surfaces)`,
+      })
     const frame = yield* capture()
     const keys = options?.keypressTimeline
       ? yield* Effect.promise(() => loadRecentKeypresses(options.keypressTimeline!))

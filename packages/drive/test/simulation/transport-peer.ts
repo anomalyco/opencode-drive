@@ -45,22 +45,29 @@ export function startTransportPeer(
             readonly requiredCapabilities: ReadonlyArray<string>
             readonly optionalCapabilities: ReadonlyArray<string>
           }
+          // By default it offers what was asked for, less the other surface's capabilities.
+          const capabilities = options?.capabilities?.([
+            ...params.requiredCapabilities,
+            ...params.optionalCapabilities,
+          ]) ?? [
+            ...params.requiredCapabilities,
+            ...params.optionalCapabilities,
+          ].filter((capability) =>
+            options?.surface === "image"
+              ? !terminalCapabilities.has(capability)
+              : capability !== "ui.captureImage",
+          )
+          // As OpenCode's endpoints do, a handshake requiring what the peer lacks fails.
+          const missing = params.requiredCapabilities.filter((capability) => !capabilities.includes(capability))
+          if (missing.length > 0) {
+            sendError(socket, value.request, `Simulation endpoint is missing required capabilities: ${missing.join(", ")}`)
+            return
+          }
           sendResult(socket, value.request, {
             protocolVersion: 1,
             role: params.expectedRole,
             server: { name: "opencode", version: "test" },
-            // By default it offers what was asked for, less the other surface's capabilities.
-            capabilities: options?.capabilities?.([
-              ...params.requiredCapabilities,
-              ...params.optionalCapabilities,
-            ]) ?? [
-              ...params.requiredCapabilities,
-              ...params.optionalCapabilities,
-            ].filter((capability) =>
-              options?.surface === "image"
-                ? !terminalCapabilities.has(capability)
-                : capability !== "ui.captureImage",
-            ),
+            capabilities,
             ...(options?.surface === undefined ? {} : { surface: options.surface }),
           })
           return

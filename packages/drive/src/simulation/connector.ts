@@ -210,23 +210,17 @@ export const ui = Effect.fn("SimulationConnector.ui")(function* (
   const rpc = yield* RpcClient.make(ClientUiRpcs).pipe(
     Effect.provideService(RpcClient.Protocol, protocol),
   )
-  // Otherwise surface capabilities are optional on the wire: which ones Drive needs depends on the
-  // surface the endpoint declares, checked once it answers.
+  // Only core capabilities are required on the wire. Every surface's are optional: which ones Drive
+  // needs depends on the surface the endpoint declares, so an endpoint of another surface answers
+  // the handshake and fails below with the surface it declares rather than missing capabilities.
   const optionalCore: ReadonlyArray<Handshake.Capability> = ["ui.snapshot", "ui.click.semantic", "ui.mouse"]
-  // A caller that knows the surface requires its capabilities up front, as endpoints from before
-  // surfaces expect.
-  const required = [
-    ...FrontendProtocol.Capabilities.filter((capability) => !optionalCore.includes(capability)),
-    ...(options?.surface === undefined ? [] : surfaceRequired[options.surface]),
-  ]
+  const required = FrontendProtocol.Capabilities.filter((capability) => !optionalCore.includes(capability))
   const optional = [...optionalCore, ...Terminal.Capabilities, ...Image.Capabilities]
-    .filter((capability) => !required.includes(capability))
   let declared: Handshake.Surface = Handshake.DefaultSurface
   const compatibility = yield* negotiate(
     endpoint,
     "ui",
-    // The surface's own requirements are checked below, after its surface.
-    required.filter((capability) => capabilitySurface(capability) === undefined),
+    required,
     rpc["simulation.handshake"]({
       client: { name: "opencode-drive", version: packageJson.version },
       expectedRole: "ui",
