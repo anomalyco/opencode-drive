@@ -28,6 +28,51 @@ export default defineScript({
       const unknown = yield* ui.press("notakey").pipe(Effect.flip)
       yield* check(String(unknown.message).includes("unknown key"), `ui.press refuses unknown key names (${unknown.message})`)
 
+      const draft = Effect.map(ui.snapshot(), (snapshot) => snapshot.nodes.find((n) => n.id === "prompt")?.label ?? "")
+      const clear = Effect.andThen(ui.press("a", process.platform === "darwin" ? { super: true } : { ctrl: true }), ui.press("backspace"))
+      // Arrows move the composer's caret: left within a line, up and down between lines.
+      yield* ui.type("abc")
+      yield* ui.press("left")
+      yield* ui.press("arrow_left")
+      yield* ui.type("X")
+      yield* check((yield* draft) === "aXbc", "ui.press left and arrow_left moved the caret")
+      yield* clear
+      yield* ui.type("line one")
+      yield* ui.press("enter", { shift: true })
+      yield* ui.type("line two")
+      yield* ui.press("up")
+      yield* ui.type("U")
+      yield* ui.press("down")
+      yield* ui.type("D")
+      const lines = yield* draft
+      yield* check(lines === "line oneU\nline twoD", `ui.press up and down moved the caret between lines (${JSON.stringify(lines)})`)
+      yield* clear
+      // Shift+Tab moves focus back out of the composer; Tab returns it.
+      yield* ui.press("tab", { shift: true })
+      yield* check(!(yield* ui.state()).focused.editor, "ui.press shift+tab moved focus out of the composer")
+      yield* ui.press("tab")
+      yield* check((yield* ui.state()).focused.editor, "ui.press tab moved focus back to the composer")
+      // A shift-click extends the selection from the caret, so typing replaces the whole draft.
+      const prompt = (yield* ui.state()).elements.find((e) => e.id === "prompt")!
+      const at = (x: number, shift: boolean) => Effect.gen(function* () {
+        const point = { x: Math.round(x), y: Math.round(prompt.y + prompt.height / 2), ...(shift ? { modifiers: { shift: true } } : {}) }
+        yield* ui.mouse({ action: "down", button: "left", ...point })
+        yield* ui.mouse({ action: "up", button: "left", ...point })
+      })
+      yield* ui.type("hello world")
+      yield* at(prompt.x + 2, false)
+      yield* at(prompt.x + prompt.width - 4, false)
+      yield* ui.type("Z")
+      yield* check((yield* draft) === "hello worldZ", "a plain click placed the caret")
+      yield* clear
+      yield* ui.type("hello world")
+      yield* at(prompt.x + 2, false)
+      yield* at(prompt.x + prompt.width - 4, true)
+      yield* ui.type("Z")
+      const replaced = yield* draft
+      yield* check(replaced === "Z", `a shift-click extended the selection (${JSON.stringify(replaced)})`)
+      yield* clear
+
       yield* llm.queue(Llm.text(["RUNE_SMOKE_OK", "", ...LINES.map((line, i) => `- [${line}](https://example.com/${i})`)].join("\n")))
       yield* ui.submit("Run the Rune smoke test.")
       yield* ui.waitFor(LINES.at(-1)!, { timeout: 30_000 })

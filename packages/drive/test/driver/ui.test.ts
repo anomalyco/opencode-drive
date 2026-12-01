@@ -322,6 +322,39 @@ describe("OpenCodeUi", () => {
       })
     }))
 
+  it.live("checks the declared surface's capabilities when the caller names no surface", () =>
+    Effect.gen(function* () {
+      const peer = startTransportPeer(() => {}, {
+        surface: "image",
+        capabilities: (offered) => offered.filter((capability) => capability !== "ui.captureImage"),
+      })
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+
+      expect(yield* Effect.flip(SimulationConnector.ui(peer.url))).toMatchObject({
+        _tag: "SimulationCompatibilityError",
+        message: "Simulation endpoint with the image surface is missing required capabilities: ui.captureImage",
+      })
+    }))
+
+  it.live("sends an image surface's keys as named keys with their modifiers", () => {
+    const peer = startTransportPeer(({ request, socket }) =>
+      sendResult(socket, request, { focused: { editor: true }, elements: [] }), { surface: "image" })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const connection = yield* SimulationConnector.ui(peer.url)
+      const ui = OpenCodeUi.forSurface(connection)
+      yield* ui.press("up")
+      yield* ui.press("arrow_left", { shift: true })
+      yield* ui.press("tab", { shift: true })
+      expect(peer.received.map(({ request }) => request.params)).toEqual([
+        { key: "up" },
+        { key: "arrow_left", modifiers: { shift: true } },
+        { key: "tab", modifiers: { shift: true } },
+      ])
+    })
+  })
+
   it.live("gives up an image wait without a terminal frame", () => {
     const peer = startTransportPeer(({ request, socket }) =>
       sendResult(socket, request, { focused: { editor: false }, elements: [] }), { surface: "image" })

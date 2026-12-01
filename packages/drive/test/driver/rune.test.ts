@@ -132,8 +132,11 @@ describe("OpenCodeRune", () => {
         const deadline = Date.now() + 10_000
         while (!(await Bun.file(join(root, "child.pid")).exists()) && Date.now() < deadline) await Bun.sleep(25)
       })
+      const list = yield* pids(root)
       yield* Fiber.interrupt(fiber)
-      expect(yield* gone(yield* pids(root))).toEqual([])
+      // The interruption returns once cargo has exited, not merely been signalled.
+      expect(alive(list[0]!)).toBe(false)
+      expect(yield* gone(list)).toEqual([])
     })), 20_000)
 
   it.effect("reads the configured model's names", () =>
@@ -147,7 +150,7 @@ describe("OpenCodeRune", () => {
         }))
       })
       const model = yield* Effect.promise(() => OpenCodeRune.configuredModel(root))
-      expect(model).toEqual({ provider: "Anthropic", name: "Claude Opus 5.5" })
+      expect(model).toEqual({ providerID: "simulation", provider: "Anthropic", name: "Claude Opus 5.5" })
       if (model === undefined) return
       // Before the catalog arrives Rune shows the provider's id.
       expect(OpenCodeRune.modelShown([{ id: "model-provider", label: "simulation" }, { id: "model-name", label: "Claude Opus 5.5" }], model)).toBe(false)
@@ -155,4 +158,11 @@ describe("OpenCodeRune", () => {
       expect(OpenCodeRune.modelShown([{ id: "model-provider", label: "Anthropic" }], model)).toBe(false)
       expect(yield* Effect.promise(() => OpenCodeRune.configuredModel(join(root, "missing")))).toBeUndefined()
     })))
+
+  it("needs no provider label for OpenCode's own models, which Rune shows without one", () => {
+    const model = { providerID: "opencode", provider: "OpenCode Zen", name: "Big Pickle" }
+    expect(OpenCodeRune.modelShown([{ id: "composer/model-name", label: "Big Pickle" }], model)).toBe(true)
+    expect(OpenCodeRune.modelShown([{ id: "composer/model-name", label: "big-pickle" }], model)).toBe(false)
+    expect(OpenCodeRune.modelShown([], model)).toBe(false)
+  })
 })

@@ -137,11 +137,12 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
             ...(process.platform === "linux" && process.env.VK_ICD_FILENAMES === undefined && existsSync(LAVAPIPE)
               ? { VK_ICD_FILENAMES: LAVAPIPE }
               : {}),
+            // After the script's variables, so they can't point Rune outside the run's isolation.
+            ...options.env,
             OPENCODE_DRIVE: name,
             OPENCODE_DRIVE_MEDIA_DIR: media,
             ...(registration.password === undefined ? {} : { OPENCODE_SERVER_PASSWORD: registration.password }),
             RUNE_DIRS_ROOT: join(instance.artifacts, "rune"),
-            ...options.env,
           },
           stdin: "ignore",
           stdout: Bun.file(logs.stdout),
@@ -158,7 +159,10 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
     return error("exit", new Error(`Rune exited with status ${status}\n\n${stderr.slice(-4000)}`))
   }).pipe(Effect.flatMap(Effect.fail))
   yield* waitForSocket(endpoint, deadline).pipe(Effect.raceFirst(exited))
-  const connection = yield* SimulationConnector.ui(endpoint, { surface: "image" }).pipe(
+  const connection = yield* SimulationConnector.ui(endpoint, {
+    surface: "image",
+    connectTimeout: Math.max(1, deadline - Date.now()),
+  }).pipe(
     Effect.mapError((cause) => error("connect", cause)),
     Effect.raceFirst(exited),
   )
@@ -195,47 +199,60 @@ const decodeArtifact = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.S
 })))
 
 /** Builds `opencode-desktop` in a rune-desktop checkout by `deadline` and returns the built executable. */
-export const build = (checkout: string, logs: string, deadline: number) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const log = join(logs, "rune.build.log")
-      const cargo = ["cargo", "build", "-p", "opencode-desktop", "--message-format=json-render-diagnostics"]
-      const command = process.platform === "win32" ? cargo : ["nice", "-n", "10", ...cargo]
-      // Its own process group, so a deadline or an interruption stops cargo's rustc children too.
-      const child = Bun.spawn(command, { cwd: checkout, env: process.env, stdout: "pipe", stderr: Bun.file(log), detached: true })
-      const stop = () => void terminate(child)
-      let late = false
-      const timer = setTimeout(() => {
-        late = true
-        stop()
-      }, Math.max(0, deadline - Date.now()))
-      signal.addEventListener("abort", stop, { once: true })
-      try {
-        const output = await new Response(child.stdout).text()
-        const status = await child.exited
-        if (signal.aborted) throw signal.reason
-        if (late)
-          throw new Error(`cargo build in ${checkout} did not finish before the startup deadline; see ${log}`)
-        if (status !== 0) throw new Error(`cargo build failed in ${checkout}; see ${log}`)
-        const executable = output
-          .split("\n")
-          .flatMap((line) => {
-            const artifact = decodeArtifact(line)
-            return Option.isSome(artifact) && artifact.value.reason === "compiler-artifact" &&
-              artifact.value.target?.name === "opencode-desktop" && typeof artifact.value.executable === "string"
-              ? [artifact.value.executable]
-              : []
-          })
-          .at(-1)
-        if (executable === undefined) throw new Error(`cargo build in ${checkout} built no opencode-desktop executable`)
-        return executable
-      } finally {
-        clearTimeout(timer)
-        signal.removeEventListener("abort", stop)
-      }
-    },
-    catch: (cause) => error("build", cause),
-  })
+export const build = (checkout: string, logs: string, deadline: number) => {
+  const log = join(logs, "rune.build.log")
+  const cargo = ["cargo", "build", "-p", "opencode-desktop", "--message-format=json-render-diagnostics"]
+  const command = process.platform === "win32" ? cargo : ["nice", "-n", "10", ...cargo]
+  return Effect.acquireUseRelease(
+    // Its own process group, so a deadline or an interruption stops cargo's rustc children too.
+    Effect.try({
+      try: () => Bun.spawn(command, { cwd: checkout, env: process.env, stdout: "pipe", stderr: Bun.file(log), detached: true }),
+      catch: (cause) => error("build", cause),
+    }),
+    (child) =>
+      Effect.tryPromise({
+        try: async (signal) => {
+          let late = false
+          // Stopping ends the wait for stdout even when a process cargo started still holds the pipe.
+          const stopped = Promise.withResolvers<string>()
+          const stop = () => {
+            stopped.resolve("")
+            void terminate(child)
+          }
+          const timer = setTimeout(() => {
+            late = true
+            stop()
+          }, Math.max(0, deadline - Date.now()))
+          signal.addEventListener("abort", stop, { once: true })
+          try {
+            const output = await Promise.race([new Response(child.stdout).text(), stopped.promise])
+            if (signal.aborted) throw signal.reason
+            if (late)
+              throw new Error(`cargo build in ${checkout} did not finish before the startup deadline; see ${log}`)
+            const status = await child.exited
+            if (status !== 0) throw new Error(`cargo build failed in ${checkout}; see ${log}`)
+            const executable = output
+              .split("\n")
+              .flatMap((line) => {
+                const artifact = decodeArtifact(line)
+                return Option.isSome(artifact) && artifact.value.reason === "compiler-artifact" &&
+                  artifact.value.target?.name === "opencode-desktop" && typeof artifact.value.executable === "string"
+                  ? [artifact.value.executable]
+                  : []
+              })
+              .at(-1)
+            if (executable === undefined) throw new Error(`cargo build in ${checkout} built no opencode-desktop executable`)
+            return executable
+          } finally {
+            clearTimeout(timer)
+            signal.removeEventListener("abort", stop)
+          }
+        },
+        catch: (cause) => error("build", cause),
+      }),
+    (child) => Effect.promise(() => terminate(child)),
+  )
+}
 
 /** The model the project's config selects, with the names Rune's model picker shows once the catalog arrives. */
 export async function configuredModel(directory: string) {
@@ -251,19 +268,24 @@ export async function configuredModel(directory: string) {
   const models = isRecord(entry) && isRecord(entry.models) ? entry.models : {}
   const model = models[id]
   return {
+    providerID: provider,
     provider: isRecord(entry) && typeof entry.name === "string" ? entry.name : undefined,
     name: isRecord(model) && typeof model.name === "string" ? model.name : undefined,
   }
 }
 
-/** Whether the composer's model picker shows the model's provider and name (known ones only). */
+/**
+ * Whether the composer's model picker shows the model's provider and name (known ones only). Rune
+ * shows no provider for OpenCode's own models (`opencode/*`).
+ */
 export function modelShown(
   nodes: ReadonlyArray<{ readonly id: string; readonly label?: string }>,
-  model: { readonly provider?: string; readonly name?: string },
+  model: { readonly providerID?: string; readonly provider?: string; readonly name?: string },
 ) {
   const label = (key: string) => nodes.find((node) => node.id === key || node.id.endsWith(`/${key}`))?.label
-  const provider = label("model-provider")
   const name = label("model-name")
+  if (model.providerID === "opencode") return name !== undefined && (model.name === undefined || name === model.name)
+  const provider = label("model-provider")
   return provider !== undefined && name !== undefined &&
     (model.provider === undefined || provider === model.provider) &&
     (model.name === undefined || name === model.name)
@@ -273,25 +295,40 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-const waitForSocket = (url: string, deadline: number) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      for (;;) {
-        signal.throwIfAborted()
-        const opened = await new Promise<boolean>((resolve) => {
-          const socket = new WebSocket(url)
-          socket.addEventListener("open", () => {
-            socket.close()
-            resolve(true)
-          })
-          socket.addEventListener("error", () => resolve(false))
-        })
-        if (opened) return
-        if (Date.now() >= deadline) throw new Error(`timed out waiting for Rune's drive endpoint ${url}`)
-        await Bun.sleep(100)
-      }
-    },
-    catch: (cause) => error("connect", cause),
+/** Retries until Rune's drive endpoint accepts a connection, each attempt bounded by `deadline`. */
+const waitForSocket = (url: string, deadline: number): Effect.Effect<void, RuneLaunchError> =>
+  Effect.suspend(() => {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return Effect.fail(error("connect", new Error(`timed out waiting for Rune's drive endpoint ${url}`)))
+    return probe(url).pipe(
+      Effect.timeoutOrElse({ duration: remaining, orElse: () => Effect.fail(false as const) }),
+      Effect.catch(() => Effect.sleep(100).pipe(Effect.andThen(waitForSocket(url, deadline)))),
+    )
+  })
+
+const probe = (url: string) =>
+  Effect.callback<void, false>((resume) => {
+    const socket = new WebSocket(url)
+    const onOpen = () => {
+      cleanup()
+      socket.terminate()
+      resume(Effect.void)
+    }
+    const onError = () => {
+      cleanup()
+      socket.terminate()
+      resume(Effect.fail(false))
+    }
+    const cleanup = () => {
+      socket.removeEventListener("open", onOpen)
+      socket.removeEventListener("error", onError)
+    }
+    socket.addEventListener("open", onOpen)
+    socket.addEventListener("error", onError)
+    return Effect.sync(() => {
+      cleanup()
+      socket.terminate()
+    })
   })
 
 async function terminate(child: Bun.Subprocess) {

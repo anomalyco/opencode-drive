@@ -209,6 +209,7 @@ export {
   UiElementAmbiguousError,
   UiNodeAmbiguousError,
   UiPredicateError,
+  UiPressError,
   UiScreenshotError,
   UiTimeoutError,
   UiWaitOptionsError,

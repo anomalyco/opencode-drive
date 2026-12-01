@@ -29,6 +29,11 @@ export interface Notification {
 export interface Options {
   readonly connectTimeout?: number
   readonly firstWireId?: number
+  /**
+   * The surface the endpoint declares, read at each request. Only a terminal takes arrows and
+   * modified Tab as escape sequences; other surfaces get `ui.press` as given. Defaults to a terminal.
+   */
+  readonly surface?: () => string
   readonly onClose?: () => Effect.Effect<void>
   readonly onNotification?: (
     notification: Notification,
@@ -240,7 +245,7 @@ export const make = Effect.fn("OpenCodeRpcProtocol.make")(function* (
             )
 
           const wireId = nextWireId++
-          const payload = message.tag === "ui.press"
+          const payload = message.tag === "ui.press" && (options?.surface?.() ?? "terminal") === "terminal"
             ? encodePressPayload(message.payload)
             : message.payload
           pending.set(wireId, {

@@ -79,6 +79,10 @@ const surfaceRequired: Record<Surface, ReadonlyArray<Handshake.Capability>> = {
   [Image.Surface]: Image.Capabilities,
 }
 
+function isSurface(surface: Handshake.Surface): surface is Surface {
+  return Object.hasOwn(surfaceRequired, surface)
+}
+
 /** The surface a capability belongs to, or undefined for a core capability. */
 export function capabilitySurface(capability: Handshake.Capability): Surface | undefined {
   if ((Terminal.Capabilities as ReadonlyArray<string>).includes(capability)) return Terminal.Surface
@@ -203,9 +207,12 @@ export const ui = Effect.fn("SimulationConnector.ui")(function* (
   endpoint: string,
   options?: Options,
 ) {
+  let declared: Handshake.Surface = Handshake.DefaultSurface
+  let explicit = false
   const protocol = yield* OpenCodeRpcProtocol.make(endpoint, {
     connectTimeout: options?.connectTimeout,
     firstWireId: 0,
+    surface: () => declared,
   })
   const rpc = yield* RpcClient.make(ClientUiRpcs).pipe(
     Effect.provideService(RpcClient.Protocol, protocol),
@@ -216,7 +223,6 @@ export const ui = Effect.fn("SimulationConnector.ui")(function* (
   const optionalCore: ReadonlyArray<Handshake.Capability> = ["ui.snapshot", "ui.click.semantic", "ui.mouse"]
   const required = FrontendProtocol.Capabilities.filter((capability) => !optionalCore.includes(capability))
   const optional = [...optionalCore, ...Terminal.Capabilities, ...Image.Capabilities]
-  let declared: Handshake.Surface = Handshake.DefaultSurface
   const compatibility = yield* negotiate(
     endpoint,
     "ui",
@@ -229,6 +235,7 @@ export const ui = Effect.fn("SimulationConnector.ui")(function* (
       optionalCapabilities: optional,
     }).pipe(Effect.tap((response) => Effect.sync(() => {
       declared = Handshake.surfaceOf(response)
+      explicit = response.surface !== undefined
     }))),
     options?.compatibility,
   )
@@ -238,7 +245,13 @@ export const ui = Effect.fn("SimulationConnector.ui")(function* (
     return yield* fail(
       `Expected the ${options.surface} UI surface, but the endpoint declares the ${declared} surface`,
     )
-  const needed = options?.surface === undefined ? [] : surfaceRequired[options.surface]
+  // The surface the caller drives, else the one the endpoint declares; an endpoint from before
+  // surfaces (`opencode-drive send`) is checked command by command instead.
+  const needed = options?.surface !== undefined
+    ? surfaceRequired[options.surface]
+    : explicit && isSurface(declared)
+      ? surfaceRequired[declared]
+      : []
   const missing = compatibility._tag === "Negotiated"
     ? needed.filter((capability) => !compatibility.capabilities.includes(capability))
     : []

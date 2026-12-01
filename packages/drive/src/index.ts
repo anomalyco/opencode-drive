@@ -9,6 +9,7 @@ export type {
   Gui,
   GuiOptions,
   OpenCode,
+  RuneOptions,
   Recording,
   Tui,
   TuiLaunchError,
