@@ -69,16 +69,23 @@ const startScoped = Effect.fn("DriveCli.startScoped")(function* (options: StartO
         Effect.tap(() => Effect.sync(() => logSuccess(`loading script ${scriptModule}`))),
       )
     : undefined
-  const script = loadedScript && (options.keypressOverlay || options.pointerOverlay)
+  if (options.rune !== undefined && loadedScript !== undefined && (!("launch" in loadedScript) || loadedScript.launch !== "gui-rune"))
+    return yield* Effect.fail(new Error("--rune requires a script with launch: \"gui-rune\""))
+  const withRune = options.rune !== undefined && loadedScript !== undefined && "launch" in loadedScript && loadedScript.launch === "gui-rune"
+    ? { ...loadedScript, rune: { ...loadedScript.rune, binary: undefined, dev: options.rune } }
+    : loadedScript
+  const script = withRune && (options.keypressOverlay || options.pointerOverlay)
     ? {
-        ...loadedScript,
+        ...withRune,
         tui: {
-          ...loadedScript.tui,
+          ...withRune.tui,
           ...(options.keypressOverlay ? { keypressOverlay: true } : {}),
           ...(options.pointerOverlay ? { pointerOverlay: true } : {}),
         },
       }
-    : loadedScript
+    : withRune
+  if (script && "launch" in script && script.launch === "gui-rune" && options.visible)
+    return yield* Effect.fail(new Error("--visible is not supported when launch is gui-rune: Rune runs headless"))
   if (script && "launch" in script && options.record) {
     return yield* Effect.fail(new Error(`--record is not supported when launch is ${script.launch}`))
   }
@@ -96,6 +103,8 @@ const startScoped = Effect.fn("DriveCli.startScoped")(function* (options: StartO
     dev: options.dev,
     scripted: options.script !== undefined,
     network: script?.network,
+    // Rune serves the instance's UI endpoint, so `send --name` reaches it.
+    reserveUi: script !== undefined && "launch" in script && script.launch === "gui-rune",
     visible: options.visible,
     record: options.record,
     viewport: script?.tui?.viewport,
@@ -509,7 +518,7 @@ function run(
       if (options.pointerOverlay)
         await runEffect(Effect.scoped(Effect.gen(function* () {
           const connection = yield* SimulationConnector.ui(instance.endpoints.ui)
-          if (!SimulationConnector.supportsCapability(connection.compatibility, "ui.recording.pointer"))
+          if (!SimulationConnector.supportsUiCapability(connection, "ui.recording.pointer"))
               yield* Effect.fail(new Error("--pointer-overlay requires an OpenCode endpoint with ui.recording.pointer"))
         })))
       log("OpenCode ready")

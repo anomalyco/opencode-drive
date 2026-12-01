@@ -3,6 +3,7 @@ import type * as Tool from "../tool/index.js"
 import type * as OpenCodeUi from "../driver/ui.js"
 import type * as OpenCodeTui from "../driver/client.js"
 import type * as OpenCodeGui from "../driver/gui.js"
+import type * as OpenCodeRune from "../driver/rune.js"
 import type { Llm } from "../driver/llm.js"
 import type { Options as LlmOptions } from "../driver/llm-controller.js"
 import type { Network } from "../driver/network.js"
@@ -36,7 +37,7 @@ export interface ScriptContext {
   readonly fs: ProjectFileSystem
   readonly tui: OpenCodeTui.Tui
   /** Convenience alias for the primary TUI's UI. */
-  readonly ui: OpenCodeUi.Ui
+  readonly ui: OpenCodeUi.TerminalUi
   /** OpenCode Desktop, available when the script sets `launch: "gui"`. */
   readonly gui: undefined
   readonly tuis: OpenCodeTui.Tuis
@@ -64,6 +65,13 @@ export interface GuiScriptContext extends Omit<ScriptContext, "tui" | "ui" | "gu
   readonly gui: OpenCodeGui.Gui
 }
 
+export interface RuneScriptContext extends Omit<ScriptContext, "tui" | "ui" | "gui"> {
+  readonly tui: undefined
+  /** The Rune desktop app's simulation UI, an image surface. Coordinates and sizes are points, not cells. */
+  readonly ui: OpenCodeUi.ImageUi
+  readonly gui: undefined
+}
+
 export interface ManualScriptContext extends Omit<ScriptContext, "opencode" | "tui" | "ui"> {
   readonly tui: null
   readonly ui: null
@@ -71,6 +79,7 @@ export interface ManualScriptContext extends Omit<ScriptContext, "opencode" | "t
 
 export type ScriptRun = (context: ScriptContext) => Effect.Effect<void, unknown>
 export type GuiScriptRun = (context: GuiScriptContext) => Effect.Effect<void, unknown>
+export type RuneScriptRun = (context: RuneScriptContext) => Effect.Effect<void, unknown>
 export type ManualScriptRun = (
   context: ManualScriptContext,
 ) => Effect.Effect<void, unknown>
@@ -128,9 +137,19 @@ export interface GuiScriptDefinition extends Omit<ManualScriptDefinition, "launc
   readonly run: GuiScriptRun
 }
 
+export interface RuneScriptDefinition extends Omit<ManualScriptDefinition, "launch" | "run"> {
+  /** The server and the Rune desktop app (`anomalyco/rune-desktop`) are launched automatically, headless. */
+  readonly launch: "gui-rune"
+  /** Selects and configures the Rune app. */
+  readonly rune?: OpenCodeRune.RuneOptions
+  /** Runs after Rune is connected to the shared service with a new session's composer focused. */
+  readonly run: RuneScriptRun
+}
+
 export type ScriptDefinitionInput =
   | AutomaticScriptDefinition
   | GuiScriptDefinition
+  | RuneScriptDefinition
   | ManualScriptDefinition
 
 export type ScriptDefinition = ScriptDefinitionInput & {

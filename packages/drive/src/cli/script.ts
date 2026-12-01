@@ -7,6 +7,7 @@ import * as OpenCodeDriver from "../driver/index.js"
 import type * as OpenCodeTui from "../driver/client.js"
 import * as OpenCodeUi from "../driver/ui.js"
 import * as OpenCodeGui from "../driver/gui.js"
+import * as OpenCodeRune from "../driver/rune.js"
 import * as PreparedDriver from "../driver/prepared.js"
 import type * as OpenCodeInstance from "../instance/runtime.js"
 import { createScriptFileSystem } from "../script/filesystem.js"
@@ -15,6 +16,7 @@ import { Names as ToolNames } from "../tool/types.js"
 import type {
   AutomaticScriptDefinition,
   GuiScriptDefinition,
+  RuneScriptDefinition,
   ScriptDefinition,
 } from "../script/types.js"
 
@@ -69,9 +71,11 @@ export const runScript = Effect.fn("DriveCli.runScript")(function* (
     recordings.add(path)
     onRecording?.(path)
   }
-  const adaptUi = (ui: OpenCodeUi.Ui): OpenCodeUi.Ui => {
+  const adaptUi = <U extends OpenCodeUi.Ui>(ui: U): U => {
+    // transform keeps the surface's capture, transformed, alongside the core.
     const transformed = OpenCodeUi.transform(ui, runUi)
     return {
+      ...ui,
       ...transformed,
       screenshot: (name) =>
         transformed.screenshot(name).pipe(
@@ -168,12 +172,24 @@ export const runScript = Effect.fn("DriveCli.runScript")(function* (
         failure,
       )
     })
+  const automaticRune = (definition: RuneScriptDefinition) =>
+    Effect.gen(function* () {
+      const opencode = yield* prepared.server.launch()
+      const { ui, failure } = yield* OpenCodeRune.launch(instance, definition.rune)
+      onReady?.()
+      return yield* Effect.raceFirst(
+        definition.run({ ...context, opencode, tui: undefined, ui: adaptUi(ui), gui: undefined }),
+        failure,
+      )
+    })
   const execution =
     !("launch" in script)
       ? automatic(script)
       : script.launch === "gui"
         ? automaticGui(script)
-        : script.run({ ...context, tui: null, ui: null, gui: undefined })
+        : script.launch === "gui-rune"
+          ? automaticRune(script)
+          : script.run({ ...context, tui: null, ui: null, gui: undefined })
   if (!Effect.isEffect(execution))
     return yield* Effect.fail(new Error("script run must return an Effect"))
   if (primaryTui !== undefined) onReady?.()
@@ -215,7 +231,8 @@ function isScriptDefinition(value: unknown): value is ScriptDefinition {
     (value.llm === undefined || isLlmOptions(value.llm)) &&
     (value.tui === undefined || isTuiOptions(value.tui)) &&
     (value.gui === undefined || isGuiOptions(value.gui)) &&
-    (!("launch" in value) || value.launch === "manual" || value.launch === "gui")
+    (value.rune === undefined || isRuneOptions(value.rune)) &&
+    (!("launch" in value) || value.launch === "manual" || value.launch === "gui" || value.launch === "gui-rune")
   )
 }
 
@@ -226,6 +243,23 @@ function isGuiOptions(value: unknown) {
     (value.env === undefined ||
       (isRecord(value.env) && Object.values(value.env).every((item) => typeof item === "string"))) &&
     (value.timeout === undefined || (typeof value.timeout === "number" && value.timeout > 0))
+  )
+}
+
+function isRuneOptions(value: unknown) {
+  if (!isRecord(value)) return false
+  const positive = (item: unknown) => typeof item === "number" && Number.isFinite(item) && item > 0
+  return (
+    (value.binary === undefined || typeof value.binary === "string") &&
+    (value.dev === undefined || typeof value.dev === "string") &&
+    (value.viewport === undefined ||
+      (isRecord(value.viewport) && Number.isInteger(value.viewport.width) && positive(value.viewport.width) &&
+        Number.isInteger(value.viewport.height) && positive(value.viewport.height))) &&
+    (value.scale === undefined || positive(value.scale)) &&
+    (value.theme === undefined || value.theme === "dark" || value.theme === "light") &&
+    (value.env === undefined ||
+      (isRecord(value.env) && Object.values(value.env).every((item) => typeof item === "string"))) &&
+    (value.timeout === undefined || positive(value.timeout))
   )
 }
 

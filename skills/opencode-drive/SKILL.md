@@ -137,7 +137,7 @@ name. Drive pins `OPENCODE_CONFIG_DIR` to the isolated project's `.opencode`, so
 UI operations are Effects:
 
 - `ui.submit(text)` types and presses Enter.
-- `ui.state()`, `ui.capture()`, and `ui.matches(text)` inspect the terminal. `ui.capture()` returns the raw terminal frame as data.
+- `ui.state()`, `ui.capture()`, and `ui.matches(text)` inspect the terminal. `ui.capture()` returns the raw terminal frame as data; it exists only on a terminal `ui` (a TUI's), as `ui.captureImage()` exists only on an image `ui` (Rune's).
 - `ui.snapshot()` returns the versioned semantic tree; `ui.getNode(query, options?)` polls for one exact semantic match.
 - `ui.waitFor(textOrPredicate, options?)` polls until a match.
 - `ui.getElement(query, options?)`, `ui.focus(...)`, and `ui.click(...)` target interactive elements.
@@ -178,7 +178,8 @@ yield* llm.serve((_request, index) =>
 Use the capability names literally: `opencode` is the generated OpenCode SDK,
 `tui` is the primary frontend process, `ui` is `tui.ui`, `tuis` launches
 additional frontend processes, and `gui` is the OpenCode Desktop window in
-`launch: "gui"` scripts. `environment` holds the variables that point any
+`launch: "gui"` scripts (in `launch: "gui-rune"` scripts `ui` is the Rune
+app's). `environment` holds the variables that point any
 other process, such as `opencode run` or an SDK script, at the isolated
 OpenCode; spread it over `process.env` and use `directory` as the working
 directory.
@@ -547,6 +548,62 @@ Cancellation uses Effect interruption. Interrupting the script or an
 operation's fiber interrupts in-flight work and runs scoped finalizers; do not
 introduce `AbortSignal` or Promise cancellation wrappers.
 
+
+### Rune desktop
+
+Set `launch: "gui-rune"` to drive the Rune desktop app (`anomalyco/rune-desktop`)
+headless. Drive starts the shared server, launches Rune with no window against
+it, and connects to Rune's simulation UI endpoint. Rune declares the image
+surface, so `run` gets an `ImageUi`: the core `ui` every surface shares plus
+`ui.captureImage()`, with no terminal `ui.capture()` (`tui` and `gui` are
+`undefined`). Coordinates and sizes are points, not cells.
+`ui.snapshot()` is Rune's element tree (ids are element keys, else `<keyed ancestor>/<key>`, else paths, made unique with `#2`, `#3`; roles
+and labels as a screen reader gets them), so prefer `ui.getNode({ role, label })`
+and `ui.click(node)` over coordinates. `ui.screenshot(name)` saves Rune's own
+pixels; `ui.captureImage()` returns them as a base64 PNG with its size and scale.
+
+```ts
+import { Effect } from "effect"
+import { defineScript, Llm } from "opencode-drive"
+
+export default defineScript({
+  launch: "gui-rune",
+  rune: { viewport: { width: 1280, height: 800 }, scale: 2, theme: "dark" },
+  project: { git: true, files: { "README.md": "# Fixture\n" } },
+  run: ({ ui, llm }) =>
+    Effect.gen(function* () {
+      yield* llm.queue(Llm.reasoning("Checking"), Llm.text("Hello from Rune"))
+      yield* ui.submit("Say hello")
+      yield* ui.waitFor("Hello from Rune")
+      const copy = yield* ui.getNode({ role: "button", label: "Copy response" })
+      yield* ui.screenshot("hello")
+      yield* ui.click(copy)
+    }),
+})
+```
+
+```bash
+# A built app, or a rune-desktop checkout Drive builds first (cargo build -p opencode-desktop)
+opencode-drive start --name rune --script ./rune.ts --rune ~/projects/rune-desktop
+```
+
+`rune.binary`/`rune.dev` or `OPENCODE_DRIVE_RUNE` pick the app without
+`--rune`. Rune starts in a new session of the script's project with its
+composer focused. On Linux it renders with lavapipe unless `VK_ICD_FILENAMES`
+is set. Reply text may wrap paths in Unicode isolates; `ui.waitFor(text)`
+ignores them. Recording (terminal-only) is not available for Rune yet, and wait
+timeouts carry no `error.frame`. Drive waits for the configured model's
+provider and name in the composer before `run`. `opencode-drive send --name`
+reaches Rune; `--visible` is rejected (headless only).
+
+On Rune every coordinate and size is in points, `ui.resize({ cols, rows })`
+included (width and height in points). On macOS the Cmd key is `super`
+(`ui.press("k", { super: true })`); elsewhere `ctrl` is the shortcut modifier.
+Upgrading from an earlier Drive: the terminal frame types moved from `Frontend`
+to `Terminal` (`Terminal.CapturedFrame`, `Terminal.CapturedImage`,
+`Terminal.Color`, `Terminal.RecordingFinish`), and the UI with `capture()` is
+`TerminalUi` (`Ui` is now the core shared by every surface).
+
 ## Prepare An Instance
 
 Use `init` only when files must be copied into an isolated home or project before a named live or scripted instance starts:
@@ -589,8 +646,11 @@ opencode-drive stop --name demo
 
 Image commands have one simple distinction:
 
-- `--command.ui.capture` prints the raw terminal frame as JSON.
-- `--command.ui.screenshot` saves that frame as a PNG and prints its absolute path.
+- `--command.ui.capture` prints the raw terminal frame as JSON (TUI instances).
+- `--command.ui.captureImage` prints the image frame (a base64 PNG with width, height and scale) as JSON (Rune instances).
+- `--command.ui.screenshot` saves the instance's frame as a PNG and prints its absolute path, on either.
+
+`send` checks each command against the surface the instance's UI declares: a TUI is the terminal surface and refuses `ui.captureImage`, Rune is the image surface and refuses `ui.capture` and `ui.recording.finish`, each with an error naming the surface.
 
 Drive chooses the PNG directory. Do not configure a media directory or expect the OpenCode endpoint to provide one. Run `--command.ui.screenshot` as its own `send` invocation when the path is needed on stdout; a multi-command batch reports only whether the batch succeeded.
 
@@ -607,9 +667,10 @@ Drive chooses the PNG directory. Do not configure a media directory or expect th
 - `--command.ui.screenshot` or `--command.ui.screenshot '{"name":"home"}'`
 - `--command.ui.state`
 - `--command.ui.snapshot`
-- `--command.ui.capture`
+- `--command.ui.capture` (terminal)
+- `--command.ui.captureImage` (image)
 - `--command.ui.matches '{"text":"OpenCode"}'`
-- `--command.ui.recording.finish`
+- `--command.ui.recording.finish` (terminal)
 
 Use `meta` for the terminal Alt modifier. For example:
 `--command.ui.press '{"key":"down","modifiers":{"meta":true}}'`.

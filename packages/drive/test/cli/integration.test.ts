@@ -14,7 +14,9 @@ import {
 import { createResponseSettings, generateResponse } from "../../src/cli/response-generator.js"
 import { CommandBatchError, executeCommands } from "../../src/cli/commands.js"
 import { splitText } from "../../src/cli/mock-backend.js"
-import { resolveSendEndpoint } from "../../src/cli/send.js"
+import { resolveSendEndpoint, send } from "../../src/cli/send.js"
+import { OpenCodeRune } from "../../src/driver/rune.js"
+import { Effect } from "effect"
 import { sendError, sendResult, startTransportPeer } from "../simulation/transport-peer.js"
 
 const roots: string[] = []
@@ -95,6 +97,82 @@ describe("opencode-drive", () => {
       }
     } finally {
       await Promise.all(peers.map((peer) => peer.stop()))
+    }
+  })
+
+  test("validates send commands against the instance's UI surface", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+    const frame = { cols: 1, rows: 1, cursor: [0, 0], lines: [{ spans: [] }] }
+    const terminal = startTransportPeer(({ request, socket }) => sendResult(socket, request, frame))
+    const image = startTransportPeer(
+      ({ request, socket }) => sendResult(socket, request, { format: "png", width: 1, height: 1, scale: 2, data: png }),
+      { surface: "image" },
+    )
+    try {
+      // A TUI declares no surface (a terminal): it refuses the image capture and answers ui.capture.
+      await expect(executeCommands(terminal.url, [{ operation: "ui.captureImage" }])).rejects.toMatchObject({
+        reason: {
+          name: "SimulationError",
+          method: "ui.captureImage",
+          message: "ui.captureImage belongs to the image surface, but this instance's UI is the terminal surface; use ui.capture or ui.screenshot",
+        },
+      })
+      expect(await executeCommands(terminal.url, [{ operation: "ui.capture" }])).toEqual({
+        results: [{ command: "ui.capture", result: frame }],
+      })
+      // Rune declares the image surface: it refuses the terminal capture and answers ui.captureImage.
+      await expect(executeCommands(image.url, [{ operation: "ui.capture" }])).rejects.toMatchObject({
+        reason: {
+          name: "SimulationError",
+          method: "ui.capture",
+          message: "ui.capture belongs to the terminal surface, but this instance's UI is the image surface; use ui.captureImage or ui.screenshot",
+        },
+      })
+      expect(await executeCommands(image.url, [{ operation: "ui.captureImage" }])).toMatchObject({
+        results: [{ command: "ui.captureImage", result: { format: "png", scale: 2 } }],
+      })
+      expect(terminal.received.map(({ request }) => request.method)).toEqual(["ui.capture"])
+      expect(image.received.map(({ request }) => request.method)).toEqual(["ui.captureImage"])
+    } finally {
+      await Promise.all([terminal.stop(), image.stop()])
+    }
+  })
+
+  test("sends to a gui-rune instance by name through the endpoint Rune serves", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+    const root = await temporary()
+    const media = join(root, "media")
+    // Rune listens on its drive manifest's endpoints.ui; this peer stands in for it.
+    const rune = startTransportPeer(
+      ({ request, socket }) =>
+        sendResult(
+          socket,
+          request,
+          request.method === "ui.captureImage"
+            ? { format: "png", width: 1, height: 1, scale: 2, data: png }
+            : { focused: { editor: true }, elements: [] },
+        ),
+      { surface: "image" },
+    )
+    try {
+      const endpoints = { ui: rune.url, backend: "ws://127.0.0.1:2" }
+      await withRegistry(root, async () => {
+        // `start` registers the instance's endpoints and gui-rune writes Rune's manifest with the same ones.
+        const manifest = await Effect.runPromise(
+          OpenCodeRune.writeManifest(join(root, "registry"), "rune-send-test", { endpoints, media }),
+        )
+        expect((await Bun.file(manifest).json()).endpoints.ui).toBe(rune.url)
+        await register({ ...testManifest("gui-rune-send", process.pid), endpoints, media })
+        await send({
+          kind: "send",
+          name: "gui-rune-send",
+          commands: [{ operation: "ui.state" }, { operation: "ui.captureImage" }, { operation: "ui.screenshot", value: '{"name":"rune-send"}' }],
+        })
+      })
+      expect(rune.received.map(({ request }) => request.method)).toEqual(["ui.state", "ui.captureImage", "ui.captureImage"])
+      expect(await Bun.file(join(media, "rune-send.png")).exists()).toBe(true)
+    } finally {
+      await rune.stop()
     }
   })
 
@@ -1033,6 +1111,13 @@ describe("opencode-drive", () => {
     )
     const gui = spawn(["check", join(directory, "gui.ts")], root)
     expect(await gui.exited).toBe(0)
+
+    await Bun.write(
+      join(directory, "gui-rune.ts"),
+      'import { defineScript, Effect } from "opencode-drive"\nexport default defineScript({ launch: "gui-rune", rune: { binary: "opencode-desktop", viewport: { width: 1280, height: 800 }, scale: 2, theme: "light" }, run: ({ ui }) => ui.submit("Hello").pipe(Effect.andThen(ui.screenshot("rune")), Effect.asVoid) })\n',
+    )
+    const rune = spawn(["check", join(directory, "gui-rune.ts")], root)
+    expect(await rune.exited).toBe(0)
   }, 60_000)
 
   test("runs a script imported from the Drive source checkout", async () => {

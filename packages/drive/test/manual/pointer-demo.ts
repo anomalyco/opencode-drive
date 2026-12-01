@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { Frontend, OpenCodeDriver } from "opencode-drive"
+import { OpenCodeDriver, Terminal } from "opencode-drive"
 
 // OPENCODE_DEV=/path/to/opencode OPENCODE_DRIVE_MEDIA_DIR=$PWD/.drive-output \
 //   bun run drive run test/manual/pointer-demo.ts
@@ -68,7 +68,7 @@ export default OpenCodeDriver.use({
   console.log("video:", yield* recording.finish())
 }))
 
-function locate(frame: Frontend.CapturedFrame, text: string) {
+function locate(frame: Terminal.CapturedFrame, text: string) {
   const row = frame.lines.findIndex((line) => line.spans.map((span) => span.text).join("").includes(text))
   if (row < 0) throw new Error(`missing text: ${text}`)
   const line = frame.lines[row]?.spans.map((span) => span.text).join("") ?? ""
@@ -76,7 +76,7 @@ function locate(frame: Frontend.CapturedFrame, text: string) {
   return { x: line.indexOf(text) + text.length + 2, y: row }
 }
 
-function background(frame: Frontend.CapturedFrame, x: number, y: number) {
+function background(frame: Terminal.CapturedFrame, x: number, y: number) {
   let column = 0
   for (const span of frame.lines[y]?.spans ?? []) {
     column += span.width

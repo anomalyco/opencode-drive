@@ -1,6 +1,8 @@
 import * as Schema from "effect/Schema"
 import { Rpc, RpcClientError, RpcGroup } from "effect/rpc"
 import { Backend, Frontend, Handshake } from "./protocol.js"
+import { Image } from "./protocol/image.js"
+import { Terminal } from "./protocol/terminal.js"
 
 export class SimulationRequestError extends Schema.TaggedError<SimulationRequestError>()(
   "SimulationRequestError",
@@ -48,13 +50,9 @@ export const UiRpcs = RpcGroup.make(
   }),
   request("ui.state", { success: Frontend.State }),
   request("ui.snapshot", { success: Frontend.SemanticSnapshot }),
-  request("ui.capture", { success: Frontend.CapturedFrame }),
   request("ui.matches", {
     payload: Frontend.MatchesParams,
     success: Frontend.Matches,
-  }),
-  request("ui.recording.finish", {
-    success: Frontend.RecordingFinish,
   }),
   request("ui.type", {
     payload: Frontend.TypeParams,
@@ -85,6 +83,15 @@ export const UiRpcs = RpcGroup.make(
     payload: Frontend.ResizeParams,
     success: Frontend.State,
   }),
+)
+
+export const TerminalRpcs = RpcGroup.make(
+  request("ui.capture", { success: Terminal.CapturedFrame }),
+  request("ui.recording.finish", { success: Terminal.RecordingFinish }),
+)
+
+export const ImageRpcs = RpcGroup.make(
+  request("ui.captureImage", { success: Image.CapturedFrame }),
 )
 
 export const BackendRpcs = RpcGroup.make(

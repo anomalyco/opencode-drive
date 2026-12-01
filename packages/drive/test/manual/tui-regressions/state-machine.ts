@@ -1,4 +1,4 @@
-import type { Ui } from "../../../src/index.js"
+import type { TerminalUi as Ui } from "../../../src/index.js"
 import { Effect, Exit, Random } from "effect"
 
 export interface Context {

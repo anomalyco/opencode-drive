@@ -74,6 +74,19 @@ export namespace Handshake {
   export const EndpointRole = Schema.Literals(["ui", "backend"])
   export type EndpointRole = Schema.Schema.Type<typeof EndpointRole>
 
+  /**
+   * What a `ui` endpoint draws, declared in its handshake response. Each surface has a schema module
+   * next to this one (`protocol/terminal.ts`, `protocol/image.ts`) with its own capabilities and
+   * requests. Absent means `DefaultSurface`, so endpoints from before surfaces keep working.
+   */
+  export const Surface = Schema.NonEmptyString
+  export type Surface = Schema.Schema.Type<typeof Surface>
+  export const DefaultSurface = "terminal" satisfies Surface
+
+  /** The surface a handshake response declares. */
+  export const surfaceOf = (response: { readonly surface?: Surface }): Surface =>
+    response.surface ?? DefaultSurface
+
   export const Identity = Schema.Struct({
     name: Schema.NonEmptyString,
     version: Schema.NonEmptyString,
@@ -96,6 +109,7 @@ export namespace Handshake {
     role: EndpointRole,
     server: Identity,
     capabilities: Schema.Array(Capability).check(Schema.isUnique()),
+    surface: Schema.optionalKey(Surface),
   })
   export interface Response extends Schema.Schema.Type<typeof Response> {}
 
@@ -107,6 +121,12 @@ export namespace Handshake {
   export interface Request extends Schema.Schema.Type<typeof Request> {}
 }
 
+/**
+ * The core frontend protocol: methods that mean the same on every surface. Coordinates and sizes
+ * (`ui.mouse`, `ui.click`, `ui.resize`, `Element`) are in the surface's units: cells for a
+ * terminal, logical points for an image. Surface-specific methods (frame capture, recording) live in
+ * that surface's module.
+ */
 export namespace Frontend {
   export const Capabilities = [
     "ui.type",
@@ -117,13 +137,10 @@ export namespace Frontend {
     "ui.click",
     "ui.click.semantic",
     "ui.mouse",
-    "ui.recording.pointer",
     "ui.resize",
     "ui.matches",
     "ui.state",
     "ui.snapshot",
-    "ui.capture",
-    "ui.recording.finish",
   ] as const satisfies ReadonlyArray<Handshake.Capability>
   export type Capability = typeof Capabilities[number]
 
@@ -261,51 +278,6 @@ export namespace Frontend {
   })
   export interface SemanticSnapshot extends Schema.Schema.Type<typeof SemanticSnapshot> {}
 
-  export const Color = Schema.Tuple([
-    Schema.Number,
-    Schema.Number,
-    Schema.Number,
-    Schema.Number,
-  ])
-  export type Color = Schema.Schema.Type<typeof Color>
-
-  export const CapturedImage = Schema.Struct({
-    x: Schema.Number,
-    y: Schema.Number,
-    width: Schema.Number,
-    height: Schema.Number,
-    pixelWidth: Schema.Number,
-    pixelHeight: Schema.Number,
-    rgba: Schema.String.check(Schema.isBase64()),
-  })
-  export interface CapturedImage
-    extends Schema.Schema.Type<typeof CapturedImage> {}
-
-  export const CapturedFrame = Schema.Struct({
-    cols: Schema.Number,
-    rows: Schema.Number,
-    cursor: Schema.Tuple([Schema.Number, Schema.Number]),
-    lines: Schema.Array(
-      Schema.Struct({
-        spans: Schema.Array(
-          Schema.Struct({
-            text: Schema.String,
-            fg: Color,
-            bg: Color,
-            attributes: Schema.Number,
-            width: Schema.Number,
-          }),
-        ),
-      }),
-    ),
-    images: Schema.optionalKey(Schema.Array(CapturedImage)),
-  })
-  export interface CapturedFrame
-    extends Schema.Schema.Type<typeof CapturedFrame> {}
-
-  export const RecordingFinish = Schema.String
-  export type RecordingFinish = Schema.Schema.Type<typeof RecordingFinish>
-
   export const Matches = Schema.Boolean
   export type Matches = Schema.Schema.Type<typeof Matches>
 
@@ -401,12 +373,7 @@ export namespace Frontend {
         "ui.enter",
         "ui.state",
         "ui.snapshot",
-        "ui.recording.finish",
       ]),
-    }),
-    Schema.Struct({
-      ...JsonRpc.RequestFields,
-      method: Schema.Literal("ui.capture"),
     }),
   ])
   export type Request = Schema.Schema.Type<typeof Request>

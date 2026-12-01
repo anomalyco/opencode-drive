@@ -6,7 +6,7 @@ import * as Scope from "effect/Scope"
 import * as Deferred from "effect/Deferred"
 import type * as OpenCodeInstance from "../instance/runtime.js"
 import type * as SimulationConnector from "../simulation/connector.js"
-import { supportsCapability } from "../simulation/connector.js"
+import { supportsUiCapability } from "../simulation/connector.js"
 import type { Frontend } from "../client/protocol.js"
 import { finalizeRecording } from "../recording/finalize.js"
 import { appendMark } from "../recording/marks.js"
@@ -25,7 +25,7 @@ export interface TuiOptions {
 }
 
 export interface Tui {
-  readonly ui: OpenCodeUi.Ui
+  readonly ui: OpenCodeUi.TerminalUi
   readonly recording?: Recording
   readonly close: () => Effect.Effect<void>
 }
@@ -93,10 +93,10 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
     return yield* Effect.fail(
       error("tui.launch", "keypressOverlay requires recording"),
     )
-  const connection = yield* connector.ui(launched.endpoint, { compatibility })
+  const connection = yield* connector.ui(launched.endpoint, { compatibility, surface: "terminal" })
   if (options.pointerOverlay && launched.recording === undefined)
     return yield* Effect.fail(error("tui.launch", "pointerOverlay requires recording"))
-  if (options.pointerOverlay && !supportsCapability(connection.compatibility, "ui.recording.pointer"))
+  if (options.pointerOverlay && !supportsUiCapability(connection, "ui.recording.pointer"))
     return yield* Effect.fail(error("tui.launch", "pointerOverlay requires an OpenCode endpoint with ui.recording.pointer"))
   const ui = OpenCodeUi.make(connection, {
     screenshotDirectory: launched.media,

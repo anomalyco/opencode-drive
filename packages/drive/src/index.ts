@@ -4,15 +4,18 @@ export * as Llm from "./llm/index.js"
 export * as OpenCodeDriver from "./driver/index.js"
 export * as Errors from "./script/errors.js"
 export * as Tool from "./tool/index.js"
-export { Frontend } from "./client/protocol.js"
+export { Frontend, Image, Terminal } from "./client/protocol.js"
 export type {
   Gui,
   GuiOptions,
   OpenCode,
+  RuneOptions,
   Recording,
   Tui,
   TuiLaunchError,
   TuiOptions,
   Tuis,
   Ui,
+  TerminalUi,
+  ImageUi,
 } from "./driver/index.js"

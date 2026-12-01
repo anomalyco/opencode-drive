@@ -8,10 +8,10 @@ import {
   supportsCapability,
   type UiConnection,
 } from "../simulation/connector.js"
-import { Frontend } from "../client/protocol.js"
+import { Frontend, type Handshake, Image, Terminal } from "../client/protocol.js"
 import type { SimulationRequestError } from "../simulation/rpc.js"
 import { mediaDirectory } from "../instance/media.js"
-import { renderScreenshot } from "./screenshot.js"
+import { renderScreenshot, writeScreenshot } from "./screenshot.js"
 import {
   appendKeypress,
   formatArrow,
@@ -54,7 +54,8 @@ export class UiTimeoutError extends Schema.TaggedError<UiTimeoutError>()(
     operation: Schema.String,
     milliseconds: Schema.Number,
     message: Schema.String,
-    frame: Schema.optionalKey(Frontend.CapturedFrame),
+    /** The terminal's frame when the wait gave up; image surfaces attach none. */
+    frame: Schema.optionalKey(Terminal.CapturedFrame),
   },
 ) {}
 
@@ -69,7 +70,8 @@ export class UiWaitTimeoutError extends Schema.TaggedError<UiWaitTimeoutError>()
     operation: Schema.String,
     milliseconds: Schema.Number,
     message: Schema.String,
-    frame: Schema.optionalKey(Frontend.CapturedFrame),
+    /** The terminal's frame when the wait gave up; image surfaces attach none. */
+    frame: Schema.optionalKey(Terminal.CapturedFrame),
   },
 ) {}
 
@@ -154,11 +156,15 @@ export type PressError = OperationError | UiPressError
 export type ScreenshotError = OperationError | UiScreenshotError
 export type SemanticOperationError = OperationError | UiCapabilityError
 
+/**
+ * The core UI: what every surface offers. Coordinates and sizes are the surface's units, cells for a
+ * terminal and points for an image. `TerminalUi` and `ImageUi` add their surface's capture.
+ */
 export interface Ui {
   readonly state: () => Effect.Effect<Frontend.State, OperationError>
   readonly snapshot: () => Effect.Effect<Frontend.SemanticSnapshot, SemanticOperationError>
-  readonly capture: () => Effect.Effect<Frontend.CapturedFrame, OperationError>
   readonly matches: (text: string) => Effect.Effect<boolean, OperationError>
+  /** Saves the frontend's current frame as a PNG and returns its path: a rendered terminal frame, or an image frontend's own pixels. */
   readonly screenshot: (
     name?: string,
   ) => Effect.Effect<string, ScreenshotError>
@@ -174,7 +180,7 @@ export interface Ui {
   readonly focus: (
     target: number | Frontend.Element,
   ) => Effect.Effect<Frontend.State, OperationError>
-  /** Send real terminal mouse input at zero-based absolute cell coordinates. */
+  /** Sends real mouse input at zero-based absolute coordinates in the surface's units: cells for a terminal, points for an image. */
   readonly mouse: (
     params: Frontend.MouseParams,
   ) => Effect.Effect<Frontend.State, SemanticOperationError>
@@ -214,7 +220,17 @@ export interface Ui {
   >
 }
 
-interface Control extends Ui {
+/** A terminal frontend's UI (the OpenCode TUI): the core plus its cell frame. */
+export interface TerminalUi extends Ui {
+  readonly capture: () => Effect.Effect<Terminal.CapturedFrame, OperationError>
+}
+
+/** An image frontend's UI (OpenCode in Rune): the core plus its pixels. */
+export interface ImageUi extends Ui {
+  readonly captureImage: () => Effect.Effect<Image.CapturedFrame, OperationError>
+}
+
+interface TerminalControl extends TerminalUi {
   readonly finishRecording: () => Effect.Effect<string, OperationError>
 }
 
@@ -223,25 +239,32 @@ export interface Transform {
 }
 
 /** Applies one Effect transformation to every operation without changing the UI interface. */
-export const transform = (ui: Ui, apply: Transform): Ui => ({
-  state: () => apply(ui.state()),
-  snapshot: () => apply(ui.snapshot()),
-  capture: () => apply(ui.capture()),
-  matches: (text) => apply(ui.matches(text)),
-  screenshot: (name) => apply(ui.screenshot(name)),
-  type: (text) => apply(ui.type(text)),
-  press: (key, modifiers) => apply(ui.press(key, modifiers)),
-  enter: () => apply(ui.enter()),
-  arrow: (direction) => apply(ui.arrow(direction)),
-  focus: (target) => apply(ui.focus(target)),
-  mouse: (params) => apply(ui.mouse(params)),
-  click: (target, position) => apply(ui.click(target, position)),
-  resize: (viewport) => apply(ui.resize(viewport)),
-  submit: (text) => apply(ui.submit(text)),
-  waitFor: (target, options) => apply(ui.waitFor(target, options)),
-  getElement: (target, options) => apply(ui.getElement(target, options)),
-  getNode: (target, options) => apply(ui.getNode(target, options)),
-})
+export function transform(ui: TerminalUi, apply: Transform): TerminalUi
+export function transform(ui: ImageUi, apply: Transform): ImageUi
+export function transform(ui: Ui, apply: Transform): Ui
+export function transform(ui: Ui | TerminalUi | ImageUi, apply: Transform): Ui | TerminalUi | ImageUi {
+  const core: Ui = {
+    state: () => apply(ui.state()),
+    snapshot: () => apply(ui.snapshot()),
+    matches: (text) => apply(ui.matches(text)),
+    screenshot: (name) => apply(ui.screenshot(name)),
+    type: (text) => apply(ui.type(text)),
+    press: (key, modifiers) => apply(ui.press(key, modifiers)),
+    enter: () => apply(ui.enter()),
+    arrow: (direction) => apply(ui.arrow(direction)),
+    focus: (target) => apply(ui.focus(target)),
+    mouse: (params) => apply(ui.mouse(params)),
+    click: (target, position) => apply(ui.click(target, position)),
+    resize: (viewport) => apply(ui.resize(viewport)),
+    submit: (text) => apply(ui.submit(text)),
+    waitFor: (target, options) => apply(ui.waitFor(target, options)),
+    getElement: (target, options) => apply(ui.getElement(target, options)),
+    getNode: (target, options) => apply(ui.getNode(target, options)),
+  }
+  if ("capture" in ui) return { ...core, capture: () => apply(ui.capture()) }
+  if ("captureImage" in ui) return { ...core, captureImage: () => apply(ui.captureImage()) }
+  return core
+}
 
 interface ActivePoll {
   readonly connection: UiConnection
@@ -257,7 +280,34 @@ const CurrentPoll = Context.Reference<ActivePoll | undefined>(
   { defaultValue: () => undefined },
 )
 
-export const make = (connection: UiConnection, options?: Options): Control => {
+/** The UI of a terminal endpoint (the OpenCode TUI). */
+export const make = (connection: UiConnection, options?: Options): TerminalControl => {
+  const { captureImage: _, ...ui } = build(connection, options, Terminal.Surface)
+  return ui
+}
+
+/** The UI of an image endpoint (OpenCode in Rune). */
+export const makeImage = (connection: UiConnection, options?: Options): ImageUi => {
+  const { capture: _, finishRecording: __, ...ui } = build(connection, options, Image.Surface)
+  return ui
+}
+
+/**
+ * The UI of the surface the endpoint declares. A surface Drive has no module for gets the core UI,
+ * whose `screenshot` fails: Drive can't render its frame.
+ */
+export const forSurface = (connection: UiConnection, options?: Options): TerminalUi | ImageUi | Ui => {
+  if (connection.surface === Terminal.Surface) return make(connection, options)
+  if (connection.surface === Image.Surface) return makeImage(connection, options)
+  const { capture: _, captureImage: __, finishRecording: ___, ...ui } = build(connection, options, connection.surface)
+  return ui
+}
+
+const build = (
+  connection: UiConnection,
+  options: Options | undefined,
+  surface: Handshake.Surface,
+) => {
   const requestTimeout = RequestTimeout.make(options?.requestTimeout ?? 30_000)
   const evidenceTimeout = Math.min(requestTimeout, 1_000)
   const { rpc } = connection
@@ -314,10 +364,30 @@ export const make = (connection: UiConnection, options?: Options): Control => {
   const capture = Effect.fn("Ui.capture")(() =>
     call("capture", rpc["ui.capture"]()),
   )
+  const captureImage = Effect.fn("Ui.captureImage")(() =>
+    call("captureImage", rpc["ui.captureImage"]()),
+  )
   const matches = Effect.fn("Ui.matches")((text: string) =>
     read("matches", rpc["ui.matches"]({ text })),
   )
   const screenshot = Effect.fn("Ui.screenshot")(function* (name?: string) {
+    // An image frontend's screenshot is its own frame, as it drew it.
+    if (surface === Image.Surface) {
+      const image = yield* captureImage()
+      return yield* Effect.tryPromise({
+        try: () => writeScreenshot(Buffer.from(image.data, "base64"), options?.screenshotDirectory ?? mediaDirectory(), name),
+        catch: (cause) =>
+          new UiScreenshotError({
+            cause,
+            message: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+    }
+    if (surface !== Terminal.Surface)
+      return yield* new UiScreenshotError({
+        cause: undefined,
+        message: `ui.screenshot: Drive can't render the ${surface} surface's frame (it knows the terminal and image surfaces)`,
+      })
     const frame = yield* capture()
     const keys = options?.keypressTimeline
       ? yield* Effect.promise(() => loadRecentKeypresses(options.keypressTimeline!))
@@ -394,7 +464,7 @@ export const make = (connection: UiConnection, options?: Options): Control => {
     milliseconds: number,
     message: string,
   ) =>
-    rpc["ui.capture"]().pipe(
+    (surface === Terminal.Surface ? rpc["ui.capture"]() : Effect.succeed(undefined)).pipe(
       Effect.timeoutOrElse({
         duration: evidenceTimeout,
         orElse: () => Effect.succeed(undefined),
@@ -683,6 +753,7 @@ export const make = (connection: UiConnection, options?: Options): Control => {
     state,
     snapshot,
     capture,
+    captureImage,
     matches,
     screenshot,
     finishRecording,

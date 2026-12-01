@@ -576,7 +576,7 @@ diagnostics. Use `Effect.sleep(milliseconds)` for unconditional delays.
 
 The `fs`, `ui`, `llm`, `tools`, `server`, and `tuis` capabilities expose
 Effect-returning operations. Compose them with `yield*`, `Effect.flatMap`, or
-other Effect operators. Scripts receive the same `Ui`, `Tui`, `Tuis`, and TUI
+other Effect operators. Scripts receive the same `TerminalUi`, `Tui`, `Tuis`, and TUI
 options as `OpenCodeDriver`; `defineScript` does not define a second
 programmatic interface. Predicates passed to `ui.waitFor` may return a boolean
 or an Effect.
@@ -610,6 +610,77 @@ export default defineScript({
 
 Desktop runs with an isolated profile and never touches your installed app's
 data.
+
+Set `launch: "gui-rune"` to drive the Rune desktop app
+([`anomalyco/rune-desktop`](https://github.com/anomalyco/rune-desktop)) headless.
+Drive starts the shared server, launches Rune with no window against it, and
+connects to Rune's simulation UI endpoint. Rune declares the protocol's image
+surface, so `run` gets an `ImageUi`: the core every surface shares (`type`,
+`press`, `submit`, `click` by element or semantic node, `mouse`, `resize`,
+`state`, `snapshot` of Rune's element tree with ids, roles, labels and bounds,
+`matches`, `waitFor`, `getNode`, `screenshot`) plus `ui.captureImage()`, Rune's
+own pixels rendered offscreen as a PNG (`ui.captureImage` on the wire).
+`ui.screenshot` saves that PNG. Coordinates and sizes are logical points rather
+than terminal cells. `tui` and `gui` are undefined.
+
+The surfaces are typed apart: a TUI script's `ui` is a `TerminalUi` with
+`ui.capture()` (the cell frame) and no `captureImage`, and a Rune script's `ui`
+has `captureImage` and no `capture`. `ui.screenshot(name)` is the one way to
+get an image from either.
+
+Upgrading: these are breaking type moves. The terminal frame's schemas moved from
+`Frontend` to the `Terminal` module (`Frontend.CapturedFrame`,
+`Frontend.CapturedImage`, `Frontend.Color` and `Frontend.RecordingFinish` are
+now `Terminal.CapturedFrame`, `Terminal.CapturedImage`, `Terminal.Color` and
+`Terminal.RecordingFinish`), and the UI type that has `capture()` is now
+`TerminalUi`; `Ui` is the core every surface shares, without `capture`.
+
+On an image surface every coordinate and size is in logical points:
+`ui.mouse`, `ui.click` positions, element bounds, and `ui.resize({ cols, rows })`,
+whose `cols` and `rows` are the width and height in points. Rune maps
+`ctrl` to the shortcut modifier off macOS; on macOS the Cmd key is `super`
+(`ui.press("k", { super: true })` is Cmd+K).
+
+```ts
+import { Effect } from "effect"
+import { defineScript, Llm } from "opencode-drive"
+
+export default defineScript({
+  launch: "gui-rune",
+  rune: { viewport: { width: 1280, height: 800 }, scale: 2, theme: "dark" },
+  run: ({ ui, llm }) =>
+    Effect.gen(function* () {
+      yield* llm.queue(Llm.text("Hello from Rune"))
+      yield* ui.submit("Say hello")
+      yield* ui.waitFor("Hello from Rune")
+      yield* ui.screenshot("hello")
+    }),
+})
+```
+
+Pick the app with `--rune <path>` (an `opencode-desktop` executable, or a
+rune-desktop checkout that Drive builds with `cargo build -p opencode-desktop`),
+`rune.binary`, `rune.dev`, or `OPENCODE_DRIVE_RUNE`:
+
+```sh
+opencode-drive start --name rune --script ./rune.ts --rune ~/rune-desktop
+```
+
+Rune connects with the server's credential, runs in folders of its own under the
+run's artifacts (`RUNE_DIRS_ROOT`), skips onboarding and opens a new session in
+the script's project with its composer focused before `run` starts. On Linux
+it renders with Mesa's lavapipe (`VK_ICD_FILENAMES`) unless that variable is
+already set, so it needs no GPU or display. Captures land moving animations
+first, so screenshots are repeatable apart from looping indicators and
+run-specific text such as the artifacts path. Before `run` starts Drive also
+waits for the composer's model picker to show the configured model's provider
+and name, so the first screenshot doesn't depend on how fast the catalog
+arrived. Rune serves the instance's UI endpoint, so
+`opencode-drive send --name <name> --command.ui.captureImage` (or any other
+`--command.ui.*`) reaches it; TUIs a gui-rune script launches get endpoints of
+their own. Rune always runs headless: `--visible` is rejected. Recording (`--record`,
+`ui.recording.finish`) belongs to the terminal surface and is not available for
+Rune yet. Wait timeouts on Rune carry no `error.frame`.
 
 Set `launch: "manual"` to launch the shared OpenCode server and every TUI
 explicitly:
@@ -739,7 +810,7 @@ owner-fatal even when caught. `UiWaitTimeoutError` means a wait deadline
 stayed responsive; scripts may catch it to branch on "did X appear in time?".
 Recover locally only from errors for which the script has a truthful fallback:
 
-Wait timeouts make one best-effort, bounded `ui.capture` request. When it
+Wait timeouts on a terminal make one best-effort, bounded `ui.capture` request. When it
 succeeds, the resulting normalized terminal frame is available as
 `error.frame` without creating or retaining a screenshot file. RPC-level
 timeouts and failed diagnostic captures leave `error.frame` undefined.

@@ -5,12 +5,15 @@ import type {
   Gui,
   Project,
   Tui,
+  ImageUi,
+  TerminalUi,
   Tuis,
   Ui,
 } from "../src/index.js"
 import type {
   GuiScriptContext,
   ManualScriptContext,
+  RuneScriptContext,
   ScriptContext,
 } from "../src/script/types.js"
 
@@ -22,7 +25,14 @@ type Equal<Left, Right> =
 
 type Assert<Value extends true> = Value
 
-export type ScriptUiIsCanonical = Assert<Equal<ScriptContext["ui"], Ui>>
+export type ScriptUiIsCanonical = Assert<Equal<ScriptContext["ui"], TerminalUi>>
+export type RuneScriptUiIsImage = Assert<Equal<RuneScriptContext["ui"], ImageUi>>
+export type TerminalUiExtendsCore = Assert<TerminalUi extends Ui ? true : false>
+export type ImageUiExtendsCore = Assert<ImageUi extends Ui ? true : false>
+export type TerminalUiHasNoImageCapture = Assert<"captureImage" extends keyof TerminalUi ? false : true>
+export type ImageUiHasNoTerminalCapture = Assert<"capture" extends keyof ImageUi ? false : true>
+export type CoreUiHasNoTerminalCapture = Assert<"capture" extends keyof Ui ? false : true>
+export type CoreUiHasNoImageCapture = Assert<"captureImage" extends keyof Ui ? false : true>
 export type ScriptTuiIsCanonical = Assert<
   Equal<ScriptContext["tui"], Tui>
 >

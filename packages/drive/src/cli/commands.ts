@@ -2,7 +2,7 @@ import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Schema from "effect/Schema"
-import { Frontend } from "../client/protocol.js"
+import { Frontend, Image, Terminal } from "../client/protocol.js"
 import * as OpenCodeUi from "../driver/ui.js"
 import { recordLog } from "../log.js"
 import * as SimulationConnector from "../simulation/connector.js"
@@ -20,6 +20,7 @@ const commandInfo = {
   "ui.resize": true,
   "ui.screenshot": "optional",
   "ui.capture": false,
+  "ui.captureImage": false,
   "ui.state": false,
   "ui.snapshot": false,
   "ui.matches": true,
@@ -116,7 +117,7 @@ const execute = (
         command.value === undefined ? {} : JSON.parse(command.value),
         { onExcessProperty: "error" },
       )
-      return OpenCodeUi.make(connection, options).screenshot(params.name)
+      return OpenCodeUi.forSurface(connection, options).screenshot(params.name)
     }
     const request = decodeCommand(command)
     return dispatch(connection, request).pipe(
@@ -153,12 +154,16 @@ const execute = (
     ),
   )
 
-function decodeCommand(command: DriveCommand): Frontend.Request {
+const CommandRequest = Schema.Union([Frontend.Request, Terminal.Request, Image.Request])
+type CommandRequest = typeof CommandRequest.Type
+const decodeCommandRequest = Schema.decodeUnknownSync(CommandRequest)
+
+function decodeCommand(command: DriveCommand): CommandRequest {
   if (command.value === undefined && commandInfo[command.operation] === true)
     throw new Error(`${command.operation} requires a value`)
   const operation = command.operation
   if (operation === "ui.screenshot") throw new Error("ui.screenshot must be decoded by Drive")
-  return Frontend.decodeRequest(
+  return decodeCommandRequest(
     {
       jsonrpc: "2.0",
       method: operation,
@@ -172,8 +177,18 @@ function decodeCommand(command: DriveCommand): Frontend.Request {
 
 function dispatch(
   connection: SimulationConnector.UiConnection,
-  request: Frontend.Request,
+  request: CommandRequest,
 ): Effect.Effect<unknown, unknown> {
+  const surface = SimulationConnector.capabilitySurface(request.method)
+  if (surface !== undefined && surface !== connection.surface)
+    return Effect.fail(
+      new SimulationError(
+        `${request.method} belongs to the ${surface} surface, but this instance's UI is the ${connection.surface} surface${
+          connection.surface === Image.Surface ? "; use ui.captureImage or ui.screenshot" : connection.surface === Terminal.Surface ? "; use ui.capture or ui.screenshot" : ""
+        }`,
+        request.method,
+      ),
+    )
   if (
     request.method === "ui.snapshot" &&
     !SimulationConnector.supportsCapability(connection.compatibility, "ui.snapshot")
@@ -214,6 +229,8 @@ function dispatch(
       return connection.rpc["ui.resize"](request.params)
     case "ui.capture":
       return connection.rpc["ui.capture"]()
+    case "ui.captureImage":
+      return connection.rpc["ui.captureImage"]()
     case "ui.state":
       return connection.rpc["ui.state"]()
     case "ui.snapshot":
@@ -227,7 +244,7 @@ function dispatch(
 }
 
 function recordKeypress(
-  request: Frontend.Request,
+  request: CommandRequest,
   timeline: string | undefined,
 ) {
   if (timeline === undefined) return Effect.void

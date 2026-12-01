@@ -15,7 +15,9 @@ import {
   Frontend as FrontendProtocol,
   Handshake,
 } from "./protocol.js"
-import { BackendRpcs, SimulationRequestError, UiRpcs } from "./rpc.js"
+import { Image } from "./protocol/image.js"
+import { Terminal } from "./protocol/terminal.js"
+import { BackendRpcs, ImageRpcs, SimulationRequestError, TerminalRpcs, UiRpcs } from "./rpc.js"
 
 export class SimulationConnectionError extends Schema.TaggedError<SimulationConnectionError>()(
   "SimulationConnectionError",
@@ -68,6 +70,41 @@ export function supportsCapability(
     compatibility.capabilities.includes(capability)
 }
 
+/** The frontend surfaces Drive drives, each with its schema module in `./protocol/`. */
+export type Surface = typeof Terminal.Surface | typeof Image.Surface
+
+/** What Drive needs from each surface beyond the core protocol. */
+const surfaceRequired: Record<Surface, ReadonlyArray<Handshake.Capability>> = {
+  [Terminal.Surface]: ["ui.capture", "ui.recording.finish"],
+  [Image.Surface]: Image.Capabilities,
+}
+
+function isSurface(surface: Handshake.Surface): surface is Surface {
+  return Object.hasOwn(surfaceRequired, surface)
+}
+
+/** The surface a capability belongs to, or undefined for a core capability. */
+export function capabilitySurface(capability: Handshake.Capability): Surface | undefined {
+  if ((Terminal.Capabilities as ReadonlyArray<string>).includes(capability)) return Terminal.Surface
+  if ((Image.Capabilities as ReadonlyArray<string>).includes(capability)) return Image.Surface
+  return undefined
+}
+
+/**
+ * Whether a UI endpoint offers a capability. A surface's capability counts only when the endpoint
+ * declares that surface.
+ */
+export function supportsUiCapability(
+  connection: Pick<UiConnection, "compatibility" | "surface">,
+  capability: Handshake.Capability,
+) {
+  const surface = capabilitySurface(capability)
+  if (surface !== undefined && surface !== connection.surface) return false
+  if (connection.compatibility._tag === "Legacy")
+    return surface === Terminal.Surface
+  return supportsCapability(connection.compatibility, capability)
+}
+
 export type CompatibilityPolicy = "required" | "preferred"
 
 export interface Options {
@@ -75,10 +112,15 @@ export interface Options {
   readonly requestTimeout?: number
   readonly attach?: boolean
   readonly compatibility?: CompatibilityPolicy
+  /** For a UI endpoint: the surface the caller drives. A different declared surface fails the handshake. */
+  readonly surface?: Surface
 }
 
+/** The core frontend RPCs and every surface's: `OpenCodeUi` exposes the declared surface's only. */
+const ClientUiRpcs = UiRpcs.merge(TerminalRpcs, ImageRpcs)
+
 export type UiClient = RpcClient.FromGroup<
-  typeof UiRpcs,
+  typeof ClientUiRpcs,
   RpcClientError.RpcClientError
 >
 export type BackendClient = RpcClient.FromGroup<
@@ -90,6 +132,8 @@ export interface UiConnection {
   readonly endpoint: string
   readonly rpc: UiClient
   readonly compatibility: EndpointCompatibility
+  /** The surface the endpoint declares; a terminal when it declares none (or predates the handshake). */
+  readonly surface: Handshake.Surface
 }
 
 export type ToolEvent =
@@ -163,17 +207,22 @@ export const ui = Effect.fn("SimulationConnector.ui")(function* (
   endpoint: string,
   options?: Options,
 ) {
+  let declared: Handshake.Surface = Handshake.DefaultSurface
+  let explicit = false
   const protocol = yield* OpenCodeRpcProtocol.make(endpoint, {
     connectTimeout: options?.connectTimeout,
     firstWireId: 0,
+    surface: () => declared,
   })
-  const rpc = yield* RpcClient.make(UiRpcs).pipe(
+  const rpc = yield* RpcClient.make(ClientUiRpcs).pipe(
     Effect.provideService(RpcClient.Protocol, protocol),
   )
-  const optional: ReadonlyArray<FrontendProtocol.Capability> = [
-    "ui.snapshot", "ui.click.semantic", "ui.mouse", "ui.recording.pointer",
-  ]
-  const required = FrontendProtocol.Capabilities.filter((capability) => !optional.includes(capability))
+  // Only core capabilities are required on the wire. Every surface's are optional: which ones Drive
+  // needs depends on the surface the endpoint declares, so an endpoint of another surface answers
+  // the handshake and fails below with the surface it declares rather than missing capabilities.
+  const optionalCore: ReadonlyArray<Handshake.Capability> = ["ui.snapshot", "ui.click.semantic", "ui.mouse"]
+  const required = FrontendProtocol.Capabilities.filter((capability) => !optionalCore.includes(capability))
+  const optional = [...optionalCore, ...Terminal.Capabilities, ...Image.Capabilities]
   const compatibility = yield* negotiate(
     endpoint,
     "ui",
@@ -184,10 +233,33 @@ export const ui = Effect.fn("SimulationConnector.ui")(function* (
       offeredVersions: [1],
       requiredCapabilities: required,
       optionalCapabilities: optional,
-    }),
+    }).pipe(Effect.tap((response) => Effect.sync(() => {
+      declared = Handshake.surfaceOf(response)
+      explicit = response.surface !== undefined
+    }))),
     options?.compatibility,
   )
-  return { endpoint, rpc, compatibility } satisfies UiConnection
+  const fail = (message: string) =>
+    Effect.fail(new SimulationCompatibilityError({ endpoint, role: "ui", message }))
+  if (options?.surface !== undefined && declared !== options.surface)
+    return yield* fail(
+      `Expected the ${options.surface} UI surface, but the endpoint declares the ${declared} surface`,
+    )
+  // The surface the caller drives, else the one the endpoint declares; an endpoint from before
+  // surfaces (`opencode-drive send`) is checked command by command instead.
+  const needed = options?.surface !== undefined
+    ? surfaceRequired[options.surface]
+    : explicit && isSurface(declared)
+      ? surfaceRequired[declared]
+      : []
+  const missing = compatibility._tag === "Negotiated"
+    ? needed.filter((capability) => !compatibility.capabilities.includes(capability))
+    : []
+  if (missing.length > 0)
+    return yield* fail(
+      `Simulation endpoint with the ${declared} surface is missing required capabilities: ${missing.join(", ")}`,
+    )
+  return { endpoint, rpc, compatibility, surface: declared } satisfies UiConnection
 })
 
 export const backend = Effect.fn("SimulationConnector.backend")(function* (

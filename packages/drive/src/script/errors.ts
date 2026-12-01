@@ -7,12 +7,14 @@ export { FileSystemError } from "../project.js"
 
 export { OpenCodeDriverError } from "../driver/error.js"
 export { GuiLaunchError } from "../driver/gui.js"
+export { RuneLaunchError } from "../driver/rune.js"
 export { LlmControllerError, LlmModeError } from "../driver/llm-controller.js"
 export {
   UiCapabilityError,
   UiElementAmbiguousError,
   UiNodeAmbiguousError,
   UiPredicateError,
+  UiPressError,
   UiTimeoutError,
   UiWaitOptionsError,
   UiWaitTimeoutError,
