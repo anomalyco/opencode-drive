@@ -1,5 +1,13 @@
 # opencode-drive
 
+## 2.5.0
+
+### Minor Changes
+
+- Add `launch: "gui-rune"`: Drive drives the Rune desktop app headless as the image surface, with `ui.captureImage`. `ui` is now typed per protocol surface (#150).
+  
+  **Breaking type change:** TUI scripts that typed `ui` as `Ui` and call `capture()` must use `TerminalUi`, and `Frontend.CapturedFrame`, `Frontend.Color`, `Frontend.CapturedImage` and `Frontend.RecordingFinish` moved to `Terminal.*`. Runtime behavior is unchanged.
+
 ## 2.4.1
 
 ### Patch Changes
