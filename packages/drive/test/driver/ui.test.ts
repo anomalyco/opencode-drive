@@ -1067,4 +1067,70 @@ describe("OpenCodeUi", () => {
       ])
     })
   })
+
+  it.live("retries transient OpenTUI OutputBusy errors in waitFor and standalone reads", () => {
+    let waitCalls = 0
+    let directCalls = 0
+    let stateCalls = 0
+    let mode: "wait" | "direct" = "wait"
+    const peer = startTransportPeer(({ request, socket }) => {
+      if (request.method === "ui.matches") {
+        if (mode === "wait") {
+          waitCalls++
+          if (waitCalls <= 2) {
+            sendError(socket, request, "NativeError: ot_session_acquire_buffer_lease failed: OutputBusy")
+            return
+          }
+          sendResult(socket, request, true)
+          return
+        }
+        directCalls++
+        if (directCalls <= 2) {
+          sendError(socket, request, "NativeError: ot_session_acquire_buffer_lease failed: OutputBusy")
+          return
+        }
+        sendResult(socket, request, true)
+        return
+      }
+      if (request.method === "ui.state" && mode === "direct") {
+        stateCalls++
+        if (stateCalls === 1) {
+          sendError(socket, request, "NativeError: ot_session_acquire_buffer_lease failed: OutputBusy")
+          return
+        }
+      }
+      sendResult(socket, request, state)
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const connection = yield* SimulationConnector.ui(peer.url)
+      const ui = OpenCodeUi.make(connection)
+
+      expect(yield* ui.waitFor("ready", { timeout: 2_000, interval: 5 })).toEqual(state)
+      expect(waitCalls).toBe(3)
+
+      mode = "direct"
+      expect(yield* ui.matches("ready")).toBe(true)
+      expect(directCalls).toBe(3)
+
+      expect(yield* ui.state()).toEqual(state)
+      expect(stateCalls).toBe(2)
+    })
+  })
+
+  it.live("bounds standalone OutputBusy retries by requestTimeout", () => {
+    const peer = startTransportPeer(({ request, socket }) => {
+      sendError(socket, request, "NativeError: ot_session_acquire_buffer_lease failed: OutputBusy")
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const connection = yield* SimulationConnector.ui(peer.url)
+      const ui = OpenCodeUi.make(connection, { requestTimeout: 60 })
+
+      const error = yield* ui.matches("ready").pipe(Effect.flip)
+      expect(error).toMatchObject({ _tag: "UiTimeoutError", operation: "matches", milliseconds: 60 })
+    })
+  })
 })

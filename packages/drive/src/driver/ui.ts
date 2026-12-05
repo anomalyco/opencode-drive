@@ -326,16 +326,42 @@ const build = (
       orElse: () => Effect.fail(timeoutError(operation)),
     })
 
+  const isTransientOutputBusy = (error: unknown): boolean => {
+    if (error == null || typeof error !== "object") return false
+    const message = "message" in error && typeof error.message === "string" ? error.message : ""
+    return /OutputBusy|ot_session_acquire_buffer_lease/i.test(message)
+  }
+
+  const callWithOutputBusyRetry = <A, E>(
+    operation: string,
+    effect: Effect.Effect<A, E>,
+  ): Effect.Effect<A, E | UiTimeoutError> => {
+    const backoffMs = [25, 50, 100, 200, 400]
+    const loop = (attempt: number): Effect.Effect<A, E> =>
+      effect.pipe(
+        Effect.catch((error) => {
+          if (attempt < backoffMs.length && isTransientOutputBusy(error)) {
+            return Effect.sleep(backoffMs[attempt]!).pipe(
+              Effect.andThen(loop(attempt + 1)),
+            )
+          }
+          return Effect.fail(error)
+        }),
+      )
+    return call(operation, loop(0))
+  }
+
   // OpenCode can drop a screen-read reply (for example when reading the buffer
-  // races a render), so inside a poll we bound and retry read-only RPCs while
-  // keeping consecutive unanswered time bounded by requestTimeout.
+  // races a render) or return a transient OpenTUI OutputBusy error, so inside a
+  // poll we bound and retry read-only RPCs while keeping consecutive unanswered
+  // time bounded by requestTimeout.
   const read = <A, E>(
     operation: string,
     effect: Effect.Effect<A, E>,
   ): Effect.Effect<A, E | UiTimeoutError> =>
     Effect.flatMap(CurrentPoll, (active) => {
       if (active === undefined || active.connection !== connection) {
-        return call(operation, effect)
+        return callWithOutputBusyRetry(operation, effect)
       }
       return Effect.gen(function* () {
         while (true) {
@@ -565,10 +591,16 @@ const build = (
             const outcome = yield* effect.pipe(
               Effect.tap(() => Effect.sync(onReply)),
               Effect.tapError(() => Effect.sync(onReply)),
+              Effect.map(Option.some),
+              Effect.catch((error) =>
+                isTransientOutputBusy(error)
+                  ? Effect.succeed(Option.none())
+                  : Effect.fail(error),
+              ),
               Effect.timeoutOption(duration),
             )
             if (Option.isSome(outcome)) {
-              return outcome
+              return outcome.value
             }
             unansweredSince =
               unansweredSince === undefined
