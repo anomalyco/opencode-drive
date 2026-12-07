@@ -11,7 +11,10 @@ import * as Semaphore from "effect/Semaphore"
 import * as Stream from "effect/Stream"
 import * as Llm from "../llm/index.js"
 import { isTitleRequest } from "../llm/internal.js"
-import type { BackendConnection } from "../simulation/connector.js"
+import {
+  supportsCapability,
+  type BackendConnection,
+} from "../simulation/connector.js"
 import {
   causeError,
   controllerError,
@@ -76,8 +79,16 @@ export interface Attachment {
 /** A committed normal job: its selection plus the shell-owned completion. */
 interface NormalJob extends LlmState.NormalStart {
   readonly completion: LlmState.Completion
+  readonly cancel: Deferred.Deferred<void>
 }
 
+/** An active response fiber whose backend invocation may be aborted externally. */
+interface ActiveInvocation {
+  readonly request: LlmState.AttachedRequest
+  readonly cancel: Deferred.Deferred<void>
+}
+
+const maxExternalTerminationPollInterval = 100
 const NonNegativeMilliseconds = Schema.Finite.check(
   Schema.isGreaterThanOrEqualTo(0),
 )
@@ -99,9 +110,16 @@ export const make = Effect.fn("LlmController.make")(function* (
   const settlementTimeout = NonNegativeMilliseconds.make(
     options?.settlementTimeout ?? 30_000,
   )
+  const reconcileInterval = Math.min(
+    maxExternalTerminationPollInterval,
+    Math.max(10, Math.floor(settlementTimeout / 4)),
+  )
   const responder = LlmResponder.make({ requestTimeout })
 
   const state = yield* Ref.make(LlmState.initial)
+  const activeInvocations = yield* Ref.make<
+    ReadonlyMap<LlmState.Completion, ActiveInvocation>
+  >(new Map())
   const lock = yield* Semaphore.make(1)
   const changes = yield* Queue.sliding<void>(1)
   const failureSignal = yield* Deferred.make<never, LlmControllerError>()
@@ -159,6 +177,11 @@ export const make = Effect.fn("LlmController.make")(function* (
         yield* Ref.update(state, (current) =>
           LlmState.finishNormal(current, job.completion, sendCompletion),
         )
+        yield* Ref.update(activeInvocations, (active) => {
+          const next = new Map(active)
+          next.delete(job.completion)
+          return next
+        })
         if (error === undefined) {
           yield* Deferred.succeed(job.completion, undefined)
           if (sendCompletion !== undefined)
@@ -191,7 +214,8 @@ export const make = Effect.fn("LlmController.make")(function* (
           respondTo(job.request, handler(job.request.request, job.index)),
         ),
     })
-    return Effect.matchCauseEffect(output, {
+    const response = Effect.raceFirst(output, Deferred.await(job.cancel))
+    return Effect.matchCauseEffect(response, {
       onFailure: (cause) =>
         abandoned(cause)
           ? completeNormal(job)
@@ -207,8 +231,13 @@ export const make = Effect.fn("LlmController.make")(function* (
       const start = LlmState.nextNormal(current)
       if (start === undefined) return
       const completion = yield* Deferred.make<void, LlmControllerError>()
+      const cancel = yield* Deferred.make<void>()
+      const job: NormalJob = { ...start, completion, cancel }
       yield* Ref.set(state, LlmState.startNormal(current, start, completion))
-      yield* FiberSet.run(tasks, runNormal({ ...start, completion }))
+      yield* Ref.update(activeInvocations, (active) =>
+        new Map(active).set(completion, { request: start.request, cancel }),
+      )
+      yield* FiberSet.run(tasks, runNormal(job))
       yield* notify
     }
   })
@@ -222,6 +251,11 @@ export const make = Effect.fn("LlmController.make")(function* (
         yield* Ref.update(state, (current) =>
           LlmState.finishTitle(current, completion),
         )
+        yield* Ref.update(activeInvocations, (active) => {
+          const next = new Map(active)
+          next.delete(completion)
+          return next
+        })
         if (error === undefined) yield* Deferred.succeed(completion, undefined)
         else {
           yield* Deferred.fail(completion, error)
@@ -236,9 +270,13 @@ export const make = Effect.fn("LlmController.make")(function* (
   const startTitleLocked = Effect.fn("LlmController.startTitleLocked")(
     function* (request: LlmState.AttachedRequest) {
       const completion = yield* Deferred.make<void, LlmControllerError>()
+      const cancel = yield* Deferred.make<void>()
       const current = yield* Ref.get(state)
       const [next, title] = LlmState.startTitle(current, completion)
       yield* Ref.set(state, next)
+      yield* Ref.update(activeInvocations, (active) =>
+        new Map(active).set(completion, { request, cancel }),
+      )
       const respond = Effect.gen(function* () {
         yield* Effect.forEach(title.awaiting, Deferred.await, { discard: true })
         const text = yield* Effect.suspend(() =>
@@ -248,16 +286,19 @@ export const make = Effect.fn("LlmController.make")(function* (
       })
       yield* FiberSet.run(
         tasks,
-        Effect.matchCauseEffect(respond, {
-          onFailure: (cause) =>
-            abandoned(cause)
-              ? completeTitle(completion)
-              : completeTitle(
-                  completion,
-                  causeError("title", cause, request.request.id),
-                ),
-          onSuccess: () => completeTitle(completion),
-        }),
+        Effect.matchCauseEffect(
+          Effect.raceFirst(respond, Deferred.await(cancel)),
+          {
+            onFailure: (cause) =>
+              abandoned(cause)
+                ? completeTitle(completion)
+                : completeTitle(
+                    completion,
+                    causeError("title", cause, request.request.id),
+                  ),
+            onSuccess: () => completeTitle(completion),
+          },
+        ),
       )
       yield* notify
     },
@@ -421,6 +462,84 @@ export const make = Effect.fn("LlmController.make")(function* (
     }),
   )
 
+  const canReconcileActive = Effect.gen(function* () {
+    const currentBackend = yield* Ref.get(attached)
+    if (
+      currentBackend === undefined ||
+      !supportsCapability(currentBackend.backend.compatibility, "llm.pending")
+    )
+      return false
+    const active = yield* Ref.get(activeInvocations)
+    for (const entry of active.values()) {
+      if (
+        entry.request.backend === currentBackend.backend &&
+        !Deferred.isDoneUnsafe(entry.cancel)
+      )
+        return true
+    }
+    return false
+  })
+
+  /** Releases active responses whose OpenCode invocations were aborted externally. */
+  const reconcileActiveInvocations = Effect.fn(
+    "LlmController.reconcileActiveInvocations",
+  )(function* () {
+    const currentBackend = yield* Ref.get(attached)
+    if (
+      currentBackend === undefined ||
+      !supportsCapability(currentBackend.backend.compatibility, "llm.pending")
+    )
+      return
+
+    const queried = new Set<LlmState.Completion>()
+    for (const [completion, entry] of yield* Ref.get(activeInvocations)) {
+      if (
+        entry.request.backend === currentBackend.backend &&
+        !Deferred.isDoneUnsafe(entry.cancel)
+      )
+        queried.add(completion)
+    }
+    if (queried.size === 0) return
+
+    const pending = yield* Effect.exit(
+      currentBackend.backend.rpc["llm.pending"]().pipe(
+        Effect.timeout(requestTimeout),
+      ),
+    )
+    if (Exit.isFailure(pending)) return
+    const pendingIds = new Set(
+      pending.value.invocations.map((invocation) => invocation.id),
+    )
+
+    yield* lock.withPermit(
+      Effect.gen(function* () {
+        const active = yield* Ref.get(activeInvocations)
+        for (const [completion, entry] of active) {
+          if (
+            !queried.has(completion) ||
+            entry.request.backend !== currentBackend.backend ||
+            pendingIds.has(entry.request.request.id)
+          )
+            continue
+          yield* Deferred.succeed(entry.cancel, undefined)
+        }
+      }),
+    )
+  })
+
+  const waitForSettlementChange = Effect.gen(function* () {
+    if (!(yield* canReconcileActive)) {
+      yield* Queue.take(changes)
+      return
+    }
+    yield* Effect.raceFirst(
+      Queue.take(changes),
+      Effect.sleep(reconcileInterval).pipe(
+        Effect.andThen(reconcileActiveInvocations()),
+      ),
+    )
+  })
+
   const awaitSettlement = (): Effect.Effect<
     void,
     LlmControllerError | LlmSettlementError
@@ -431,7 +550,8 @@ export const make = Effect.fn("LlmController.make")(function* (
         LlmState.Settlement.$match({
           Done: () => Effect.void,
           Fail: ({ error }) => Effect.fail(error),
-          Wait: () => Effect.andThen(Queue.take(changes), awaitSettlement()),
+          Wait: () =>
+            Effect.andThen(waitForSettlementChange, awaitSettlement()),
         }),
       ),
     )
@@ -489,6 +609,7 @@ export const make = Effect.fn("LlmController.make")(function* (
           current.failure ??
           controllerError("shutdown", "LLM controller is closed")
         yield* Ref.set(state, LlmState.close(current, failure))
+        yield* Ref.set(activeInvocations, new Map())
         yield* failCompletions(current.sendCompletions, failure)
         yield* notify
       }),
