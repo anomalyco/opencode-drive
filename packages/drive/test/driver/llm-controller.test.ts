@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "@effect/vitest"
-import { Effect, Fiber } from "effect"
+import { Deferred, Effect, Fiber, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as LlmController from "../../src/driver/llm-controller.js"
 import * as Llm from "../../src/llm/index.js"
@@ -568,6 +568,550 @@ describe("LlmController", () => {
         _tag: "LlmControllerError",
         operation: "backend",
       })
+    })
+  })
+
+  it.live("settles a blocked stream once pending confirms the invocation was aborted", () => {
+    const firstChunk = Promise.withResolvers<void>()
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+        return sendResult(socket, frame, { attached: true })
+      }
+      if (frame.method === "llm.chunk") {
+        sendResult(socket, frame, { ok: true })
+        firstChunk.resolve()
+        return
+      }
+      if (frame.method === "llm.pending")
+        return sendResult(socket, frame, { invocations: [] })
+      sendResult(socket, frame, { ok: true })
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend, { settlementTimeout: 500 })
+      const gate = yield* Deferred.make<void>()
+      let finalized = false
+      yield* llm.serve(() =>
+        Stream.make(Llm.text("working ", { delay: 0, chunkSize: 100 })).pipe(
+          Stream.concat(
+            Stream.fromEffect(Deferred.await(gate)).pipe(
+              Stream.flatMap(() =>
+                Stream.make(Llm.text(" released", { delay: 0, chunkSize: 100 })),
+              ),
+            ),
+          ),
+          Stream.ensuring(
+            Effect.sync(() => {
+              finalized = true
+            }),
+          ),
+        ),
+      )
+      yield* Effect.promise(() => firstChunk.promise)
+      yield* llm.settle()
+
+      expect(finalized).toBe(true)
+      expect(
+        peer.received.some(({ request: frame }) => frame.method === "llm.pending"),
+      ).toBe(true)
+      expect(
+        peer.received.some(({ request: frame }) => frame.method === "llm.finish"),
+      ).toBe(false)
+    })
+  })
+
+  it.live("keeps waiting on a blocked stream while pending still reports the invocation", () => {
+    const firstChunk = Promise.withResolvers<void>()
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+        return sendResult(socket, frame, { attached: true })
+      }
+      if (frame.method === "llm.chunk") {
+        sendResult(socket, frame, { ok: true })
+        firstChunk.resolve()
+        return
+      }
+      if (frame.method === "llm.pending")
+        return sendResult(socket, frame, { invocations: [request] })
+      sendResult(socket, frame, { ok: true })
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend, { settlementTimeout: 150 })
+      const gate = yield* Deferred.make<void>()
+      yield* llm.serve(() =>
+        Stream.make(Llm.text("working ", { delay: 0, chunkSize: 100 })).pipe(
+          Stream.concat(
+            Stream.fromEffect(Deferred.await(gate)).pipe(
+              Stream.flatMap(() =>
+                Stream.make(Llm.text(" released", { delay: 0, chunkSize: 100 })),
+              ),
+            ),
+          ),
+        ),
+      )
+      yield* Effect.promise(() => firstChunk.promise)
+      const error = yield* llm.settle().pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(LlmController.LlmSettlementError)
+      expect(error).toMatchObject({
+        unusedResponses: 0,
+        unexpectedRequests: 0,
+        message: "timed out waiting for active LLM responses",
+      })
+      expect(
+        peer.received.some(({ request: frame }) => frame.method === "llm.pending"),
+      ).toBe(true)
+    })
+  })
+
+  it.live("cancels only aborted active responses while still-pending responses keep running", () => {
+    const secondRequest = { ...request, id: "exchange-2" }
+    const bothWorking = Promise.withResolvers<void>()
+    let workingChunks = 0
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        for (const params of [request, secondRequest])
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "llm.request",
+              params,
+            }),
+          )
+        return sendResult(socket, frame, { attached: true })
+      }
+      if (frame.method === "llm.chunk") {
+        sendResult(socket, frame, { ok: true })
+        if (++workingChunks === 2) bothWorking.resolve()
+        return
+      }
+      if (frame.method === "llm.pending")
+        return sendResult(socket, frame, { invocations: [secondRequest] })
+      sendResult(socket, frame, { ok: true })
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend, { settlementTimeout: 1_000 })
+      const gate1 = yield* Deferred.make<void>()
+      const gate2 = yield* Deferred.make<void>()
+      const finalized1 = yield* Deferred.make<void>()
+      let finalized2 = false
+
+      yield* llm.serve((opened) => {
+        const gate = opened.id === request.id ? gate1 : gate2
+        return Stream.make(Llm.text("working ", { delay: 0, chunkSize: 100 })).pipe(
+          Stream.concat(
+            Stream.fromEffect(Deferred.await(gate)).pipe(
+              Stream.flatMap(() =>
+                Stream.make(Llm.text(" released", { delay: 0, chunkSize: 100 })),
+              ),
+            ),
+          ),
+          Stream.ensuring(
+            opened.id === request.id
+              ? Deferred.succeed(finalized1, undefined).pipe(Effect.asVoid)
+              : Effect.sync(() => {
+                  finalized2 = true
+                }),
+          ),
+        )
+      })
+
+      yield* Effect.promise(() => bothWorking.promise)
+      const settlement = yield* Effect.forkChild(llm.settle())
+      yield* Deferred.await(finalized1)
+      expect(finalized2).toBe(false)
+
+      yield* Deferred.succeed(gate2, undefined)
+      yield* Fiber.join(settlement)
+
+      expect(finalized2).toBe(true)
+      const finishes = peer.received
+        .map(({ request: frame }) => frame)
+        .filter((frame) => frame.method === "llm.finish")
+      expect(finishes).toEqual([
+        expect.objectContaining({
+          params: { id: "exchange-2", reason: "stop" },
+        }),
+      ])
+    })
+  })
+
+  it.live("does not cancel a request that arrives while a pending query is in flight", () => {
+    const secondRequest = { ...request, id: "exchange-2" }
+    const firstWorking = Promise.withResolvers<void>()
+    const secondWorking = Promise.withResolvers<void>()
+    let pendingCalls = 0
+    let firstPendingReply: (() => void) | undefined
+
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+        return sendResult(socket, frame, { attached: true })
+      }
+      if (frame.method === "llm.chunk") {
+        sendResult(socket, frame, { ok: true })
+        const params = frame.params as { readonly id: string }
+        if (params.id === request.id) firstWorking.resolve()
+        if (params.id === secondRequest.id) {
+          secondWorking.resolve()
+          firstPendingReply?.()
+          firstPendingReply = undefined
+        }
+        return
+      }
+      if (frame.method === "llm.pending") {
+        pendingCalls += 1
+        if (pendingCalls === 1) {
+          firstPendingReply = () => sendResult(socket, frame, { invocations: [] })
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "llm.request",
+              params: secondRequest,
+            }),
+          )
+          return
+        }
+        return sendResult(socket, frame, { invocations: [secondRequest] })
+      }
+      sendResult(socket, frame, { ok: true })
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend, { settlementTimeout: 1_000 })
+      const gate1 = yield* Deferred.make<void>()
+      const gate2 = yield* Deferred.make<void>()
+      const finalized1 = yield* Deferred.make<void>()
+      let finalized2 = false
+
+      yield* llm.serve((opened) => {
+        const gate = opened.id === request.id ? gate1 : gate2
+        return Stream.make(Llm.text("working ", { delay: 0, chunkSize: 100 })).pipe(
+          Stream.concat(
+            Stream.fromEffect(Deferred.await(gate)).pipe(
+              Stream.flatMap(() =>
+                Stream.make(Llm.text(" released", { delay: 0, chunkSize: 100 })),
+              ),
+            ),
+          ),
+          Stream.ensuring(
+            opened.id === request.id
+              ? Deferred.succeed(finalized1, undefined).pipe(Effect.asVoid)
+              : Effect.sync(() => {
+                  finalized2 = true
+                }),
+          ),
+        )
+      })
+
+      yield* Effect.promise(() => firstWorking.promise)
+      const settlement = yield* Effect.forkChild(llm.settle())
+      yield* Effect.promise(() => secondWorking.promise)
+      yield* Deferred.await(finalized1)
+      expect(finalized2).toBe(false)
+
+      yield* Deferred.succeed(gate2, undefined)
+      yield* Fiber.join(settlement)
+
+      expect(finalized2).toBe(true)
+      const finishes = peer.received
+        .map(({ request: frame }) => frame)
+        .filter((frame) => frame.method === "llm.finish")
+      expect(finishes).toEqual([
+        expect.objectContaining({
+          params: { id: "exchange-2", reason: "stop" },
+        }),
+      ])
+    })
+  })
+
+  it.live("unblocks a still-pending title when an aborted normal response is released", () => {
+    const titleRequest = {
+      ...request,
+      id: "title-1",
+      body: {
+        messages: [
+          {
+            role: "system",
+            content: "You are a title generator. Generate a title.",
+          },
+        ],
+      },
+    }
+    const firstWorking = Promise.withResolvers<void>()
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+        return sendResult(socket, frame, { attached: true })
+      }
+      if (frame.method === "llm.chunk") {
+        sendResult(socket, frame, { ok: true })
+        const params = frame.params as { readonly id: string }
+        if (params.id === request.id) {
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "llm.request",
+              params: titleRequest,
+            }),
+          )
+          firstWorking.resolve()
+        }
+        return
+      }
+      if (frame.method === "llm.pending")
+        return sendResult(socket, frame, { invocations: [titleRequest] })
+      sendResult(socket, frame, { ok: true })
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend, { settlementTimeout: 1_000 })
+      const gate = yield* Deferred.make<void>()
+      yield* llm.title(() => Effect.succeed("Recovered title"))
+      yield* llm.serve(() =>
+        Stream.make(Llm.text("working ", { delay: 0, chunkSize: 100 })).pipe(
+          Stream.concat(
+            Stream.fromEffect(Deferred.await(gate)).pipe(
+              Stream.flatMap(() =>
+                Stream.make(Llm.text(" released", { delay: 0, chunkSize: 100 })),
+              ),
+            ),
+          ),
+        ),
+      )
+
+      yield* Effect.promise(() => firstWorking.promise)
+      yield* llm.settle()
+
+      const titleText = peer.received
+        .map(({ request: frame }) => frame)
+        .filter(
+          (frame) =>
+            frame.method === "llm.chunk" &&
+            (frame.params as { readonly id: string }).id === "title-1",
+        )
+        .flatMap(
+          (frame) =>
+            (frame.params as { readonly items: ReadonlyArray<{ readonly text?: string }> }).items,
+        )
+        .map((item) => item.text ?? "")
+        .join("")
+      expect(titleText).toBe("Recovered title")
+      const finishes = peer.received
+        .map(({ request: frame }) => frame)
+        .filter((frame) => frame.method === "llm.finish")
+      expect(finishes).toEqual([
+        expect.objectContaining({
+          params: { id: "title-1", reason: "stop" },
+        }),
+      ])
+    })
+  })
+
+  it.live("releases an aborted active title response during settlement", () => {
+    const titleRequest = {
+      ...request,
+      id: "title-1",
+      body: {
+        messages: [
+          {
+            role: "system",
+            content: "You are a title generator. Generate a title.",
+          },
+        ],
+      },
+    }
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach")
+        return sendResult(socket, frame, { attached: true })
+      if (frame.method === "llm.pending")
+        return sendResult(socket, frame, { invocations: [] })
+      sendResult(socket, frame, { ok: true })
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend, { settlementTimeout: 500 })
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      yield* llm.title(() =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(gate)
+          return "Never sent"
+        }),
+      )
+      const attached = peer.received[0]
+      if (attached === undefined)
+        return yield* Effect.dieMessage("llm.attach was not received")
+      attached.socket.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "llm.request",
+          params: titleRequest,
+        }),
+      )
+
+      yield* Deferred.await(started)
+      yield* llm.settle()
+
+      expect(
+        peer.received.some(({ request: frame }) => frame.method === "llm.pending"),
+      ).toBe(true)
+      expect(
+        peer.received.some(({ request: frame }) => frame.method === "llm.chunk"),
+      ).toBe(false)
+    })
+  })
+
+  it.live("preserves settlement timeout when pending query fails", () => {
+    const firstChunk = Promise.withResolvers<void>()
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+        return sendResult(socket, frame, { attached: true })
+      }
+      if (frame.method === "llm.chunk") {
+        sendResult(socket, frame, { ok: true })
+        firstChunk.resolve()
+        return
+      }
+      if (frame.method === "llm.pending")
+        return sendError(socket, frame, "pending query failed")
+      sendResult(socket, frame, { ok: true })
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend, { settlementTimeout: 150 })
+      const gate = yield* Deferred.make<void>()
+      yield* llm.serve(() =>
+        Stream.make(Llm.text("working ", { delay: 0, chunkSize: 100 })).pipe(
+          Stream.concat(
+            Stream.fromEffect(Deferred.await(gate)).pipe(
+              Stream.flatMap(() =>
+                Stream.make(Llm.text(" released", { delay: 0, chunkSize: 100 })),
+              ),
+            ),
+          ),
+        ),
+      )
+
+      yield* Effect.promise(() => firstChunk.promise)
+      const error = yield* llm.settle().pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(LlmController.LlmSettlementError)
+      expect(error).toMatchObject({
+        unusedResponses: 0,
+        unexpectedRequests: 0,
+      })
+      expect(
+        peer.received.some(({ request: frame }) => frame.method === "llm.pending"),
+      ).toBe(true)
+    })
+  })
+
+  it.live("preserves settlement timeout on backends without llm.pending capability", () => {
+    const firstChunk = Promise.withResolvers<void>()
+    const peer = startTransportPeer(
+      ({ request: frame, socket }) => {
+        if (frame.method === "llm.attach") {
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "llm.request",
+              params: request,
+            }),
+          )
+          return sendResult(socket, frame, { attached: true })
+        }
+        if (frame.method === "llm.chunk") {
+          sendResult(socket, frame, { ok: true })
+          firstChunk.resolve()
+          return
+        }
+        sendResult(socket, frame, { ok: true })
+      },
+      {
+        capabilities: (offered) =>
+          offered.filter((capability) => capability !== "llm.pending"),
+      },
+    )
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend, { settlementTimeout: 150 })
+      const gate = yield* Deferred.make<void>()
+      yield* llm.serve(() =>
+        Stream.make(Llm.text("working ", { delay: 0, chunkSize: 100 })).pipe(
+          Stream.concat(
+            Stream.fromEffect(Deferred.await(gate)).pipe(
+              Stream.flatMap(() =>
+                Stream.make(Llm.text(" released", { delay: 0, chunkSize: 100 })),
+              ),
+            ),
+          ),
+        ),
+      )
+
+      yield* Effect.promise(() => firstChunk.promise)
+      const error = yield* llm.settle().pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(LlmController.LlmSettlementError)
+      expect(error).toMatchObject({
+        unusedResponses: 0,
+        unexpectedRequests: 0,
+      })
+      expect(
+        peer.received.some(({ request: frame }) => frame.method === "llm.pending"),
+      ).toBe(false)
     })
   })
 })
