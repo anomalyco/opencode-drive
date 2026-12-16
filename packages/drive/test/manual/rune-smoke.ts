@@ -1,10 +1,9 @@
 import { Effect, Llm, defineScript } from "opencode-drive"
 
 // Run against a built Rune app or a rune-desktop checkout (built first):
-//   opencode-drive start --name rune-smoke --script test/manual/rune-smoke.ts --rune "$RUNE_DESKTOP"
-// With RUNE_SMOKE_HOLD=<file> set, the script waits (up to 2 minutes) for that file before it
-// ends, so `opencode-drive send --name rune-smoke --command.ui.captureImage` and
-// `--command.ui.state` can reach the running Rune from another shell.
+//   opencode-drive run --gui "$RUNE_DESKTOP" test/manual/rune-smoke.ts
+// Each Rune launch keeps its own endpoint, manifest and logs under `<artifacts>/hosts/gui/`.
+// With RUNE_SMOKE_HOLD=<file> set, the script waits (up to 2 minutes) for that file before it ends.
 const LINES = Array.from({ length: 80 }, (_, i) => `SMOKE_LINE_${String(i).padStart(3, "0")}`)
 
 export default defineScript({

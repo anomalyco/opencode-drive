@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import { discoverRegistration } from "../instance/discovery.js"
+import { freePort } from "../instance/readiness.js"
 import type * as OpenCodeInstance from "../instance/runtime.js"
 import * as SimulationConnector from "../simulation/connector.js"
 import * as OpenCodeUi from "./ui.js"
@@ -13,13 +14,17 @@ import * as OpenCodeUi from "./ui.js"
 const LAVAPIPE = "/usr/share/vulkan/icd.d/lvp_icd.json"
 
 export interface RuneOptions {
+  /** Names this launch's directory under `<artifacts>/hosts/<id>/`. Defaults to `gui`. */
+  readonly id?: string
   /** A built `opencode-desktop` executable from `anomalyco/rune-desktop`. */
   readonly binary?: string
   /**
    * A `rune-desktop` checkout: Drive builds `opencode-desktop` there (`cargo build`, niced)
-   * and runs that build. Ignored when `binary` is set. Defaults to `$OPENCODE_DRIVE_RUNE`
+   * and runs that build. Ignored when `binary` is set. Defaults to `$OPENCODE_DRIVE_GUI`
    * (a binary or a checkout).
    */
+  readonly checkout?: string
+  /** Alias for `checkout`, kept for existing script launches. */
   readonly dev?: string
   /** The window's size in points. Defaults to 1280 by 800. */
   readonly viewport?: { readonly width: number; readonly height: number }
@@ -29,9 +34,13 @@ export interface RuneOptions {
   readonly theme?: "dark" | "light"
   /** Additional environment variables for Rune. */
   readonly env?: Readonly<Record<string, string>>
-  /** Startup deadline in milliseconds, including a `dev` build. Defaults to 15 minutes with `dev`, else 2. */
+  /** Startup deadline in milliseconds, including a checkout build. Defaults to 15 minutes with a checkout, else 2. */
   readonly timeout?: number
+  /** How to treat an endpoint that cannot negotiate the image UI protocol. Defaults to `preferred`. */
+  readonly compatibility?: SimulationConnector.CompatibilityPolicy
 }
+
+export type LaunchOptions = RuneOptions
 
 export class RuneLaunchError extends Schema.TaggedError<RuneLaunchError>()(
   "RuneLaunchError",
@@ -45,16 +54,20 @@ export class RuneLaunchError extends Schema.TaggedError<RuneLaunchError>()(
 export interface LaunchedRune {
   /** The Rune app's simulation UI: coordinates and sizes in points. */
   readonly ui: OpenCodeUi.ImageUi
-  /** Fails if Rune exits while the script is running. */
+  /** Fails if Rune exits while it is open. */
   readonly failure: Effect.Effect<never, RuneLaunchError>
+  /** The endpoint compatibility observed while connecting to Rune's UI. */
+  readonly compatibility: SimulationConnector.EndpointCompatibility
+  /** Stops Rune and its helpers; an expected exit does not fail `failure`. */
+  readonly stop: Effect.Effect<void>
 }
 
-/** The executable `launch` runs: `binary`, else `dev`, else `$OPENCODE_DRIVE_RUNE`; a directory is a checkout to build. */
+/** The executable `launch` runs: `binary`, else `checkout` (or `dev`), else `$OPENCODE_DRIVE_GUI`; a directory is a checkout to build. */
 export const resolveTarget = (
-  options: Pick<RuneOptions, "binary" | "dev">,
+  options: Pick<RuneOptions, "binary" | "checkout" | "dev">,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): { readonly _tag: "Checkout"; readonly path: string } | { readonly _tag: "Binary"; readonly path: string } | undefined => {
-  const target = options.binary ?? options.dev ?? env.OPENCODE_DRIVE_RUNE
+  const target = options.binary ?? options.checkout ?? options.dev ?? env.OPENCODE_DRIVE_GUI
   if (target === undefined) return undefined
   return options.binary === undefined && isDirectory(target)
     ? { _tag: "Checkout", path: resolve(target) }
@@ -88,6 +101,65 @@ export const writeManifest = (registry: string, name: string, manifest: {
     catch: (cause) => error("manifest", cause),
   })
 
+/** Where one Rune launch keeps its endpoint, manifest, logs and directories. */
+export interface RuneLaunchLayout {
+  readonly id: string
+  readonly name: string
+  /** `<artifacts>/hosts/<id>/`, shared by everything this launch writes. */
+  readonly directory: string
+  readonly logsDirectory: string
+  readonly stdout: string
+  readonly stderr: string
+  readonly registry: string
+  readonly manifest: string
+  readonly runeDirsRoot: string
+  readonly endpoint: string
+  readonly endpoints: { readonly ui: string; readonly backend: string }
+  readonly media: string
+}
+
+/** Allocates a free UI endpoint and writes the per-host launch manifest under `<artifacts>/hosts/<id>/`. */
+export const allocate = Effect.fn("OpenCodeRune.allocate")(function* (
+  instance: OpenCodeInstance.Instance,
+  options: Pick<RuneOptions, "id" | "viewport" | "scale" | "theme"> = {},
+) {
+  const id = options.id ?? "gui"
+  if (id === "" || id === "." || id === ".." || id.includes("/") || id.includes("\\"))
+    return yield* new RuneLaunchError({
+      operation: "allocate",
+      message: `invalid Rune host id: ${JSON.stringify(id)}`,
+    })
+  const directory = join(instance.artifacts, "hosts", id)
+  const logsDirectory = join(directory, "logs")
+  const registry = join(directory, "drive")
+  const port = yield* freePort.pipe(Effect.mapError((cause) => error("port", cause)))
+  const endpoint = `ws://127.0.0.1:${port}`
+  const endpoints = { ui: endpoint, backend: instance.endpoints.backend }
+  const name = `rune-${crypto.randomUUID()}`
+  const media = yield* instance.media
+  const manifest = yield* writeManifest(registry, name, {
+    endpoints,
+    media,
+    viewport: options.viewport,
+    scale: options.scale,
+    theme: options.theme,
+  })
+  return {
+    id,
+    name,
+    directory,
+    logsDirectory,
+    stdout: join(logsDirectory, "rune.stdout.log"),
+    stderr: join(logsDirectory, "rune.stderr.log"),
+    registry,
+    manifest,
+    runeDirsRoot: join(directory, "rune"),
+    endpoint,
+    endpoints,
+    media,
+  } satisfies RuneLaunchLayout
+})
+
 /** Launches the Rune desktop app headless against the instance's running service. */
 export const launch = Effect.fn("OpenCodeRune.launch")(function* (
   instance: OpenCodeInstance.Instance,
@@ -97,35 +169,28 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
   if (target === undefined)
     return yield* new RuneLaunchError({
       operation: "command",
-      message: "gui-rune needs rune.binary, rune.dev, --rune, or OPENCODE_DRIVE_RUNE",
+      message: "gui-rune needs rune.binary, rune.checkout, rune.dev, --gui, or OPENCODE_DRIVE_GUI",
     })
   const timeout = options.timeout ?? (target._tag === "Checkout" ? 900_000 : 120_000)
   const deadline = Date.now() + timeout
+  const layout = yield* allocate(instance, options)
   yield* Effect.tryPromise({
-    try: () => mkdir(instance.logs, { recursive: true }),
+    try: () => mkdir(layout.logsDirectory, { recursive: true }),
     catch: (cause) => error("logs", cause),
   })
-  const binary = target._tag === "Checkout" ? yield* build(target.path, instance.logs, deadline) : target.path
+  const binary = target._tag === "Checkout" ? yield* build(target.path, layout.logsDirectory, deadline) : target.path
   const env = instance.environment
   const registration = yield* Effect.promise(() => discoverRegistration(env.XDG_STATE_HOME ?? join(instance.artifacts, "home", ".local", "state")))
   if (registration === undefined)
     return yield* new RuneLaunchError({ operation: "server", message: "the OpenCode service registration was not found" })
-  // Rune serves the instance's UI endpoint, the one `opencode-drive send --name` reaches.
-  const endpoint = instance.endpoints.ui
-  const name = `rune-${crypto.randomUUID()}`
-  const media = yield* instance.media
-  const registry = env.DRIVE_REGISTRY_DIR ?? join(instance.artifacts, "drive")
-  yield* writeManifest(registry, name, {
-    endpoints: instance.endpoints,
-    media,
-    viewport: options.viewport,
-    scale: options.scale,
-    theme: options.theme,
-  })
+  const endpoint = layout.endpoint
+  const name = layout.name
+  const media = layout.media
   const model = yield* Effect.promise(() => configuredModel(instance.directory))
-  const logs = { stdout: join(instance.logs, "rune.stdout.log"), stderr: join(instance.logs, "rune.stderr.log") }
+  const logs = { stdout: layout.stdout, stderr: layout.stderr }
   // Through the chaos proxy when the script enables the network option, as TUIs connect.
   const server = instance.network?.url ?? registration.url
+  let stopping = false
   const child = yield* Effect.acquireRelease(
     Effect.try({
       try: () =>
@@ -141,8 +206,9 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
             ...options.env,
             OPENCODE_DRIVE: name,
             OPENCODE_DRIVE_MEDIA_DIR: media,
+            DRIVE_REGISTRY_DIR: layout.registry,
             ...(registration.password === undefined ? {} : { OPENCODE_SERVER_PASSWORD: registration.password }),
-            RUNE_DIRS_ROOT: join(instance.artifacts, "rune"),
+            RUNE_DIRS_ROOT: layout.runeDirsRoot,
           },
           stdin: "ignore",
           stdout: Bun.file(logs.stdout),
@@ -151,17 +217,30 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
         }),
       catch: (cause) => error("spawn", cause),
     }),
-    (child) => Effect.promise(() => terminate(child)),
+    (child) =>
+      Effect.sync(() => {
+        stopping = true
+      }).pipe(Effect.andThen(Effect.promise(() => terminate(child)))),
   )
+  const stop = Effect.sync(() => {
+    stopping = true
+  }).pipe(Effect.andThen(Effect.promise(() => terminate(child))))
   const exited = Effect.promise(async () => {
     const status = await child.exited
     const stderr = await Bun.file(logs.stderr).text().catch(() => "")
-    return error("exit", new Error(`Rune exited with status ${status}\n\n${stderr.slice(-4000)}`))
-  }).pipe(Effect.flatMap(Effect.fail))
+    return { status, stderr }
+  }).pipe(
+    Effect.flatMap(({ status, stderr }) =>
+      stopping
+        ? Effect.never
+        : Effect.fail(error("exit", new Error(`Rune exited with status ${status}\n\n${stderr.slice(-4000)}`))),
+    ),
+  )
   yield* waitForSocket(endpoint, deadline).pipe(Effect.raceFirst(exited))
   const connection = yield* SimulationConnector.ui(endpoint, {
     surface: "image",
     connectTimeout: Math.max(1, deadline - Date.now()),
+    ...(options.compatibility === undefined ? {} : { compatibility: options.compatibility }),
   }).pipe(
     Effect.mapError((cause) => error("connect", cause)),
     Effect.raceFirst(exited),
@@ -181,7 +260,7 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
     Effect.mapError((cause) => error("ready", cause)),
     Effect.raceFirst(exited),
   )
-  return { ui, failure: exited } satisfies LaunchedRune
+  return { ui, failure: exited, compatibility: connection.compatibility, stop } satisfies LaunchedRune
 })
 
 function isDirectory(path: string) {

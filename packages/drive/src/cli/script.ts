@@ -277,7 +277,6 @@ const runScriptValue = Effect.fn("DriveCli.runScriptValue")(function* (
           command: desktop ? [OpenCodeGui.bundledCli(desktop)] : undefined,
           dev,
           network: withRune.network,
-          reserveUi: rune,
           visible: false,
           viewport: withRune.tui?.viewport,
           project: withRune.project,
