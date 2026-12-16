@@ -13,6 +13,7 @@ import {
   type Host,
 } from "../../src/index.js"
 import { runMediaDirectory } from "../../src/instance/media.js"
+import { screenHash } from "../../src/replay/hash.js"
 import {
   decodeReplay,
   ReplayRecorder,
@@ -564,7 +565,7 @@ describe("ReplayRecorder", () => {
     }),
   )
 
-  it.effect("settled targets the last foreground step across reserve and complete", () =>
+  it.effect("settled targets the latest started background step, not the last foreground step", () =>
     Effect.gen(function* () {
       const { recorder } = yield* makeUnitRecorder()
       let current = frame("boot")
@@ -573,24 +574,19 @@ describe("ReplayRecorder", () => {
         { kind: "opencode-tui", surface: "terminal" },
         terminalObserve(() => current),
       )
-      let foregroundHash = ""
       yield* recorder.step(
         { host: "tui", op: "submit", args: { text: "hi" } },
         Effect.sync(() => {
           current = frame("submitted")
         }),
       )
-      const background = yield* recorder.reserve({
+      yield* recorder.reserve({
         host: "llm",
         op: "respond",
         args: { call: "llm#1" },
       })
+      current = frame("answered")
       yield* recorder.settled("waitFor hi")
-      current = frame("completed")
-      yield* recorder.complete(background, {
-        args: { call: "llm#1", outputs: [{ type: "text", text: "hi" }] },
-        status: "completed",
-      })
       const path = yield* recorder.finalize({ status: "pass" })
       const replay = yield* readReplayAt(path)
       expect(replay.steps).toHaveLength(2)
@@ -601,18 +597,53 @@ describe("ReplayRecorder", () => {
         op: "submit",
         args: { text: "hi" },
       })
-      expect(foreground.observe.tui?.settled).toBe(true)
-      expect(foreground.meta).toMatchObject({ waits: ["waitFor hi"] })
-      expect(foreground.observe.tui?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
-      foregroundHash = foreground.observe.tui!.screenHash!
-      expect(bg.action).toEqual({
+      expect(foreground.observe.tui?.settled).toBe(false)
+      expect(foreground.observe.tui?.screenHash).toBe(screenHash(frame("submitted")))
+      expect(foreground.meta).toBeUndefined()
+      expect(bg.action).toMatchObject({ host: "llm", op: "respond" })
+      expect(bg.observe.tui?.settled).toBe(true)
+      expect(bg.observe.tui?.screenHash).toBe(screenHash(frame("answered")))
+      expect(bg.meta).toMatchObject({ waits: ["waitFor hi"] })
+    }),
+  )
+
+  it.effect("complete after settled keeps the settled observation", () =>
+    Effect.gen(function* () {
+      const { recorder } = yield* makeUnitRecorder()
+      let current = frame("boot")
+      yield* recorder.register(
+        "tui",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => current),
+      )
+      const background = yield* recorder.reserve({
+        host: "llm",
+        op: "respond",
+        args: { call: "llm#1" },
+      })
+      current = frame("settled answer")
+      yield* recorder.settled("waitFor answer")
+      current = frame("mutated after settle")
+      yield* recorder.complete(background, {
+        args: { call: "llm#1", outputs: [{ type: "text", text: "hi" }] },
+        status: "completed",
+      })
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      expect(replay.steps).toHaveLength(1)
+      const step = replay.steps[0]!
+      expect(step.action).toEqual({
         host: "llm",
         op: "respond",
         args: { call: "llm#1", outputs: [{ type: "text", text: "hi" }] },
       })
-      expect(bg.meta).toMatchObject({ status: "completed" })
-      expect(bg.observe.tui?.settled).toBe(false)
-      expect(foregroundHash).not.toBe(bg.observe.tui?.screenHash)
+      expect(step.meta).toMatchObject({
+        status: "completed",
+        waits: ["waitFor answer"],
+      })
+      expect(step.observe.tui?.settled).toBe(true)
+      expect(step.observe.tui?.screenHash).toBe(screenHash(frame("settled answer")))
+      expect(step.observe.tui?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
     }),
   )
 

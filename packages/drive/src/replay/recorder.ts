@@ -212,6 +212,9 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   let bootReady = options.deferBoot !== true
   let lastIndex: number | undefined
   let lastForegroundIndex: number | undefined
+  let nextStartSeq = 0
+  const startSeqByIndex = new Map<number, number>()
+  const settledSteps = new Set<number>()
   let activeForeground: { events: Event[] } | undefined
   let lastFailed: number | undefined
   let finalized: string | undefined
@@ -337,6 +340,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
             yield* ensureBootUnlocked()
           }),
         )
+        const startSeq = nextStartSeq++
         const tStartNs = nowNs()
         const active = { events: [] as Event[] }
         activeForeground = active
@@ -377,6 +381,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
                 const index = yield* store.appendStep(next)
                 actions.set(index, recordedAction)
                 observations.set(index, observe)
+                startSeqByIndex.set(index, startSeq)
                 if (events.length > 0) eventsByStep.set(index, [...events])
                 if (frames.size > 0) pendingFrames.set(index, frames)
                 lastIndex = index
@@ -416,6 +421,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         yield* flushPendingUnlocked
         yield* ensureBootUnlocked()
         const recordedAction = cleanAction(action)
+        const startSeq = nextStartSeq++
         const index = yield* store.appendStep({
           action: recordedAction,
           observe: {},
@@ -423,6 +429,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         })
         actions.set(index, recordedAction)
         observations.set(index, {})
+        startSeqByIndex.set(index, startSeq)
         lastIndex = index
         return { index } satisfies StepHandle
       }),
@@ -444,14 +451,17 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
             ? existing
             : { ...existing, args: toJson(update.args) }
         let replayError: Cause.Cause<ReplayStoreError> | undefined
-        const observed = yield* Effect.exit(observeAllUnlocked(false))
+        const wasSettled = settledSteps.has(handle.index)
         let observe = observations.get(handle.index) ?? {}
         let frames = new Map<string, Terminal.CapturedFrame>()
-        if (Exit.isSuccess(observed)) {
-          observe = observed.value.observe
-          frames = observed.value.frames
-        } else {
-          replayError = observed.cause
+        if (!wasSettled) {
+          const observed = yield* Effect.exit(observeAllUnlocked(false))
+          if (Exit.isSuccess(observed)) {
+            observe = observed.value.observe
+            frames = observed.value.frames
+          } else {
+            replayError = observed.cause
+          }
         }
         let nextMeta: Json | undefined = metas.get(handle.index)
         if (update.status !== undefined) {
@@ -472,7 +482,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         yield* store.updateStep(handle.index, patch)
         actions.set(handle.index, action)
         observations.set(handle.index, observe)
-        if (frames.size > 0) pendingFrames.set(handle.index, frames)
+        if (!wasSettled && frames.size > 0) pendingFrames.set(handle.index, frames)
         if (update.error !== undefined) {
           stepFailures.set(handle.index, update.error)
           lastFailed = handle.index
@@ -483,32 +493,43 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     )
 
   const settled = (description: string) =>
-    lock.withPermit(
-      Effect.gen(function* () {
-        const index = lastForegroundIndex
-        if (index === undefined) {
-          yield* ensureBootUnlocked()
-          const { observe } = yield* observeAllUnlocked(true)
-          bootObserve = observe
-          const base = isRecord(bootMeta) ? { ...bootMeta } : {}
+    Effect.suspend(() => {
+      const cutoff = nextStartSeq
+      return lock.withPermit(
+        Effect.gen(function* () {
+          let index: number | undefined
+          let latestSeq = -Infinity
+          for (const [candidate, seq] of startSeqByIndex) {
+            if (seq < cutoff && seq > latestSeq) {
+              latestSeq = seq
+              index = candidate
+            }
+          }
+          if (index === undefined) {
+            yield* ensureBootUnlocked()
+            const { observe } = yield* observeAllUnlocked(true)
+            bootObserve = observe
+            const base = isRecord(bootMeta) ? { ...bootMeta } : {}
+            const waits = Array.isArray(base.waits) ? [...base.waits] : []
+            waits.push(description)
+            bootMeta = toJson({ ...base, waits })
+            if (bootCaptured) yield* writeBootUnlocked
+            return
+          }
+          const { observe, frames } = yield* observeAllUnlocked(true)
+          const previous = metas.get(index)
+          const base = isRecord(previous) ? { ...previous } : {}
           const waits = Array.isArray(base.waits) ? [...base.waits] : []
           waits.push(description)
-          bootMeta = toJson({ ...base, waits })
-          if (bootCaptured) yield* writeBootUnlocked
-          return
-        }
-        const { observe, frames } = yield* observeAllUnlocked(true)
-        const previous = metas.get(index)
-        const base = isRecord(previous) ? { ...previous } : {}
-        const waits = Array.isArray(base.waits) ? [...base.waits] : []
-        waits.push(description)
-        const nextMeta = toJson({ ...base, waits })
-        metas.set(index, nextMeta)
-        observations.set(index, observe)
-        pendingFrames.set(index, frames)
-        yield* store.updateStep(index, { observe, meta: nextMeta })
-      }),
-    )
+          const nextMeta = toJson({ ...base, waits })
+          metas.set(index, nextMeta)
+          observations.set(index, observe)
+          settledSteps.add(index)
+          pendingFrames.set(index, frames)
+          yield* store.updateStep(index, { observe, meta: nextMeta })
+        }),
+      )
+    })
 
   const event = (entry: {
     readonly host: string
