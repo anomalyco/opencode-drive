@@ -47,12 +47,6 @@ export interface Options {
    * directly to the script-owned server.
    */
   readonly network?: boolean
-  /**
-   * The primary UI endpoint (`endpoints.ui`, the one `opencode-drive send` reaches) belongs to a
-   * frontend the script launch starts itself, as gui-rune's Rune: TUIs launched from the script
-   * take fresh endpoints.
-   */
-  readonly reserveUi?: boolean
   /** The prepared project directory. Defaults to the one named by `project`. */
   readonly directory?: string
   readonly project?: Project
@@ -396,7 +390,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
           return yield* Effect.fail(instanceError("launch TUI", `TUI "${name}" is already running`))
         if (options.visible && current.tuis.size + current.pendingTuis.size > 0)
           return yield* Effect.fail(instanceError("launch TUI", "multiple TUIs require headless mode"))
-        const primary = !options.reserveUi && current.tuis.size + current.pendingTuis.size === 0
+        const primary = current.tuis.size + current.pendingTuis.size === 0
         const tuiEndpoints = {
           ui: primary ? endpoints.ui : `ws://127.0.0.1:${yield* freePort}`,
           backend: endpoints.backend,
