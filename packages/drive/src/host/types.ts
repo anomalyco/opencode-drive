@@ -76,7 +76,7 @@ export interface Host<
     op: K,
     args: Ops[K]["args"],
   ): Effect.Effect<Ops[K]["reply"], E>
-  observe?(i: Instance): Effect.Effect<Observation>
+  observe?(i: Instance): Effect.Effect<Observation, unknown>
   stop(i: Instance): Effect.Effect<void>
   queries(i: Instance, ctx: QueryContext): Queries
   helpers(act: BoundAct<Ops, E>): Helpers
@@ -104,7 +104,7 @@ export interface StepRecorder {
   register(
     hostId: string,
     host: { readonly kind: string; readonly surface?: "terminal" | "image"; readonly meta?: unknown },
-    observe?: Effect.Effect<Observation>,
+    observe?: Effect.Effect<Observation, unknown>,
   ): Effect.Effect<void>
   unregister(hostId: string): Effect.Effect<void>
   step<A, E>(
@@ -152,16 +152,20 @@ export type HostAction<HS extends Hosts> = {
   }[keyof OpsOf<HS[K]> & string]
 }[keyof HS & string]
 
-export type ManualKeys<HS extends Hosts> = {
-  [K in keyof HS & string]: HS[K] extends Host<any, any, any, any, "manual", any> ? K : never
-}[keyof HS & string]
-
 type IsClientHost<H> =
   H extends { readonly lifecycle: true }
     ? true
     : H extends { readonly surface: "terminal" | "image" }
       ? true
       : false
+
+export type ManualKeys<HS extends Hosts> = {
+  [K in keyof HS & string]: HS[K] extends Host<any, any, any, any, "manual", any>
+    ? IsClientHost<HS[K]> extends true
+      ? K
+      : never
+    : never
+}[keyof HS & string]
 
 export type ClientKeys<HS extends Hosts> = {
   [K in keyof HS & string]: IsClientHost<HS[K]> extends true ? K : never
@@ -214,18 +218,17 @@ export interface HostNetwork {
   readonly connections: () => Effect.Effect<number, OpenCodeDriverError>
 }
 
-export interface HostsContext<HS extends Hosts> {
+export type HostsContext<HS extends Hosts, Net extends boolean = false> = {
   readonly act: Act<HS>
   readonly hosts: { [K in keyof HS]: HelpersOf<HS[K]> & QueriesOf<HS[K]> }
-  readonly network?: HostNetwork
   readonly opencode: OpenCodeSdk.OpenCode
   readonly environment: Readonly<Record<string, string>>
   readonly directory: string
   readonly artifacts: string
   readonly fs: ProjectFileSystem
-}
+} & (Net extends true ? { readonly network: HostNetwork } : {})
 
-export type Context<HS extends Hosts> = HostsContext<HS>
+export type Context<HS extends Hosts, Net extends boolean = false> = HostsContext<HS, Net>
 
 export type HostsSettleError =
   | OpenCodeDriverError
@@ -233,6 +236,6 @@ export type HostsSettleError =
   | LlmController.LlmSettlementError
   | OpenCodeUi.OperationError
 
-export type HostsDriver<HS extends Hosts> = HostsContext<HS> & {
+export type HostsDriver<HS extends Hosts, Net extends boolean = false> = HostsContext<HS, Net> & {
   readonly settle: () => Effect.Effect<RunReport, HostsSettleError>
 }

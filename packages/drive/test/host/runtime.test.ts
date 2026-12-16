@@ -6,8 +6,10 @@ import { OpenCodeDriver, tui } from "../../src/index.js"
 import type {
   Host,
   HostError,
+  Observation,
   RecordedAction,
   StepRecorder,
+  TuiInstance,
 } from "../../src/index.js"
 import type { Terminal } from "../../src/client/protocol.js"
 
@@ -413,7 +415,7 @@ describe("hosts core runtime", () => {
           Effect.gen(function* () {
             expect(setupSeen).toEqual(["probe"])
             expect(yield* ctx.hosts.probe.ping("pong")).toBe("pong")
-            expect(yield* ctx.network!.connections()).toBe(0)
+            expect(yield* ctx.network.connections()).toBe(0)
             expect(yield* ctx.act({ host: "env", op: "cut" })).toBe(0)
             yield* ctx.act({
               host: "env",
@@ -528,6 +530,243 @@ describe("hosts core runtime", () => {
         _tag: "LlmSettlementError",
         unexpectedRequests: 1,
       })
+    }),
+  )
+
+  it.live("accepts elements and semantic nodes for focus and click", () =>
+    Effect.gen(function* () {
+      yield* OpenCodeDriver.use(
+        {
+          hosts: { alice: tui() },
+          opencode: { command: quietFakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            const element = yield* ctx.hosts.alice.getElement(1)
+            yield* ctx.act({ host: "alice", op: "focus", args: { target: element } })
+            yield* ctx.hosts.alice.focus(element)
+            yield* ctx.act({ host: "alice", op: "click", args: { target: element } })
+            yield* ctx.hosts.alice.click(element, { x: 1, y: 1 })
+            const node = yield* ctx.hosts.alice.getNode("prompt")
+            yield* ctx.act({ host: "alice", op: "click", args: { target: node } })
+            yield* ctx.hosts.alice.click(node, { x: 2, y: 2 })
+            const missingFocus = yield* ctx.hosts.alice.focus(99).pipe(Effect.flip)
+            expect(missingFocus).toMatchObject({
+              _tag: "UiWaitTimeoutError",
+              operation: "focus",
+            })
+          }),
+      )
+    }),
+  )
+
+  it.live("rejects invalid host ids before preparing the project", () =>
+    Effect.gen(function* () {
+      const failure = yield* OpenCodeDriver.use(
+        {
+          hosts: { "../escape": idleHost },
+          opencode: { command: quietFakeOpenCode },
+        },
+        () => Effect.void,
+      ).pipe(Effect.flip)
+      expect(failure).toMatchObject({
+        _tag: "OpenCodeDriverError",
+        operation: "hosts",
+      })
+      expect(failure.message).toContain("invalid host id")
+    }),
+  )
+
+  it.live("reserves the hosts directory as a project name", () =>
+    Effect.gen(function* () {
+      const failure = yield* OpenCodeDriver.use(
+        {
+          project: { name: "hosts" },
+          hosts: { idle: idleHost },
+          opencode: { command: quietFakeOpenCode },
+        },
+        () => Effect.void,
+      ).pipe(Effect.flip)
+      expect(failure).toMatchObject({
+        _tag: "OpenCodeDriverError",
+        operation: "project.prepare",
+      })
+      expect(failure.message).toContain('invalid project name "hosts"')
+    }),
+  )
+
+  it.live("runs prepare hooks once on the merged config without losing deletions or fixtures", () =>
+    Effect.gen(function* () {
+      const report = yield* OpenCodeDriver.useReport(
+        {
+          keepArtifacts: true,
+          project: {
+            files: {
+              "./.opencode/opencode.jsonc": JSON.stringify({
+                model: "fixture/model",
+                snapshots: true,
+                fixtureOnly: "keep",
+              }),
+            },
+          },
+          hosts: {
+            probe: probeHost({
+              prepare: ({ config, hostId }) =>
+                Effect.sync(() => {
+                  delete config.snapshots
+                  config.preparedBy = hostId
+                }),
+            }),
+          },
+          opencode: { command: quietFakeOpenCode },
+        },
+        () => Effect.void,
+      )
+      const config = yield* Effect.promise(() =>
+        readFile(
+          `${report.report.artifacts}/files/.opencode/opencode.jsonc`,
+          "utf8",
+        ).then(JSON.parse),
+      )
+      expect(config.model).toBe("fixture/model")
+      expect(config.fixtureOnly).toBe("keep")
+      expect(config.preparedBy).toBe("probe")
+      expect("snapshots" in config).toBe(false)
+      yield* Effect.promise(() =>
+        rm(report.report.artifacts, { recursive: true, force: true }),
+      )
+    }),
+  )
+
+  it.live("caches host query objects and clears them across host stops", () =>
+    Effect.gen(function* () {
+      let queriesCalls = 0
+      const queryHost: Host<
+        { readonly open: boolean },
+        EmptyOps,
+        { readonly value: () => Effect.Effect<string> },
+        Record<never, never>,
+        "manual"
+      > & { readonly lifecycle: true } = {
+        kind: "service",
+        open: "manual",
+        lifecycle: true,
+        start: () => Effect.succeed({ open: true }),
+        act: () => Effect.die(new Error("query host has no ops")),
+        stop: () => Effect.void,
+        queries: () => {
+          queriesCalls += 1
+          return { value: () => Effect.succeed("ok") }
+        },
+        helpers: () => ({}),
+      }
+      yield* OpenCodeDriver.use(
+        {
+          hosts: { query: queryHost },
+          opencode: { command: quietFakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            yield* ctx.act({ host: "env", op: "start", args: { host: "query" } })
+            expect("value" in ctx.hosts.query).toBe(true)
+            expect("value" in ctx.hosts.query).toBe(true)
+            expect(queriesCalls).toBe(1)
+            expect(yield* ctx.hosts.query.value()).toBe("ok")
+            expect(queriesCalls).toBe(1)
+            yield* ctx.act({ host: "env", op: "stop", args: { host: "query" } })
+            yield* ctx.act({ host: "env", op: "start", args: { host: "query" } })
+            expect(yield* ctx.hosts.query.value()).toBe("ok")
+            expect(queriesCalls).toBe(2)
+          }),
+      )
+    }),
+  )
+
+  it.effect("keeps tui observe failures typed instead of dying", () =>
+    Effect.gen(function* () {
+      const host = tui()
+      const observe = host.observe
+      if (observe === undefined)
+        return yield* Effect.die(new Error("tui host has no observe"))
+      const instance = {
+        hostId: "alice",
+        ui: {
+          capture: () =>
+            Effect.fail(
+              new OpenCodeDriver.UiTimeoutError({
+                operation: "capture",
+                milliseconds: 1,
+                message: "capture timed out",
+              }),
+            ),
+        },
+      } as unknown as TuiInstance
+      const failure = yield* observe(instance).pipe(Effect.flip)
+      expect(failure).toBeInstanceOf(OpenCodeDriver.UiTimeoutError)
+    }),
+  )
+
+  it.live("applies the fatal UiTimeoutError guard to host observations", () =>
+    Effect.gen(function* () {
+      let observeEffect: Effect.Effect<Observation, unknown> | undefined
+      const recorder: StepRecorder = {
+        register: (_hostId, _host, observe) =>
+          Effect.sync(() => {
+            observeEffect = observe
+          }),
+        unregister: () => Effect.void,
+        step: (_action, apply) => apply,
+        reserve: () => Effect.succeed({ index: 0 }),
+        complete: () => Effect.void,
+        settled: () => Effect.void,
+        event: () => Effect.void,
+      }
+      const observingHost: Host<
+        unknown,
+        EmptyOps,
+        Record<never, never>,
+        Record<never, never>
+      > = {
+        kind: "service",
+        surface: "terminal",
+        open: "auto",
+        lifecycle: true,
+        start: () => Effect.succeed(undefined),
+        act: () => Effect.die(new Error("observing host has no ops")),
+        observe: () =>
+          Effect.fail(
+            new OpenCodeDriver.UiTimeoutError({
+              operation: "capture",
+              milliseconds: 1,
+              message: "capture timed out",
+            }),
+          ),
+        stop: () => Effect.void,
+        queries: () => ({}),
+        helpers: () => ({}),
+      }
+      const failure = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const driver = yield* OpenCodeDriver.make({
+            hosts: { watch: observingHost },
+            recorder,
+            opencode: { command: quietFakeOpenCode },
+          })
+          if (observeEffect === undefined)
+            return yield* Effect.die(
+              new Error("recorder did not receive an observation"),
+            )
+          yield* Effect.exit(observeEffect)
+          return yield* driver.settle().pipe(Effect.flip)
+        }),
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: 10_000,
+          orElse: () =>
+            Effect.die(new Error("observation timeout guard did not fail settle")),
+        }),
+      )
+      expect(failure).toBeInstanceOf(OpenCodeDriver.UiTimeoutError)
     }),
   )
 })
