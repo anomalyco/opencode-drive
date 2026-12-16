@@ -108,7 +108,7 @@ const secondFlow = defineExecutableFlow(
 )
 
 executeFlow(secondFlow, {
-  driver: undefined as never,
+  context: undefined as never,
   // @ts-expect-error Selected states must belong to the executed flow.
   through: firstFlow.states[0],
   capture: () => undefined as never,

@@ -1,6 +1,6 @@
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
-import type { Driver } from "opencode-drive/driver"
+import type { CatalogContext } from "../scenarios/runtime"
 import type {
   FlowStepDefinition,
   NonEmpty,
@@ -30,10 +30,10 @@ export interface FlowState<
 
 type AnyFlowState<FlowId extends string> = FlowState<FlowId, string>
 
-export interface FlowRunContext<FlowId extends string, States extends NonEmpty<AnyFlowState<FlowId>>> {
-  readonly driver: Driver
-  readonly checkpoint: (state: States[number]) => Effect.Effect<void, unknown>
-}
+export type FlowRunContext<FlowId extends string, States extends NonEmpty<AnyFlowState<FlowId>>> =
+  CatalogContext & {
+    readonly checkpoint: (state: States[number]) => Effect.Effect<void, unknown>
+  }
 
 interface FlowProgram<FlowId extends string, States extends NonEmpty<AnyFlowState<FlowId>>, Error, Requirements> {
   readonly states: States
@@ -70,7 +70,7 @@ export interface ExecutableScenario {
   readonly clientIsolation: "shared" | "isolated"
   readonly states: ReadonlyArray<ExecutableScenarioState>
   readonly run: (options: {
-    readonly driver: Driver
+    readonly context: CatalogContext
     readonly through?: string
     readonly capture: (state: ExecutableScenarioState) => Effect.Effect<void, unknown>
   }) => Effect.Effect<void, unknown>
@@ -149,7 +149,7 @@ export function executeFlow<
 >(
   flow: ExecutableFlow<FlowId, States, FlowError, FlowRequirements>,
   options: {
-    readonly driver: Driver
+    readonly context: CatalogContext
     readonly through?: States[number]
     readonly capture: (state: States[number]) => Effect.Effect<void, CaptureError>
   },
@@ -163,7 +163,7 @@ export function executeFlow<
     return Effect.gen(function* () {
       let index = 0
       yield* flow.run({
-        driver: options.driver,
+        ...options.context,
         checkpoint: (state) =>
           Effect.gen(function* () {
             const expected = flow.states[index]
@@ -186,7 +186,7 @@ export function executeFlow<
     let index = 0
     const program = flow
       .run({
-        driver: options.driver,
+        ...options.context,
         checkpoint: (state) =>
           Effect.gen(function* () {
             const expected = flow.states[index]
@@ -230,12 +230,12 @@ export function executableScenario<
     llmMode: options.llmMode ?? "queue",
     clientIsolation: options.clientIsolation ?? "shared",
     states: flow.states,
-    run: ({ driver, through, capture }) => {
+    run: ({ context, through, capture }) => {
       const target = through === undefined ? undefined : flow.states.find((state) => state.id === through)
       if (through !== undefined && target === undefined) {
         return Effect.fail(new Error(`Unknown state ${JSON.stringify(`${flow.id}/${through}`)}`))
       }
-      return executeFlow(flow, { driver, through: target, capture })
+      return executeFlow(flow, { context, through: target, capture })
     },
   }
 }

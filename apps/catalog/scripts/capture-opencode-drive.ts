@@ -8,7 +8,7 @@ import type { ScreenCategory } from "../catalog/dsl"
 import { executeFlow, type ExecutableScenario } from "../catalog/flow"
 import { patchSuccessFlow } from "../scenarios/tools/patch-success"
 import { executableScenarios } from "../scenarios"
-import { catalogScenarioRuntime, catalogViewport } from "../scenarios/runtime"
+import { catalogScenarioRuntime, type CatalogContext, type CatalogTui } from "../scenarios/runtime"
 import type { Variant as CaptureSet } from "../catalog/schema"
 import {
   captureSetId,
@@ -85,15 +85,15 @@ function captureScenarioProcess(
       theme: variant.theme,
       git: scenarios.some((scenario) => scenario.id === "diff-viewer-lifecycle"),
     }),
-    (driver) =>
+    (context) =>
     Effect.gen(function* () {
-      const captures = baseline ? [...(yield* captureBaseline(driver, variant))] : []
+      const captures = baseline ? [...(yield* captureBaseline(context, variant))] : []
       const shared = scenarios.filter((scenario) => scenario.clientIsolation === "shared")
       if (shared.length > 0) {
-        captures.push(...(yield* captureScenarioClient(driver, variant, shared, preview)))
+        captures.push(...(yield* captureScenarioClient(context, variant, shared, preview)))
       }
       for (const scenario of scenarios.filter((candidate) => candidate.clientIsolation === "isolated")) {
-        captures.push(...(yield* captureScenarioClient(driver, variant, [scenario], preview)))
+        captures.push(...(yield* captureScenarioClient(context, variant, [scenario], preview)))
       }
       return captures
     }),
@@ -101,32 +101,37 @@ function captureScenarioProcess(
 }
 
 function captureScenarioClient(
-  driver: OpenCodeDriver.Driver,
+  context: CatalogContext,
   variant: Variant,
   scenarios: ReadonlyArray<ExecutableScenario>,
   preview: boolean,
 ) {
-  const clientName = `catalog-${scenarios[0]?.id ?? "empty"}-${scenarios.length}`
-  return Effect.acquireUseRelease(
-    driver.tuis.launch(clientName, { viewport: catalogViewport }),
-    (client) =>
-      Effect.gen(function* () {
-        const captures: Array<Capture> = []
-        for (const scenario of scenarios) {
-          yield* openNewSession(client.ui)
-          yield* resetProjectFiles(driver)
-          const startedAt = performance.now()
-          console.error(`Capturing ${scenario.id}`)
-          captures.push(...(yield* captureScenario({ ...driver, ui: client.ui }, variant, scenario, preview)))
-          metric(`capture_scenario_${scenario.id}_ms`, startedAt)
-        }
-        return captures
-      }),
-    (client) => client.close(),
-  )
+  return Effect.gen(function* () {
+    yield* context.act({ host: "env", op: "start", args: { host: "client" } })
+    return yield* Effect.gen(function* () {
+      const captures: Array<Capture> = []
+      for (const scenario of scenarios) {
+        yield* openNewSession(context.hosts.client)
+        yield* resetProjectFiles(context)
+        const startedAt = performance.now()
+        console.error(`Capturing ${scenario.id}`)
+        captures.push(...(yield* captureScenario(withActiveTui(context, "client"), variant, scenario, preview)))
+        metric(`capture_scenario_${scenario.id}_ms`, startedAt)
+      }
+      return captures
+    }).pipe(
+      Effect.ensuring(
+        context.act({ host: "env", op: "stop", args: { host: "client" } }).pipe(Effect.orDie),
+      ),
+    )
+  })
 }
 
-const openNewSession = Effect.fn("Catalog.openNewSession")(function* (ui: OpenCodeDriver.Driver["ui"]) {
+function withActiveTui(context: CatalogContext, host: "tui" | "client"): CatalogContext {
+  return { ...context, hosts: { ...context.hosts, tui: context.hosts[host] } }
+}
+
+const openNewSession = Effect.fn("Catalog.openNewSession")(function* (ui: CatalogTui) {
   yield* ui.press("p", { ctrl: true })
   yield* ui.waitFor("Commands", { timeout: 15_000 })
   yield* ui.type("New session")
@@ -136,35 +141,35 @@ const openNewSession = Effect.fn("Catalog.openNewSession")(function* (ui: OpenCo
   yield* ui.waitFor("Ask anything", { timeout: 15_000 })
 })
 
-const captureBaseline = (driver: OpenCodeDriver.Driver, variant: Variant) =>
+const captureBaseline = (context: CatalogContext, variant: Variant) =>
   Effect.gen(function* () {
     const captures: Capture[] = []
     const outputDirectory = join(stagingRoot, variant.id)
     yield* Effect.promise(() => mkdir(outputDirectory, { recursive: true }))
 
     const capture = Effect.fn("Catalog.capture")(function* (id: CaptureId) {
-      captures.push(yield* captureFrame(driver, variant, id, outputDirectory, "captures"))
+      captures.push(yield* captureFrame(context, variant, id, outputDirectory, "captures"))
     })
 
     const close = Effect.fn("Catalog.closeDialog")(function* () {
-      yield* driver.ui.press("\u001b")
+      yield* context.hosts.tui.press("\u001b")
       yield* Effect.sleep(150)
     })
 
     const openSlash = Effect.fn("Catalog.openSlash")(function* (slash: string, marker: string) {
-      yield* driver.ui.submit(slash)
-      yield* driver.ui.waitFor(marker)
+      yield* context.hosts.tui.submit(slash)
+      yield* context.hosts.tui.waitFor(marker)
     })
 
-    yield* driver.ui.waitFor((state) => state.elements.length > 0)
+    yield* context.hosts.tui.waitFor((state) => state.elements.length > 0)
     yield* Effect.sleep(400)
     yield* capture("home")
 
-    yield* driver.ui.press("p", { ctrl: true })
-    yield* driver.ui.waitFor("Commands")
+    yield* context.hosts.tui.press("p", { ctrl: true })
+    yield* context.hosts.tui.waitFor("Commands")
     yield* capture("command-palette")
-    yield* driver.ui.type("zzzz-no-catalog-results")
-    yield* driver.ui.waitFor("No results found")
+    yield* context.hosts.tui.type("zzzz-no-catalog-results")
+    yield* context.hosts.tui.waitFor("No results found")
     yield* capture("command-palette-empty")
     yield* close()
 
@@ -186,15 +191,15 @@ const captureBaseline = (driver: OpenCodeDriver.Driver, variant: Variant) =>
       yield* openSlash(slash, marker)
       yield* capture(id)
       if (emptyId && emptyMarker) {
-        yield* driver.ui.type("zzzz-no-catalog-results")
-        yield* driver.ui.waitFor(emptyMarker)
+        yield* context.hosts.tui.type("zzzz-no-catalog-results")
+        yield* context.hosts.tui.waitFor(emptyMarker)
         yield* capture(emptyId)
       }
       yield* close()
     }
 
     yield* executeFlow(patchSuccessFlow, {
-      driver,
+      context,
       capture: (state) => capture(state.id),
     })
 
@@ -210,7 +215,7 @@ const captureBaseline = (driver: OpenCodeDriver.Driver, variant: Variant) =>
       yield* close()
     }
 
-    yield* driver.llm.queue(
+    yield* context.hosts.llm.queue(
       Llm.toolCall({
         index: 0,
         id: "call_question_capture",
@@ -236,39 +241,39 @@ const captureBaseline = (driver: OpenCodeDriver.Driver, variant: Variant) =>
       }),
       Llm.finish("tool-calls"),
     )
-    yield* driver.llm.queue(Llm.text("Keeping the fixture minimal."))
-    yield* driver.ui.submit("Ask me about the fixture direction.")
-    yield* driver.ui.waitFor("Permission required", { timeout: 15_000 })
-    yield* driver.ui.enter()
-    yield* driver.ui.waitFor("Which direction should the fixture take?", { timeout: 15_000 })
+    yield* context.hosts.llm.queue(Llm.text("Keeping the fixture minimal."))
+    yield* context.hosts.tui.submit("Ask me about the fixture direction.")
+    yield* context.hosts.tui.waitFor("Permission required", { timeout: 15_000 })
+    yield* context.hosts.tui.enter()
+    yield* context.hosts.tui.waitFor("Which direction should the fixture take?", { timeout: 15_000 })
     yield* capture("question-prompt")
-    yield* driver.ui.enter()
-    yield* driver.ui.waitFor("Keeping the fixture minimal.", { timeout: 15_000 })
+    yield* context.hosts.tui.enter()
+    yield* context.hosts.tui.waitFor("Keeping the fixture minimal.", { timeout: 15_000 })
 
     yield* openSlash("/rename", "Rename session")
-    yield* driver.ui.type("Catalog capture session")
-    yield* driver.ui.enter()
+    yield* context.hosts.tui.type("Catalog capture session")
+    yield* context.hosts.tui.enter()
     yield* Effect.sleep(300)
 
     yield* openSlash("/sessions", "Sessions")
-    yield* driver.ui.waitFor("Catalog capture session")
+    yield* context.hosts.tui.waitFor("Catalog capture session")
     yield* capture("session-picker-populated")
     yield* close()
 
-    yield* driver.ui.type("/copy")
-    yield* driver.ui.waitFor("Copy session transcript")
-    yield* driver.ui.enter()
+    yield* context.hosts.tui.type("/copy")
+    yield* context.hosts.tui.waitFor("Copy session transcript")
+    yield* context.hosts.tui.enter()
     yield* Effect.sleep(600)
     yield* capture("toast-success")
     yield* Effect.sleep(200)
 
-    yield* driver.ui.submit("/share")
-    yield* driver.ui.waitFor("Sharing is not implemented for V2 sessions yet")
+    yield* context.hosts.tui.submit("/share")
+    yield* context.hosts.tui.waitFor("Sharing is not implemented for V2 sessions yet")
     yield* capture("toast-error")
 
     yield* openSlash("/debug", "Debug")
-    yield* driver.ui.enter()
-    yield* driver.ui.waitFor("Debug info copied to clipboard")
+    yield* context.hosts.tui.enter()
+    yield* context.hosts.tui.waitFor("Debug info copied to clipboard")
     yield* capture("toast-info")
     yield* close()
 
@@ -276,7 +281,7 @@ const captureBaseline = (driver: OpenCodeDriver.Driver, variant: Variant) =>
   })
 
 function captureScenario(
-  driver: OpenCodeDriver.Driver,
+  context: CatalogContext,
   variant: Variant,
   scenario: ExecutableScenario,
   preview = false,
@@ -288,14 +293,14 @@ function captureScenario(
       : join(stagingRoot, variant.id)
     yield* Effect.promise(() => mkdir(outputDirectory, { recursive: true }))
     yield* scenario.run({
-      driver,
+      context,
       capture: (state) =>
         Effect.gen(function* () {
           if (!isCaptureId(state.id)) {
             return yield* Effect.fail(new Error(`Scenario ${scenario.id} references unknown screen ${state.id}`))
           }
           const id = state.id
-          captures.push(yield* captureFrame(driver, variant, id, outputDirectory, preview ? ".tmp/capture-runs" : "captures"))
+          captures.push(yield* captureFrame(context, variant, id, outputDirectory, preview ? ".tmp/capture-runs" : "captures"))
         }),
     })
     return captures
@@ -303,14 +308,14 @@ function captureScenario(
 }
 
 const captureFrame = Effect.fn("Catalog.captureFrame")(function* (
-  driver: OpenCodeDriver.Driver,
+  context: CatalogContext,
   variant: Variant,
   id: CaptureId,
   outputDirectory: string,
   sourceRoot: string,
 ) {
   const screen = screens[id]
-  const frame = yield* driver.ui.capture()
+  const frame = yield* context.hosts.tui.capture()
   const src = `${sourceRoot}/${variant.id}/${id}.frame.json`
   yield* Effect.promise(() =>
     Bun.write(
@@ -326,8 +331,8 @@ const captureFrame = Effect.fn("Catalog.captureFrame")(function* (
   } satisfies Capture
 })
 
-const resetProjectFiles = Effect.fn("Catalog.resetProjectFiles")(function* (driver: OpenCodeDriver.Driver) {
-  const files = join(driver.artifacts, "files")
+const resetProjectFiles = Effect.fn("Catalog.resetProjectFiles")(function* (context: CatalogContext) {
+  const files = join(context.artifacts, "files")
   yield* Effect.promise(() =>
     Promise.all([Bun.write(join(files, "fixture.txt"), "before\n"), rm(join(files, "patched.txt"), { force: true })]),
   )

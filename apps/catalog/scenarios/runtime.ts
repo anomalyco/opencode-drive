@@ -1,14 +1,41 @@
 import { Effect } from "effect"
-import { Tool } from "opencode-drive"
-import type { Options } from "opencode-drive/driver"
+import { Tool, llm, tool, tui } from "opencode-drive"
+import type { HostsContext, HostsOptions } from "opencode-drive/driver"
 
 export const catalogViewport = { cols: 118, rows: 34 } as const
+
+export function catalogHosts() {
+  return {
+    tui: tui({ viewport: catalogViewport }),
+    client: tui({ viewport: catalogViewport, open: "manual" }),
+    llm: llm(),
+    shell: tool("shell", {
+      handle: ({ input, progress }) =>
+        Effect.gen(function* () {
+          yield* progress(`streamed output: ${input.command}\n`)
+          yield* Effect.sleep(1_500)
+          if (input.command.includes("fail")) {
+            return yield* new Tool.Failure({ message: "catalog shell failure" })
+          }
+          return { output: "catalog shell success\n", exit: 0 }
+        }),
+    }),
+    websearch: tool("websearch", {
+      handle: () => Effect.fail(new Tool.Failure({ message: "catalog web search provider failure" })),
+    }),
+  }
+}
+
+export type CatalogHosts = ReturnType<typeof catalogHosts>
+export type CatalogHostApis = HostsContext<CatalogHosts>["hosts"]
+export type CatalogContext = HostsContext<CatalogHosts>
+export type CatalogTui = CatalogHostApis["tui"]
 
 export function catalogScenarioRuntime(options: {
   readonly opencode: string
   readonly theme?: string
   readonly git?: boolean
-}): Options {
+}): HostsOptions<CatalogHosts> {
   return {
     project: {
       git: options.git,
@@ -34,21 +61,11 @@ export function catalogScenarioRuntime(options: {
         researcher: { description: "Explores fixture source code", mode: "subagent" },
       },
     },
-    tools: (tools) => {
-      tools.handle("shell", ({ input, progress }) =>
-        Effect.gen(function* () {
-          yield* progress(`streamed output: ${input.command}\n`)
-          yield* Effect.sleep(1_500)
-          if (input.command.includes("fail")) {
-            return yield* new Tool.Failure({ message: "catalog shell failure" })
-          }
-          return { output: "catalog shell success\n", exit: 0 }
-        }),
-      )
-      tools.handle("websearch", () => Effect.fail(new Tool.Failure({ message: "catalog web search provider failure" })))
-    },
+    hosts: catalogHosts(),
+    // Catalog captures persist canonical terminal frames; replay-v1 metadata in
+    // the media directory is unused and only adds recording overhead.
+    replay: false,
     tuiConfig: options.theme === undefined ? undefined : { theme: { name: options.theme } },
-    tui: { viewport: catalogViewport },
     opencode: { dev: options.opencode },
   }
 }

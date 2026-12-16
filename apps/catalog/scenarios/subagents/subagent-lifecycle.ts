@@ -1,6 +1,6 @@
 import { Effect, Stream } from "effect"
 import { Llm, type JsonValue } from "opencode-drive"
-import type { Driver } from "opencode-drive/driver"
+import type { CatalogTui } from "../runtime"
 import { defineExecutableFlow } from "../../catalog/flow"
 import { taxonomies } from "../../catalog/authored/taxonomies"
 
@@ -107,10 +107,10 @@ export const subagentLifecycleFlow = defineExecutableFlow(
 
     return program(
       [running, panelActive, completed, panelInactive, shellEmpty, shellRunning, session],
-      ({ driver, checkpoint }) =>
+      ({ hosts, opencode, checkpoint }) =>
         Effect.gen(function* () {
           let phase = 0
-          yield* driver.llm.serve((request) => {
+          yield* hosts.llm.serve((request) => {
             if (JSON.stringify(request.body).includes("title generator")) {
               return Stream.make(Llm.text("Delegating ledger lifecycle"))
             }
@@ -139,55 +139,55 @@ export const subagentLifecycleFlow = defineExecutableFlow(
             return Stream.make(Llm.text("Subagent completed the ledger lifecycle."))
           })
 
-        yield* driver.ui.submit("Use a subagent to inspect src/ledger.ts and calculate the total.")
-        yield* driver.ui.waitFor("Inspect ledger lifecycle", { timeout: 15_000 })
+        yield* hosts.tui.submit("Use a subagent to inspect src/ledger.ts and calculate the total.")
+        yield* hosts.tui.waitFor("Inspect ledger lifecycle", { timeout: 15_000 })
         yield* checkpoint(running)
-        yield* openSubagentsPanel(driver)
-        yield* driver.ui.waitFor("Running")
+        yield* openSubagentsPanel(hosts.tui)
+        yield* hosts.tui.waitFor("Running")
         yield* checkpoint(panelActive)
-        yield* driver.ui.press("escape")
-        yield* driver.ui.waitFor("Subagent completed the ledger lifecycle.", { timeout: 30_000 })
+        yield* hosts.tui.press("escape")
+        yield* hosts.tui.waitFor("Subagent completed the ledger lifecycle.", { timeout: 30_000 })
         yield* checkpoint(completed)
-        yield* openSubagentsPanel(driver)
-        yield* driver.ui.press("a", { ctrl: true })
-        yield* driver.ui.waitFor("Inspect ledger lifecycle")
+        yield* openSubagentsPanel(hosts.tui)
+        yield* hosts.tui.press("a", { ctrl: true })
+        yield* hosts.tui.waitFor("Inspect ledger lifecycle")
         yield* checkpoint(panelInactive)
-        yield* driver.ui.arrow("right")
-        yield* driver.ui.waitFor("No shell commands")
+        yield* hosts.tui.arrow("right")
+        yield* hosts.tui.waitFor("No shell commands")
         yield* checkpoint(shellEmpty)
-        yield* driver.ui.press("escape")
-        const parent = (yield* driver.opencode.session.list({ limit: 10 })).data.find((item) => !item.parentID)
+        yield* hosts.tui.press("escape")
+        const parent = (yield* opencode.session.list({ limit: 10 })).data.find((item) => !item.parentID)
         if (!parent) return yield* Effect.fail(new Error("Shell panel capture requires the parent session"))
-        const shell = yield* driver.opencode.shell.create({
+        const shell = yield* opencode.shell.create({
           command: "sleep 30",
           timeout: 60_000,
           metadata: { sessionID: parent.id },
         })
         yield* Effect.sleep(300)
-        yield* openSubagentsPanel(driver)
-        yield* driver.ui.arrow("right")
-        yield* driver.ui.waitFor("sleep 30")
+        yield* openSubagentsPanel(hosts.tui)
+        yield* hosts.tui.arrow("right")
+        yield* hosts.tui.waitFor("sleep 30")
         yield* checkpoint(shellRunning)
-        yield* driver.ui.press("escape")
-        yield* driver.opencode.shell.remove({ id: shell.data.id })
-        yield* openSubagentsPanel(driver)
-        yield* driver.ui.press("a", { ctrl: true })
-        yield* driver.ui.waitFor("Inspect ledger lifecycle")
-        yield* driver.ui.enter()
-        yield* driver.ui.waitFor("calculated total 42", { timeout: 15_000 })
+        yield* hosts.tui.press("escape")
+        yield* opencode.shell.remove({ id: shell.data.id })
+        yield* openSubagentsPanel(hosts.tui)
+        yield* hosts.tui.press("a", { ctrl: true })
+        yield* hosts.tui.waitFor("Inspect ledger lifecycle")
+        yield* hosts.tui.enter()
+        yield* hosts.tui.waitFor("calculated total 42", { timeout: 15_000 })
           yield* checkpoint(session)
         }),
     )
   },
 )
 
-const openSubagentsPanel = Effect.fn("Catalog.openSubagentsPanel")(function* (driver: Driver) {
-  yield* driver.ui.press("p", { ctrl: true })
-  yield* driver.ui.waitFor("Commands")
-  yield* driver.ui.type("Toggle subagent picker")
-  yield* driver.ui.waitFor("Toggle subagent picker")
-  yield* driver.ui.enter()
-  yield* driver.ui.waitFor("Subagents")
+const openSubagentsPanel = Effect.fn("Catalog.openSubagentsPanel")(function* (ui: CatalogTui) {
+  yield* ui.press("p", { ctrl: true })
+  yield* ui.waitFor("Commands")
+  yield* ui.type("Toggle subagent picker")
+  yield* ui.waitFor("Toggle subagent picker")
+  yield* ui.enter()
+  yield* ui.waitFor("Subagents")
 })
 
 function subagentTool(body: JsonValue) {

@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { Effect } from "effect"
-import type { Driver } from "opencode-drive/driver"
+import type { CatalogTui } from "../runtime"
 import { defineExecutableFlow } from "../../catalog/flow"
 import { taxonomies } from "../../catalog/authored/taxonomies"
 
@@ -40,23 +40,23 @@ export const diffViewerFlow = defineExecutableFlow(
       step: { title: "Inspect a changed file", trigger: "Modify a tracked file" },
     })
 
-    return program([empty, populated], ({ driver, checkpoint }) =>
+    return program([empty, populated], ({ hosts, artifacts, checkpoint }) =>
       Effect.gen(function* () {
-        yield* openDiff(driver)
-        yield* driver.ui.waitFor("0 files")
+        yield* openDiff(hosts.tui)
+        yield* hosts.tui.waitFor("0 files")
         yield* checkpoint(empty)
-        yield* driver.ui.press("escape")
-        yield* Effect.promise(() => Bun.write(join(driver.artifacts, "files", "fixture.txt"), "before\nafter\n"))
-        yield* openDiff(driver)
-        yield* driver.ui.waitFor("after", { timeout: 15_000 })
+        yield* hosts.tui.press("escape")
+        yield* Effect.promise(() => Bun.write(join(artifacts, "files", "fixture.txt"), "before\nafter\n"))
+        yield* openDiff(hosts.tui)
+        yield* hosts.tui.waitFor("after", { timeout: 15_000 })
         yield* checkpoint(populated)
-        yield* driver.ui.press("escape")
+        yield* hosts.tui.press("escape")
       }),
     )
   },
 )
 
-const openDiff = Effect.fn("Catalog.openDiff")(function* (driver: Driver) {
-  yield* driver.ui.submit("/diff")
-  yield* driver.ui.waitFor("Diff working tree")
+const openDiff = Effect.fn("Catalog.openDiff")(function* (ui: CatalogTui) {
+  yield* ui.submit("/diff")
+  yield* ui.waitFor("Diff working tree")
 })

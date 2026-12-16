@@ -78,9 +78,9 @@ export const shellLifecycleFlow = defineExecutableFlow(
       step: { title: "Command fails" },
     })
 
-    return program([thinkingStreaming, inputStreaming, outputStreaming, succeeded, failed], ({ driver, checkpoint }) =>
+    return program([thinkingStreaming, inputStreaming, outputStreaming, succeeded, failed], ({ hosts, checkpoint }) =>
       Effect.gen(function* () {
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.reasoning("I will inspect the foreground shell lifecycle before running the command.", {
             delay: 70,
             chunkSize: 7,
@@ -96,19 +96,19 @@ export const shellLifecycleFlow = defineExecutableFlow(
           ),
           Llm.finish("tool-calls"),
         )
-        yield* driver.llm.queue(Llm.text("The successful shell command completed."))
+        yield* hosts.llm.queue(Llm.text("The successful shell command completed."))
 
-        yield* driver.ui.submit("Run one successful foreground shell command.")
+        yield* hosts.tui.submit("Run one successful foreground shell command.")
         yield* Effect.sleep(250)
         yield* checkpoint(thinkingStreaming)
-        yield* driver.ui.waitFor("Writing command", { timeout: 15_000 })
+        yield* hosts.tui.waitFor("Writing command", { timeout: 15_000 })
         yield* checkpoint(inputStreaming)
-        yield* driver.ui.waitFor("printf catalog-shell-success", { timeout: 15_000 })
+        yield* hosts.tui.waitFor("printf catalog-shell-success", { timeout: 15_000 })
         yield* checkpoint(outputStreaming)
-        yield* driver.ui.waitFor("The successful shell command completed.", { timeout: 15_000 })
+        yield* hosts.tui.waitFor("The successful shell command completed.", { timeout: 15_000 })
         yield* checkpoint(succeeded)
 
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.toolCall({
             index: 0,
             id: "call_catalog_shell_failure",
@@ -117,9 +117,9 @@ export const shellLifecycleFlow = defineExecutableFlow(
           }),
           Llm.finish("tool-calls"),
         )
-        yield* driver.llm.queue(Llm.text("The shell lifecycle is complete."))
-        yield* driver.ui.submit("Now run one failing foreground shell command.")
-        yield* driver.ui.waitFor("The shell lifecycle is complete.", { timeout: 15_000 })
+        yield* hosts.llm.queue(Llm.text("The shell lifecycle is complete."))
+        yield* hosts.tui.submit("Now run one failing foreground shell command.")
+        yield* hosts.tui.waitFor("The shell lifecycle is complete.", { timeout: 15_000 })
         yield* checkpoint(failed)
       }),
     )
