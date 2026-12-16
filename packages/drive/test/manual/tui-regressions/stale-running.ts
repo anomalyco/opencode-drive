@@ -19,9 +19,7 @@ import { run, saveFailure } from "./state-machine.js"
 // descendant is in /api/session/active", within a convergence window.
 //
 //   OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=30 \
-//     bun run --cwd packages/drive drive start --daemon --name stale-running \
-//     --script test/manual/tui-regressions/stale-running.ts \
-//     --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/stale-running.ts
 
 const seed = readInteger("OPENCODE_DRIVE_SEED", 1, Number.MAX_SAFE_INTEGER)
 const steps = readInteger("OPENCODE_DRIVE_STEPS", 30, 1_000)
@@ -50,6 +48,7 @@ interface Model {
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     project: { git: true, files: { "README.md": "# Stale running fixture\n" } },
     config: { autoupdate: false, username: "Drive" },

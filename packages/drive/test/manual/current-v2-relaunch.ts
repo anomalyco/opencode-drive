@@ -2,10 +2,11 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
-// Check first, then `drive start --script ... --dev <isolated V2 checkout>`
-// with OPENCODE_DRIVE_DB=release-relaunch.sqlite to retain the first session.
+// Check first, then set OPENCODE_DEV to an isolated V2 checkout and run:
+//   OPENCODE_DRIVE_DB=release-relaunch.sqlite bun run --cwd packages/drive drive run test/manual/current-v2-relaunch.ts
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     config: { autoupdate: false },
     hosts: {
       tui: tui({ open: "manual", viewport: { cols: 100, rows: 35 } }),

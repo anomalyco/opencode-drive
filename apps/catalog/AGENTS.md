@@ -48,9 +48,9 @@ The command executes the recipe only through the selected state and prints the p
 
 ## Protocol Convention
 
-Keep Drive `--command.ui.*` names and parameter shapes identical to the frontend portion of the canonical OpenCode simulation protocol. The raw-frame command is `ui.capture` with no parameters.
+Host `act` operations and typed helpers mirror the canonical OpenCode simulation protocol in `packages/drive/src/client/protocol.ts`: the core (`src/simulation/protocol.ts`) and one module per surface (`src/simulation/protocol/terminal.ts`, `image.ts`), copied from OpenCode's `packages/protocol/src/simulation.ts` and `simulation/*.ts`. Keep op names and argument shapes identical to the frontend protocol, and copy protocol updates from OpenCode together with the matching host operations and helpers. A surface's methods appear only on that surface's host: `tui()` exposes the terminal surface, `gui()` exposes the image surface. Do not add aliases or convenience protocol methods.
 
-Protocol changes originate in OpenCode, then are copied directly into Drive. Do not add aliases, convenience protocol commands, or backend LLM controls to the CLI.
+`submit` on UI hosts and `screenshot` on UI queries are the two deliberate Drive-local conveniences. A terminal exposes `capture` (a renderer-neutral RGBA terminal frame); Drive implements `screenshot` by calling `capture`, rendering that frame to a PNG, and returning its absolute path. An image frontend exposes `captureImage` (a PNG); its `screenshot` writes that image as is. Do not add `screenshot` to the OpenCode wire protocol, require an OpenCode endpoint to declare a media directory, or expose media-directory bookkeeping in normal usage. Backend LLM and tool control belongs in scripts through hosts and `act`, never CLI flags.
 
 `ui.capture` landed on OpenCode's `v2` branch in anomalyco/opencode#37135.
 

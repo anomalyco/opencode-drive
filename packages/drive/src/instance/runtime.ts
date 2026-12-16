@@ -13,7 +13,7 @@ import { discoverRegistration } from "./discovery.js"
 import { instanceError, OpenCodeInstanceError } from "./error.js"
 import { makeChaosProxy, type ChaosProxy } from "./proxy.js"
 import { runMediaDirectory } from "./media.js"
-import { prepareInstanceProject, projectDirectory } from "./instance.js"
+import { projectDirectory } from "./instance.js"
 import * as Process from "./process.js"
 import { freePort, waitForWebSocket } from "./readiness.js"
 import { isValidName } from "./names.js"
@@ -23,12 +23,6 @@ import { stripGitEnvironment } from "./project.js"
 import * as ToolController from "../tool/controller.js"
 import type * as Tool from "../tool/index.js"
 import type { Frontend } from "../client/protocol.js"
-import type {
-  OpenCodeConfig,
-  OpenCodeTuiConfig,
-  Project,
-  Setup,
-} from "../project.js"
 
 type Viewport = Frontend.ResizeParams
 
@@ -39,20 +33,14 @@ export interface Options {
   readonly name: string
   readonly command?: ReadonlyArray<string>
   readonly dev?: string
-  readonly viewport?: Viewport
   readonly env?: Readonly<Record<string, string>>
   /**
    * Routes scripted TUIs through a chaos network proxy instead of connecting
    * directly to the script-owned server.
    */
   readonly network?: boolean
-  /** The prepared project directory. Defaults to the one named by `project`. */
+  /** The prepared project directory. Defaults to the instance's `files` directory. */
   readonly directory?: string
-  readonly project?: Project
-  readonly config?: OpenCodeConfig
-  readonly tui?: OpenCodeTuiConfig
-  readonly setup?: Setup
-  readonly tools?: Tool.Configuration
   readonly log?: (message: string) => void
 }
 
@@ -122,7 +110,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
   const artifacts = resolve(options.artifacts)
   const logs = join(artifacts, "logs")
   const drive = join(artifacts, "drive")
-  const files = options.directory ?? projectDirectory(artifacts, options.project?.name)
+  const files = options.directory ?? projectDirectory(artifacts)
   let mediaGeneration = 0
   let media = runMediaDirectory(artifacts, mediaGeneration)
   const endpoints = {
@@ -131,28 +119,10 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
   }
   // Retained TUIs and SDK clients keep their endpoint across server generations.
   const serverPort = yield* freePort
-  const toolController = configuredTools ?? (yield* ToolController.make(options.tools))
+  const toolController = configuredTools ?? (yield* ToolController.make())
   const database = yield* Config.String("OPENCODE_DRIVE_DB").pipe(
     Config.withDefault(":memory:"),
   )
-  const setup = configuredTools === undefined
-    ? ToolController.composeSetup(toolController, options.setup)
-    : options.setup
-  if (
-    options.project !== undefined ||
-    options.config !== undefined ||
-    options.tui !== undefined ||
-    setup !== undefined
-  )
-    yield* prepareInstanceProject({
-      artifacts,
-      project: options.project,
-      config: options.config,
-      tui: options.tui,
-      setup,
-    }).pipe(
-      Effect.mapError((cause) => instanceError("prepare project", cause)),
-    )
   const dev = options.dev !== undefined
     ? yield* prepareDev(artifacts, options.dev)
     : undefined
@@ -395,7 +365,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
           driveName,
           tuiEndpoints,
           recording,
-          tuiOptions.viewport ?? options.viewport,
+          tuiOptions.viewport,
         )
         // Scripts own server replacement. Managed TUI discovery would elect a
         // competing server during an outage. Explicit connections also need

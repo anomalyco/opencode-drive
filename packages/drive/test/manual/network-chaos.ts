@@ -6,11 +6,11 @@ import { Llm, OpenCodeDriver, llm, tui } from "../../src/index.js"
 // with --server, so every HTTP and SSE byte crosses controllable conditions
 // while the drive control plane stays clean.
 //
-//   bun run drive start --name chaos --script test/manual/network-chaos.ts \
-//     --dev /path/to/opencode
+//   OPENCODE_DEV=/path/to/opencode bun run drive run test/manual/network-chaos.ts
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: {
       tui: tui(),

@@ -19,6 +19,7 @@ const compactionSummary = [
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     project: { git: true, files: { "README.md": "# Admission fixture\n" } },
     config: { autoupdate: false, username: "Drive" },

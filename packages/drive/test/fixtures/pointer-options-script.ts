@@ -4,6 +4,7 @@ import * as Stream from "effect/Stream"
 
 export default OpenCodeDriver.use(
   {
+    keepArtifacts: true,
     hosts: {
       tui: tui({ recording: true }),
       secondary: tui({ open: "manual" }),

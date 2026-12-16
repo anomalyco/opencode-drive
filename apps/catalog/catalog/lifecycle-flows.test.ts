@@ -80,10 +80,9 @@ describe("catalog lifecycle scenarios", () => {
     const runtime = catalogScenarioRuntime({ opencode: "/tmp/opencode", theme: "rosepine" })
     expect(runtime.opencode).toEqual({ dev: "/tmp/opencode" })
     expect(runtime.replay).toBe(false)
-    expect(Object.keys(runtime.hosts).sort()).toEqual(["client", "llm", "shell", "tui", "websearch"])
+    expect(Object.keys(runtime.hosts).sort()).toEqual(["llm", "shell", "tui", "websearch"])
     expect(runtime.hosts.tui.open).toBe("auto")
     expect(runtime.hosts.tui.meta).toMatchObject({ viewport: catalogViewport })
-    expect(runtime.hosts.client.open).toBe("manual")
     expect(runtime.hosts.llm.kind).toBe("service")
     expect(runtime.hosts.shell.kind).toBe("tool")
     expect(runtime.hosts.websearch.kind).toBe("tool")
@@ -96,5 +95,12 @@ describe("catalog lifecycle scenarios", () => {
       git: true,
       files: { ".gitignore": ".opencode/\n" },
     })
+  })
+
+  test("declares a single manual tui host for lifecycle capture runs", () => {
+    const runtime = catalogScenarioRuntime({ opencode: "/tmp/opencode", manualTui: true })
+    expect(Object.keys(runtime.hosts).sort()).toEqual(["llm", "shell", "tui", "websearch"])
+    expect(runtime.hosts.tui.open).toBe("manual")
+    expect(runtime.hosts.tui.meta).toMatchObject({ viewport: catalogViewport })
   })
 })

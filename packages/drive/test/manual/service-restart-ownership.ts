@@ -6,6 +6,7 @@ const decodeRegistration = Schema.decodeUnknownEffect(Schema.fromJsonString(Regi
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     hosts: {
       ownership: tui({ open: "manual" }),
       llm: llm(),

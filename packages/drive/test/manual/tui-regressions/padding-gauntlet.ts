@@ -8,11 +8,11 @@ import { frameText, transcriptPaddingFindings } from "./padding-support.js"
 // background mid-paint. Offending frames are saved next to the run artifacts.
 //
 //   OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=24 \
-//     bun run --cwd packages/drive drive start --name padding-gauntlet \
-//     --script test/manual/tui-regressions/padding-gauntlet.ts --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/padding-gauntlet.ts
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     config: { autoupdate: false },
     tuiConfig: { session: { tps: true } },

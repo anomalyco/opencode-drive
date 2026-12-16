@@ -1,15 +1,24 @@
+import { statSync } from "node:fs"
 import { Effect } from "effect"
 import { Llm, OpenCodeDriver, gui, llm } from "opencode-drive"
 
 // Run against a built Rune app or a rune-desktop checkout (built first):
-//   opencode-drive run --gui "$RUNE_DESKTOP" test/manual/rune-smoke.ts
+//   OPENCODE_DEV="$OPENCODE_DEV" RUNE_DESKTOP="$RUNE_DESKTOP" \
+//     opencode-drive run test/manual/rune-smoke.ts
+// RUNE_DESKTOP is a built `opencode-desktop` binary or a `rune-desktop` checkout directory.
 // Each Rune launch keeps its own endpoint, manifest and logs under `<artifacts>/hosts/gui/`.
 // With RUNE_SMOKE_HOLD=<file> set, the script waits (up to 2 minutes) for that file before it ends.
 const LINES = Array.from({ length: 80 }, (_, i) => `SMOKE_LINE_${String(i).padStart(3, "0")}`)
+const RUNE_DESKTOP = process.env.RUNE_DESKTOP
 
 export default OpenCodeDriver.use({
+  opencode: { dev: process.env.OPENCODE_DEV },
   hosts: {
-    desktop: gui(),
+    desktop: RUNE_DESKTOP === undefined
+      ? gui()
+      : statSync(RUNE_DESKTOP).isDirectory()
+        ? gui({ checkout: RUNE_DESKTOP })
+        : gui({ binary: RUNE_DESKTOP }),
     llm: llm(),
   },
   project: {

@@ -503,15 +503,12 @@ export type {
 } from "../simulation/connector.js"
 export type {
   Recording,
-  Tui,
   TuiLaunchError,
-  TuiOptions,
 } from "./client.js"
 export type { NetworkConditions } from "./network.js"
 export type { Target as OpenCodeTarget } from "./server.js"
 export type { OpenCode } from "./opencode.js"
 export type { ImageUi, ScreenshotError, TerminalUi, Ui } from "./ui.js"
-export type { RuneOptions } from "./rune.js"
 export type {
   Project,
   ProjectFileSystem,

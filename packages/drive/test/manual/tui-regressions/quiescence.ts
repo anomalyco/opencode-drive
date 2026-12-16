@@ -11,12 +11,11 @@ import { pacedReply, serveMarkers, settled } from "./support.js"
 // to be identical (cursor cell masked), so any lingering busy indicator is
 // caught regardless of its copy.
 //
-//   bun run --cwd packages/drive drive start --name tui-quiescence \
-//     --script test/manual/tui-regressions/quiescence.ts \
-//     --dev "$OPENCODE_DEV"
+//   bun run --cwd packages/drive drive run test/manual/tui-regressions/quiescence.ts
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: {
       tui: tui(),

@@ -1,6 +1,13 @@
-import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tool, tui } from "opencode-drive"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
+
+const lookupSpec = {
+  name: "lookup",
+  description: "Look up a fixture value",
+  inputSchema: { type: "object", properties: {} },
+  options: { codemode: false },
+} as const
 
 export default OpenCodeDriver.use(
   {
@@ -9,11 +16,24 @@ export default OpenCodeDriver.use(
       alice: tui({ open: "manual", recording: true }),
       bob: tui({ open: "manual", recording: true }),
       llm: llm(),
+      lookup: tool(lookupSpec),
     },
   },
   ({ act, artifacts, hosts }) =>
     Effect.gen(function* () {
       yield* hosts.llm.serve(() => Stream.make(Llm.finish("stop")))
+      const lookupCalls: Array<string> = []
+      const settleLookup = Effect.gen(function* () {
+        const call = yield* hosts.lookup.take("call_lookup")
+        if (JSON.stringify(call.input) !== JSON.stringify({ query: "meaning" }))
+          return yield* Effect.fail(new Error(`unexpected lookup input: ${JSON.stringify(call.input)}`))
+        yield* hosts.lookup.succeed(call.id, {
+          structured: { answer: 42 },
+          content: [{ type: "text", text: "42" }],
+        })
+        lookupCalls.push(call.id)
+      })
+      yield* settleLookup
       const firstServer = Number(
         yield* Effect.tryPromise(() =>
           Bun.file(`${artifacts}/service.pid`).text(),
@@ -41,6 +61,7 @@ export default OpenCodeDriver.use(
       )
       if (secondServer === firstServer)
         return yield* Effect.fail(new Error("the server was not relaunched"))
+      yield* settleLookup
 
       const recording = hosts.alice.recording
       if (recording === undefined)
@@ -54,7 +75,7 @@ export default OpenCodeDriver.use(
       yield* Effect.tryPromise(() =>
         Bun.write(
           `${artifacts}/kill-server-result.json`,
-          JSON.stringify({ firstServer, secondServer, aliceRecording }),
+          JSON.stringify({ firstServer, secondServer, aliceRecording, lookupCalls }),
         ),
       )
     }),

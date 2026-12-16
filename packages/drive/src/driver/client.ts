@@ -19,12 +19,6 @@ export interface TuiOptions {
   readonly viewport?: Frontend.ResizeParams
 }
 
-export interface Tui {
-  readonly ui: OpenCodeUi.TerminalUi
-  readonly recording?: Recording
-  readonly close: () => Effect.Effect<void>
-}
-
 export interface Recording {
   readonly path: string
   readonly timeline: string
@@ -40,7 +34,9 @@ export interface Recording {
   >
 }
 
-interface ManagedTui extends Tui {
+interface ManagedTui {
+  readonly ui: OpenCodeUi.TerminalUi
+  readonly recording?: Recording
   readonly compatibility: SimulationConnector.EndpointCompatibility
   readonly _exitCode: Effect.Effect<number, OpenCodeDriverError>
   readonly _recording?: {
@@ -137,7 +133,6 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
   return {
     ui,
     compatibility: connection.compatibility,
-    close: () => Effect.void,
     _exitCode: launched.process.exitCode.pipe(
       Effect.mapError((cause) => error("tui.exit", cause)),
     ),

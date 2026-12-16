@@ -55,7 +55,7 @@ async function nameProject(artifacts: string, name: string) {
   if (source) await rename(from, to)
 }
 
-export async function initializeInstance(name?: string) {
+export async function initializeInstance() {
   const ambient = await ambientConfigSource(artifactDirectory())
   if (ambient)
     throw new Error(
@@ -86,7 +86,6 @@ export async function initializeInstance(name?: string) {
       join(files, "src", "garden.js"),
       "export function greet(name) {\n  return `Hello, ${name}.`\n}\n",
     ),
-    ...(name ? [Bun.write(join(drive, "name"), `${name}\n`)] : []),
   ])
   return artifacts
 }

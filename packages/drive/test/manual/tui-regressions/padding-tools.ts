@@ -8,8 +8,7 @@ import { frameText, transcriptPaddingFindings } from "./padding-support.js"
 // lost its padding row is saved to PADDING_GAUNTLET_OUT.
 //
 //   OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=12 \
-//     bun run --cwd packages/drive drive start --name padding-tools \
-//     --script test/manual/tui-regressions/padding-tools.ts --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/padding-tools.ts
 
 const seed = Number(process.env.OPENCODE_DRIVE_SEED ?? 1)
 const steps = Number(process.env.OPENCODE_DRIVE_STEPS ?? 12)
@@ -18,6 +17,7 @@ const command =
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     config: { autoupdate: false, username: "Drive" },
     tuiConfig: { session: { tps: true } },

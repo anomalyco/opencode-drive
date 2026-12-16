@@ -10,15 +10,14 @@ import { admissions, appeared, promptHistory, serveMarkers } from "./support.js"
 // the prompt — the real culprit is the type-during-submit race.)
 //
 //   OPENCODE_DRIVE_HEAL_DELAY=0 OPENCODE_DRIVE_STALL_MS=2500 \
-//     bun run --cwd packages/drive drive start --name tui-heal-submit-drop \
-//     --script test/manual/tui-regressions/heal-submit-drop.ts \
-//     --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/heal-submit-drop.ts
 
 const healDelay = Number(process.env.OPENCODE_DRIVE_HEAL_DELAY ?? "0")
 const stallMs = Number(process.env.OPENCODE_DRIVE_STALL_MS ?? "2500")
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: {
       tui: tui(),

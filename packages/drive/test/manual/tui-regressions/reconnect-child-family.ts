@@ -8,9 +8,7 @@ import { Llm, OpenCodeDriver, llm, tui, type JsonValue } from "../../../src/inde
 // as running because its child is running.
 //
 //   OPENCODE_DRIVE_MEDIA_DIR="$PWD/.drive-output" \
-//     bun run --cwd packages/drive drive start --daemon --name reconnect-child-family \
-//     --script test/manual/tui-regressions/reconnect-child-family.ts \
-//     --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/reconnect-child-family.ts
 //
 // OPENCODE_DRIVE_LABEL prefixes the recording annotation, for example BEFORE or AFTER.
 
@@ -19,6 +17,7 @@ const label = process.env.OPENCODE_DRIVE_LABEL
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     project: { git: true, files: { "README.md": "# Reconnect fixture\n" } },
     config: { autoupdate: false, username: "Drive" },

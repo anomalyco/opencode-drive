@@ -8,12 +8,11 @@ import { settled } from "./support.js"
 // must stop. Covers escape-interrupt during tool execution and a connection
 // kill under a running tool followed by settlement and continuation.
 //
-//   bun run --cwd packages/drive drive start --name tui-quiescence-tools \
-//     --script test/manual/tui-regressions/quiescence-tools.ts \
-//     --dev "$OPENCODE_DEV"
+//   bun run --cwd packages/drive drive run test/manual/tui-regressions/quiescence-tools.ts
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: {
       tui: tui(),

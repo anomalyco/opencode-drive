@@ -13,6 +13,7 @@ const seed = Number(process.env.OPENCODE_DRIVE_SEED ?? 1)
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     project: {
       git: true,

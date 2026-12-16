@@ -10,6 +10,7 @@ import { saveFailure } from "./state-machine.js"
 // and an explicit resend after healing must admit it exactly once.
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: {
       tui: tui(),
