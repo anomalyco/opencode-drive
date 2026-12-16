@@ -21,6 +21,10 @@ export interface GuiHostOptions {
   readonly checkout?: string
   /** The window's size in points. Defaults to 1280 by 800. */
   readonly viewport?: { readonly width: number; readonly height: number }
+  /** Device pixels per point. Defaults to 2. */
+  readonly scale?: number
+  /** The system appearance Rune draws in. Defaults to dark. */
+  readonly theme?: "dark" | "light"
   readonly open?: "auto" | "manual"
   /** Additional environment variables for Rune. */
   readonly env?: Readonly<Record<string, string>>
@@ -81,6 +85,30 @@ function describeTarget(target: unknown): string {
 }
 
 const DEFAULT_VIEWPORT = { width: 1280, height: 800 } as const
+const DEFAULT_SCALE = 2
+const DEFAULT_THEME = "dark"
+
+function resolveElement(
+  i: GuiInstance,
+  operation: "focus" | "click",
+  target: number,
+): Effect.Effect<Frontend.Element, OpenCodeUi.OperationError | OpenCodeUi.UiWaitTimeoutError> {
+  return Effect.gen(function* () {
+    const state = yield* i.ui.state()
+    const element = state.elements.find(
+      (candidate) => candidate.num === target,
+    )
+    if (element === undefined)
+      return yield* Effect.fail(
+        new OpenCodeUi.UiWaitTimeoutError({
+          operation,
+          milliseconds: 0,
+          message: `ui.${operation} target ${target} is not in the current UI state`,
+        }),
+      )
+    return element
+  })
+}
 
 function exitStatus(cause: unknown): number {
   return cause instanceof OpenCodeRune.RuneLaunchError &&
@@ -114,27 +142,31 @@ export function gui<const O extends GuiHostOptions = {}>(
         return i.ui
           .arrow((args as GuiOps["arrow"]["args"]).direction)
           .pipe(Effect.asVoid)
-      case "focus":
-        return i.ui
-          .focus((args as GuiOps["focus"]["args"]).target)
-          .pipe(Effect.asVoid)
-      case "click":
-        return Effect.gen(function* () {
-          const clickArgs = args as GuiOps["click"]["args"]
-          const state = yield* i.ui.state()
-          const element = state.elements.find(
-            (candidate) => candidate.num === clickArgs.target,
-          )
-          if (element === undefined)
-            return yield* Effect.fail(
-              new OpenCodeUi.UiWaitTimeoutError({
-                operation: "click",
-                milliseconds: 0,
-                message: `ui.click target ${clickArgs.target} is not in the current UI state`,
-              }),
-            )
-          yield* i.ui.click(element, clickArgs.position)
-        }).pipe(Effect.asVoid)
+      case "focus": {
+        const target = (args as GuiOps["focus"]["args"]).target
+        return (typeof target === "number"
+          ? resolveElement(i, "focus", target)
+          : Effect.succeed(target)
+        ).pipe(
+          Effect.flatMap((element) => i.ui.focus(element)),
+          Effect.asVoid,
+        )
+      }
+      case "click": {
+        const clickArgs = args as GuiOps["click"]["args"]
+        const target = clickArgs.target
+        const resolved: Effect.Effect<
+          Frontend.Element | Frontend.SemanticNode,
+          OpenCodeUi.OperationError | OpenCodeUi.UiWaitTimeoutError
+        > =
+          typeof target === "number"
+            ? resolveElement(i, "click", target)
+            : Effect.succeed(target)
+        return resolved.pipe(
+          Effect.flatMap((element) => i.ui.click(element, clickArgs.position)),
+          Effect.asVoid,
+        )
+      }
       case "mouse":
         return i.ui.mouse(args as Frontend.MouseParams).pipe(Effect.asVoid)
       case "resize":
@@ -159,7 +191,11 @@ export function gui<const O extends GuiHostOptions = {}>(
     surface: "image",
     open: (options?.open === "manual" ? "manual" : "auto") as OpenOf<O>,
     lifecycle: true,
-    meta: { viewport: options?.viewport ?? DEFAULT_VIEWPORT },
+    meta: {
+      viewport: options?.viewport ?? DEFAULT_VIEWPORT,
+      scale: options?.scale ?? DEFAULT_SCALE,
+      theme: options?.theme ?? DEFAULT_THEME,
+    },
     start: (ctx: HostContext) =>
       Effect.gen(function* () {
         const parentScope = yield* Scope.Scope
@@ -171,6 +207,8 @@ export function gui<const O extends GuiHostOptions = {}>(
           ...(options?.viewport === undefined
             ? {}
             : { viewport: options.viewport }),
+          ...(options?.scale === undefined ? {} : { scale: options.scale }),
+          ...(options?.theme === undefined ? {} : { theme: options.theme }),
           ...(options?.env === undefined ? {} : { env: options.env }),
           ...(options?.timeout === undefined ? {} : { timeout: options.timeout }),
           compatibility: ctx.compatibility,
