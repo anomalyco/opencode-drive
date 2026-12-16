@@ -14,7 +14,7 @@ A run is a scope containing:
 Run scope
   OpenCodeProject
     isolated artifact root and project directory
-    project files, merged config, host prepare hooks, setup, optional Git baseline
+    project files, merged config, host prepare hooks, setup, static tool plugins, optional Git baseline
   OpenCodeInstance
     server process (one per generation) and isolated home/state
     per-run manifest under <artifacts>/drive/
@@ -114,9 +114,9 @@ dispatcher. Parameterless ops take no `args` field.
 1. Validate host ids and bind tool hosts into one static `ToolController` and
    one dynamic registration batch. Reject more than one `llm()` host.
 2. Prepare the isolated project: seed `project.files`, read fixture configs,
-   deeply merge `config`/`tuiConfig`, run host `prepare` hooks (static tool
-   plugins install here), run `setup`, write normalized JSON, and optionally
-   commit the Git baseline.
+   deeply merge `config`/`tuiConfig`, run host `prepare` hooks, run `setup`,
+   append static tool plugin configuration to `config.plugins` after `setup`,
+   write normalized JSON, and optionally commit the Git baseline.
 3. Create the `OpenCodeInstance` (isolation env, manifest directory, optional
    chaos proxy, free ports) and prepared driver with manual server launch.
 4. Create the step recorder. With no custom `recorder` and `replay !== false`,
@@ -200,9 +200,11 @@ and the driver's `llm` option.
 All `tool()` hosts coordinate through one pre-project `ToolController` and one
 `ToolProducer` batch:
 
-- Static adapters are declared before project preparation. Their `prepare`
-  hook appends OpenCode plugin configuration so OpenCode intercepts the chosen
-  built-in tool names. Undeclared tools use real OpenCode implementations.
+- Static adapters are declared before project preparation. After `setup`
+  completes, Drive appends their OpenCode plugin configuration to
+  `config.plugins` (before config JSON is written) so OpenCode intercepts the
+  chosen built-in tool names. Undeclared tools use real OpenCode
+  implementations.
 - Dynamic specs attach atomically in one batch after the server starts. Dynamic
   effective names (including flattened namespaces) may not collide with static
   adapters. A late tool host is not possible: all tool hosts are declared up
@@ -217,7 +219,8 @@ All `tool()` hosts coordinate through one pre-project `ToolController` and one
   step. Cancellation or transport disconnect interrupts the handler and skips
   terminal settlement.
 - Settlement drains dynamics, clears the dynamic registration set, checks the
-  static controller for pending calls, and fails on unsettled static calls.
+  static controller for pending calls, and fails on unsettled foreground static
+  calls. Detached background shells are excluded and interrupted at shutdown.
 
 ## Replay architecture
 
@@ -273,8 +276,9 @@ Project, Setup, SetupContext, ProjectFileSystem, OpenCodeConfig, OpenCodeTuiConf
 
 Configuration is applied in order: seed project files; read fixture
 `opencode.jsonc` and V2 `cli.json`; deep-merge `config`/`tuiConfig`; run host
-`prepare` hooks; run `setup`; write normalized JSON; optionally commit Git
-baseline with fixed identity and timestamp. `project.git: true` refuses to
+`prepare` hooks; run `setup`; append static tool plugin configuration to
+`config.plugins`; write normalized JSON; optionally commit Git baseline with
+fixed identity and timestamp. `project.git: true` refuses to
 replace existing Git metadata. `fs.writeFile` stays inside the project and
 rejects symlinks, directories, absolute paths, escapes, and `.git` writes.
 

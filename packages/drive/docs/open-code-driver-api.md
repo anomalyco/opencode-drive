@@ -67,8 +67,9 @@ creates the instance, starts the server, attaches tools, starts all
 settlement, stops hosts, finishes recordings, finalizes the replay, and releases
 the scope. A settlement failure fails the program; when both the program and
 settlement fail, both causes are preserved. Settlement failures include
-unanswered normal LLM requests, unsettled static tool calls, and failed
-recording exports.
+unanswered normal LLM requests, unsettled foreground static tool calls
+(detached background shells are excluded and interrupted at shutdown), and
+failed recording exports.
 
 ### `HostsOptions`
 
@@ -78,7 +79,7 @@ recording exports.
 | `project` | `{ name?, files?, git? }`. `name` defaults to `"files"`, shown by OpenCode as `~/<name>`. `files` seeds the project. `git: true` commits the full pre-launch state with fixed identity and timestamps and refuses to replace existing Git metadata. |
 | `config` | Semantic OpenCode config object (`OpenCodeConfig`), deeply merged over fixture `.opencode/opencode.jsonc`. |
 | `tuiConfig` | Current V2 CLI config object (`OpenCodeTuiConfig`), deeply merged over fixture `.opencode/cli.json`. |
-| `setup` | `({ fs, config, tuiConfig }) => Effect<void>`; runs after host `prepare` hooks and before config JSON is written. Its mutations win. |
+| `setup` | `({ fs, config, tuiConfig }) => Effect<void>`; runs after host `prepare` hooks and before config JSON is written. Static `tool()` hosts append their plugin configuration after `setup`, so their plugin is last. |
 | `opencode` | Target: `{ dev?: string; command?: ReadonlyArray<string>; env?: Record<string, string>; compatibility?: "preferred" \| "required" }`. With neither `dev` nor `command`, Drive runs `opencode2`. |
 | `network` | `boolean`. Routes launched TUIs through the chaos proxy and exposes `ctx.network` (typed only when `true`). |
 | `llm` | `{ requestTimeout?: number; settlementTimeout?: number }` defaults; merged with the `llm()` host's options. |
@@ -339,10 +340,12 @@ Optional `handle` callbacks run for each call automatically:
 Callback actions are recorded as background `progress`/`succeed`/`fail`
 steps. Foreground handlers are interrupted when OpenCode interrupts the session,
 the transport disconnects, or Drive shuts down; cancelled calls skip terminal
-settlement. Multiple tool hosts share one controller; static adapters install
-their plugin configuration before the project is written, and dynamic tool
-hosts attach in one batch. Undeclared tools keep real OpenCode implementations.
-Settlement fails on unresolved static tool calls, clears dynamic registrations,
+settlement. Multiple tool hosts share one controller; static adapters append
+their plugin configuration to `config.plugins` after `setup` (before the
+project is written), and dynamic tool hosts attach in one batch. Undeclared
+tools keep real OpenCode implementations. Settlement fails on unresolved
+foreground static tool calls (detached background shells are excluded), clears
+dynamic registrations,
 and drains dynamic invocations.
 
 ## `act`
@@ -454,8 +457,10 @@ Applied in order by `OpenCodeProject.make`:
 3. `config` and `tuiConfig` are deeply merged: plain objects merge recursively;
    arrays and scalars replace.
 4. Each host's `prepare({ config, hostId })` runs in declaration order.
-5. `setup({ fs, config, tuiConfig })` runs; mutations win.
-6. Both configs are written as formatted JSON. With `project.git: true`, an
+5. `setup({ fs, config, tuiConfig })` runs.
+6. Static `tool()` hosts append their plugin configuration to
+   `config.plugins` after `setup`, so their plugin is last.
+7. Both configs are written as formatted JSON. With `project.git: true`, an
    initial commit is created with fixed author/committer identity and timestamp.
 
 `fs.writeFile(path, contents)` is relative to `directory`, creates parent

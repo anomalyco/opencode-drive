@@ -98,7 +98,11 @@ export interface Controller {
   readonly controls: StaticControls
   readonly configure: (config: OpenCodeConfig) => void
   readonly names: ReadonlySet<string>
-  /** Pending static tool calls that have not settled yet. */
+  /**
+   * Pending static tool calls that have not settled yet. Detached background
+   * shells are excluded: they continue until Drive shuts down and are
+   * interrupted then rather than failing settlement.
+   */
   readonly pending: () => ReadonlyArray<{ readonly tool: Name; readonly id: string }>
 }
 
@@ -384,6 +388,7 @@ function makeControlledHandler<Input, Output>(name: Name): {
   type Interruption = "transport-interrupted" | "controller-closed"
   type Active = {
     readonly call: Call
+    readonly background: boolean
     claimed: boolean
     readonly isPending: () => boolean
     readonly interrupt: (reason: Interruption) => void
@@ -536,6 +541,7 @@ function makeControlledHandler<Input, Output>(name: Name): {
       }
       const record: Active = {
         call,
+        background: isBackgroundShell(context.input),
         claimed: false,
         isPending: () => state === "pending",
         interrupt: (reason) => {
@@ -576,7 +582,7 @@ function makeControlledHandler<Input, Output>(name: Name): {
     )
   const pending = () =>
     Array.from(records.values())
-      .filter((record) => record.isPending())
+      .filter((record) => record.isPending() && !record.background)
       .map((record) => record.call.id)
   return { calls: { take, calls: list }, handler, close, pending }
 }

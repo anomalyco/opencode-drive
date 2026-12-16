@@ -51,8 +51,10 @@ Completed:
 - One `llm()` host per run; answers stream outside the foreground act lock;
   settlement fails on any unanswered normal LLM request.
 - All tool hosts share one pre-project static controller and one dynamic
-  producer batch. Static tool plugin configuration is installed in `prepare`
-  before the project is written; settlement fails on unsettled static calls.
+  producer batch. Static tool plugin configuration is appended to
+  `config.plugins` after `setup` and before the project is written;
+  settlement fails on unsettled foreground static calls, while detached
+  background shells are excluded and interrupted at shutdown.
 - Client hosts (`tui`, `gui`) are the only lifecycle hosts. `env` `start`
   accepts manual clients or `"server"`; `env` `stop` accepts open clients or
   `"server"`. Stopped host recordings remain in `RunReport.recordings`.
