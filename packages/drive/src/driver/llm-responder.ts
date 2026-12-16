@@ -19,6 +19,15 @@ import { controllerError, LlmControllerError } from "./llm-errors.js"
 /** A stream of simulated model output for one LLM exchange. */
 export type Response = Stream.Stream<Llm.Output, LlmControllerError>
 
+/** How a normal response ended. */
+export type RespondStatus = "completed" | "interrupted" | "abandoned"
+
+/** What a normal response actually sent and how it ended. */
+export interface RespondResult {
+  readonly outputs: ReadonlyArray<Llm.Output>
+  readonly status: RespondStatus
+}
+
 export interface Options {
   /** Per-backend-RPC timeout in milliseconds. */
   readonly requestTimeout: number
@@ -30,7 +39,7 @@ export interface Responder {
     backend: BackendConnection,
     requestId: string,
     output: Response,
-  ) => Effect.Effect<void, LlmControllerError>
+  ) => Effect.Effect<RespondResult, LlmControllerError>
 }
 
 class InvocationTerminated extends Schema.TaggedError<InvocationTerminated>()(
@@ -183,95 +192,145 @@ export const make = ({ requestTimeout }: Options): Responder => {
     requestId: string,
     output: Response,
   ) {
+    const outputs: Array<Llm.Output> = []
     let terminal = false
-    yield* output.pipe(
-      Stream.mapEffect((value) => decodeOutput(value)),
-      Stream.runForEach((item) => {
-        if (terminal)
-          return Effect.fail(
-            new LlmControllerError({
-              operation: "respond",
-              requestId,
-              message: `LLM response ${requestId} emitted output after its terminal event`,
-            }),
-          )
-        switch (item.type) {
-          case "finish":
-            terminal = true
-            return call(
-              backend,
-              "llm.finish",
-              requestId,
-              backend.rpc["llm.finish"]({
-                id: requestId,
-                ...(item.reason === undefined ? {} : { reason: item.reason }),
+    let interrupted = false
+
+    const play = Effect.gen(function* () {
+      const stream = output.pipe(
+        Stream.mapEffect((value) => decodeOutput(value)),
+        Stream.runForEach((item) => {
+          if (terminal)
+            return Effect.fail(
+              new LlmControllerError({
+                operation: "respond",
+                requestId,
+                message: `LLM response ${requestId} emitted output after its terminal event`,
               }),
-            ).pipe(Effect.asVoid)
-          case "disconnect":
-            terminal = true
-            return call(
-              backend,
-              "llm.disconnect",
-              requestId,
-              backend.rpc["llm.disconnect"]({ id: requestId }),
-            ).pipe(Effect.asVoid)
-          case "text":
-            return streamDelta(
-              backend,
-              requestId,
-              "textDelta",
-              item.text,
-              item.options,
             )
-          case "reasoning":
-            return streamDelta(
-              backend,
-              requestId,
-              "reasoningDelta",
-              item.text,
-              item.options,
-            )
-          case "pause":
-            return item.milliseconds === 0
-              ? Effect.void
-              : Effect.sleep(item.milliseconds)
-          case "toolCall": {
-            if (item.options !== undefined)
-              return streamToolCall(backend, requestId, item)
-            const { options: _, ...toolCall } = item
-            return call(
-              backend,
-              "llm.chunk",
-              requestId,
-              backend.rpc["llm.chunk"]({
-                id: requestId,
-                items: [toolCall],
-              }),
-            ).pipe(Effect.asVoid)
+          switch (item.type) {
+            case "finish":
+              terminal = true
+              return call(
+                backend,
+                "llm.finish",
+                requestId,
+                backend.rpc["llm.finish"]({
+                  id: requestId,
+                  ...(item.reason === undefined ? {} : { reason: item.reason }),
+                }),
+              ).pipe(
+                Effect.tap(() => Effect.sync(() => outputs.push(item))),
+                Effect.asVoid,
+              )
+            case "disconnect":
+              terminal = true
+              return call(
+                backend,
+                "llm.disconnect",
+                requestId,
+                backend.rpc["llm.disconnect"]({ id: requestId }),
+              ).pipe(
+                Effect.tap(() => Effect.sync(() => outputs.push(item))),
+                Effect.asVoid,
+              )
+            case "text":
+              return streamDelta(
+                backend,
+                requestId,
+                "textDelta",
+                item.text,
+                item.options,
+              ).pipe(
+                Effect.tap(() => Effect.sync(() => outputs.push(item))),
+                Effect.asVoid,
+              )
+            case "reasoning":
+              return streamDelta(
+                backend,
+                requestId,
+                "reasoningDelta",
+                item.text,
+                item.options,
+              ).pipe(
+                Effect.tap(() => Effect.sync(() => outputs.push(item))),
+                Effect.asVoid,
+              )
+            case "pause":
+              return item.milliseconds === 0
+                ? Effect.void
+                : Effect.sleep(item.milliseconds)
+            case "toolCall": {
+              if (item.options !== undefined)
+                return streamToolCall(backend, requestId, item).pipe(
+                  Effect.tap(() => Effect.sync(() => outputs.push(item))),
+                  Effect.asVoid,
+                )
+              const { options: _, ...toolCall } = item
+              return call(
+                backend,
+                "llm.chunk",
+                requestId,
+                backend.rpc["llm.chunk"]({
+                  id: requestId,
+                  items: [toolCall],
+                }),
+              ).pipe(
+                Effect.tap(() => Effect.sync(() => outputs.push(item))),
+                Effect.asVoid,
+              )
+            }
+            case "raw":
+              return call(
+                backend,
+                "llm.chunk",
+                requestId,
+                backend.rpc["llm.chunk"]({ id: requestId, items: [item] }),
+              ).pipe(
+                Effect.tap(() => Effect.sync(() => outputs.push(item))),
+                Effect.asVoid,
+              )
           }
-          case "raw":
-            return call(
-              backend,
-              "llm.chunk",
-              requestId,
-              backend.rpc["llm.chunk"]({ id: requestId, items: [item] }),
-            ).pipe(Effect.asVoid)
-        }
-        return Effect.void
-      }),
-      Effect.catchTag("InvocationTerminated", () => {
-        terminal = true
-        return Effect.void
-      }),
-      Effect.mapError((cause) => controllerError("respond", cause, requestId)),
+          return Effect.void
+        }),
+        Effect.catchTag("InvocationTerminated", () => {
+          interrupted = true
+          return Effect.void
+        }),
+        Effect.mapError((cause) => controllerError("respond", cause, requestId)),
+      )
+      yield* stream
+      if (!terminal && !interrupted) {
+        const finish = Llm.finish("stop")
+        yield* call(
+          backend,
+          "llm.finish",
+          requestId,
+          backend.rpc["llm.finish"]({ id: requestId, reason: "stop" }),
+        ).pipe(
+          Effect.tap(() => Effect.sync(() => outputs.push(finish))),
+          Effect.catchTag("InvocationTerminated", () => {
+            interrupted = true
+            return Effect.void
+          }),
+          Effect.asVoid,
+        )
+      }
+      return {
+        outputs: [...outputs],
+        status: interrupted ? ("interrupted" as const) : ("completed" as const),
+      }
+    })
+
+    return yield* Effect.raceFirst(
+      play,
+      backend.closed.pipe(
+        Effect.map(() => ({
+          outputs: [...outputs],
+          status: "abandoned" as const,
+        })),
+      ),
     )
-    if (!terminal)
-      yield* call(
-        backend,
-        "llm.finish",
-        requestId,
-        backend.rpc["llm.finish"]({ id: requestId, reason: "stop" }),
-      ).pipe(Effect.catchTag("InvocationTerminated", () => Effect.void))
   })
 
   return { respond }

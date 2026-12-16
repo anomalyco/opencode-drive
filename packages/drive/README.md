@@ -658,12 +658,12 @@ export default defineScript({
 })
 ```
 
-Pick the app with `--rune <path>` (an `opencode-desktop` executable, or a
+Pick the app with `--gui <path>` (an `opencode-desktop` executable, or a
 rune-desktop checkout that Drive builds with `cargo build -p opencode-desktop`),
-`rune.binary`, `rune.dev`, or `OPENCODE_DRIVE_RUNE`:
+`rune.binary`, `rune.dev`, or `OPENCODE_DRIVE_GUI`:
 
 ```sh
-opencode-drive start --name rune --script ./rune.ts --rune ~/rune-desktop
+opencode-drive run --gui ~/rune-desktop ./rune.ts
 ```
 
 Rune connects with the server's credential, runs in folders of its own under the

@@ -37,18 +37,3 @@ it.live("collects finite command output and status", () =>
     ),
   ),
 )
-
-it.live("keeps exit observation alive after detachment", () =>
-  Effect.gen(function* () {
-    const scope = yield* Scope.make()
-    const process = yield* Process.spawn([
-      globalThis.process.execPath,
-      "-e",
-      "setTimeout(() => process.exit(7), 100)",
-    ]).pipe(Scope.provide(scope))
-
-    yield* process.detach
-    yield* Scope.close(scope, Exit.void)
-    expect(yield* process.exitCode).toBe(7)
-  }).pipe(Effect.provide(NodeServices.layer)),
-)

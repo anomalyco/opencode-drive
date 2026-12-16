@@ -3,7 +3,6 @@ import * as Exit from "effect/Exit"
 import * as FileSystem from "effect/FileSystem"
 import * as Fiber from "effect/Fiber"
 import * as Option from "effect/Option"
-import * as Ref from "effect/Ref"
 import type * as Scope from "effect/Scope"
 import * as Scope_ from "effect/Scope"
 import * as Schema from "effect/Schema"
@@ -26,7 +25,6 @@ export interface SpawnOptions {
   readonly stdin?: "inherit" | "ignore"
   readonly stdout?: "inherit" | "ignore" | { readonly path: string }
   readonly stderr?: "inherit" | "ignore" | { readonly path: string }
-  readonly detached?: boolean
 }
 
 export interface Running {
@@ -34,7 +32,6 @@ export interface Running {
   readonly exitCode: Effect.Effect<number, ProcessError>
   readonly isRunning: Effect.Effect<boolean, ProcessError>
   readonly terminate: Effect.Effect<void, ProcessError>
-  readonly detach: Effect.Effect<void, ProcessError>
 }
 
 export interface Output {
@@ -47,7 +44,7 @@ type RunOutputMode = "capture" | "inherit" | "ignore"
 
 export interface RunOptions extends Omit<
   SpawnOptions,
-  "stdout" | "stderr" | "detached"
+  "stdout" | "stderr"
 > {
   readonly stdout?: RunOutputMode
   readonly stderr?: RunOutputMode
@@ -75,7 +72,6 @@ export const spawn = Effect.fn("Process.spawn")(function* (
       stdin: options.stdin ?? "ignore",
       stdout: outputMode(options.stdout),
       stderr: outputMode(options.stderr),
-      detached: options.detached,
       killSignal: "SIGKILL",
     }),
   ).pipe(
@@ -110,8 +106,6 @@ export const spawn = Effect.fn("Process.spawn")(function* (
       }),
     ),
   )
-  const detached = yield* Ref.make(false)
-
   const terminate = Effect.uninterruptible(
     Effect.gen(function* () {
       const running = yield* handle.isRunning.pipe(
@@ -134,23 +128,10 @@ export const spawn = Effect.fn("Process.spawn")(function* (
       return undefined
     }),
   )
-  yield* Effect.addFinalizer(() =>
-    Ref.get(detached).pipe(
-      Effect.flatMap((isDetached) =>
-        isDetached ? Effect.void : terminate.pipe(Effect.ignore),
-      ),
-    ),
-  )
+  yield* Effect.addFinalizer(() => terminate.pipe(Effect.ignore))
   yield* Effect.exit(exitCode).pipe(
     Effect.andThen(Scope_.close(processScope, Exit.void)),
     Effect.forkIn(parentScope),
-  )
-
-  const detach = handle.unref.pipe(
-    Effect.asVoid,
-    Effect.mapError((cause) => processError("detach", command, cause)),
-    Effect.andThen(Ref.set(detached, true)),
-    Effect.andThen(Scope_.close(processScope, Exit.void)),
   )
 
   return {
@@ -160,7 +141,6 @@ export const spawn = Effect.fn("Process.spawn")(function* (
       Effect.mapError((cause) => processError("status", command, cause)),
     ),
     terminate,
-    detach,
   } satisfies Running
 })
 
@@ -257,6 +237,15 @@ function processError(
     command: [...command],
     message: cause instanceof Error ? cause.message : String(cause),
   })
+}
+
+export function isProcessAlive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
 }
 
 export type Requirements =

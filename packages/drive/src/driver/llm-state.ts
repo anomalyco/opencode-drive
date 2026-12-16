@@ -6,6 +6,7 @@ import type * as Llm from "../llm/index.js"
 import type { BackendConnection } from "../simulation/connector.js"
 import {
   controllerError,
+  LlmCallError,
   LlmControllerError,
   LlmModeError,
   LlmSettlementError,
@@ -43,6 +44,35 @@ export interface AttachedRequest {
   readonly backend: BackendConnection
 }
 
+/** A normal request with its arrival-time call id. Titles never have one. */
+export interface CallRequest extends AttachedRequest {
+  readonly call: string
+}
+
+/** Public view of a pending normal call. */
+export interface CallInfo {
+  readonly call: string
+  readonly requestId: string
+  readonly request: Backend.OpenedExchange
+}
+
+export const callInfo = (request: CallRequest): CallInfo => ({
+  call: request.call,
+  requestId: request.request.id,
+  request: request.request,
+})
+
+/** Whether a call id is pending, already answered, not yet arrived, or malformed. */
+export type CallState = "pending" | "answered" | "future" | "invalid"
+
+export const callState = (state: State, call: string): CallState => {
+  if (state.requests.some((request) => request.call === call)) return "pending"
+  const match = /^llm#([1-9]\d*)$/.exec(call)
+  if (match === null) return "invalid"
+  const number = Number(match[1])
+  return number <= state.callIndex ? "answered" : "future"
+}
+
 /** How the controller answers normal (non-title) requests. */
 export type Mode = Data.TaggedEnum<{
   Unset: {}
@@ -54,11 +84,12 @@ export const Mode = Data.taggedEnum<Mode>()
 export interface State {
   readonly mode: Mode
   readonly titleHandler: TitleHandler | undefined
-  readonly requests: ReadonlyArray<AttachedRequest>
+  readonly requests: ReadonlyArray<CallRequest>
   readonly responses: ReadonlyArray<QueuedResponse>
   readonly activeNormal: ReadonlyArray<Completion>
   readonly activeTitles: ReadonlyArray<Completion>
   readonly sendCompletions: ReadonlyArray<Completion>
+  readonly callIndex: number
   readonly requestIndex: number
   readonly titleIndex: number
   readonly failure: LlmControllerError | undefined
@@ -74,6 +105,7 @@ export const initial: State = {
   activeNormal: [],
   activeTitles: [],
   sendCompletions: [],
+  callIndex: 0,
   requestIndex: 0,
   titleIndex: 0,
   failure: undefined,
@@ -83,8 +115,8 @@ export const initial: State = {
 
 // ─── Guards ──────────────────────────────────────────────────────────────────
 
-/** Why a control call (queue/send/serve/title) was rejected. */
-export type RejectionError = LlmModeError | LlmControllerError
+/** Why a control call (queue/send/serve/title/respond) was rejected. */
+export type RejectionError = LlmModeError | LlmControllerError | LlmCallError
 
 const rejectWhileSettling = (state: State, operation: string) =>
   state.settling || state.settled
@@ -127,6 +159,30 @@ export const rejectTitle = (state: State): RejectionError | undefined => {
   return rejectWhileSettling(state, "title")
 }
 
+/** Why a direct respond call must be rejected, or undefined to proceed. */
+export const rejectRespond = (
+  state: State,
+  call: string,
+): RejectionError | undefined => {
+  if (state.failure !== undefined) return state.failure
+  const settling = rejectWhileSettling(state, "respond")
+  if (settling !== undefined) return settling
+  const status = callState(state, call)
+  if (status === "invalid" || status === "future")
+    return new LlmCallError({
+      call,
+      reason: "unknown",
+      message: `unknown LLM call ${call}`,
+    })
+  if (status === "answered")
+    return new LlmCallError({
+      call,
+      reason: "answered",
+      message: `LLM call ${call} was already answered`,
+    })
+  return undefined
+}
+
 // ─── Transitions ─────────────────────────────────────────────────────────────
 
 export const enqueue = (state: State, response: QueuedResponse): State => ({
@@ -149,10 +205,15 @@ export const configureTitle = (state: State, handler: TitleHandler): State => ({
   titleHandler: handler,
 })
 
-export const pushRequest = (state: State, request: AttachedRequest): State => ({
-  ...state,
-  requests: [...state.requests, request],
-})
+/** Assigns the next arrival-time call id to a normal request. */
+export const pushRequest = (state: State, request: AttachedRequest): State => {
+  const callIndex = state.callIndex + 1
+  return {
+    ...state,
+    callIndex,
+    requests: [...state.requests, { ...request, call: `llm#${callIndex}` }],
+  }
+}
 
 /** Withdraws an interrupted send before it was matched to a request. */
 export const abandonSend = (state: State, completed: Completion): State => ({
@@ -184,12 +245,13 @@ export const recordFailure = (
 export type NormalSource = Data.TaggedEnum<{
   Queued: { readonly response: QueuedResponse }
   Served: { readonly handler: ServeHandler }
+  Responded: { readonly output: Response }
 }>
 export const NormalSource = Data.taggedEnum<NormalSource>()
 
 /** A runnable normal job selected by {@link nextNormal}. */
 export interface NormalStart {
-  readonly request: AttachedRequest
+  readonly request: CallRequest
   readonly index: number
   readonly source: NormalSource
 }
@@ -228,6 +290,29 @@ export const startNormal = (
   activeNormal: [...state.activeNormal, completion],
   requestIndex: state.requestIndex + 1,
 })
+
+/** Starts a direct answer for a specific pending call id. */
+export const startCall = (
+  state: State,
+  call: string,
+  completion: Completion,
+  output: Response,
+): readonly [State, NormalStart | undefined] => {
+  const request = state.requests.find((candidate) => candidate.call === call)
+  if (request === undefined) return [state, undefined]
+  return [
+    {
+      ...state,
+      requests: state.requests.filter((candidate) => candidate !== request),
+      activeNormal: [...state.activeNormal, completion],
+    },
+    {
+      request,
+      index: state.requestIndex,
+      source: NormalSource.Responded({ output }),
+    },
+  ]
+}
 
 /** Untracks a finished normal job and its optional send completion. */
 export const finishNormal = (
@@ -290,11 +375,7 @@ export const Settlement = Data.taggedEnum<Settlement>()
 export const inspectSettlement = (state: State): Settlement => {
   if (state.failure !== undefined)
     return Settlement.Fail({ error: state.failure })
-  if (
-    Mode.$is("Queue")(state.mode) &&
-    state.requests.length > 0 &&
-    state.responses.length === 0
-  )
+  if (state.requests.length > 0)
     return Settlement.Fail({
       error: new LlmSettlementError({
         unusedResponses: 0,

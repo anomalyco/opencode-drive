@@ -25,6 +25,7 @@
     "./frame": "./src/frame/index.ts",
     "./llm": "./src/llm/index.ts",
     "./recording": "./src/recording/index.ts",
+    "./replay": "./src/replay/index.ts",
     "./script": "./src/script/index.ts"
   },
   "files": [
@@ -35,11 +36,13 @@
     "src/client",
     "src/driver",
     "src/frame",
+    "src/host",
     "src/instance",
     "src/llm",
     "src/log.ts",
     "src/project.ts",
     "src/recording",
+    "src/replay",
     "src/script",
     "src/simulation",
     "src/tool",

@@ -30,6 +30,7 @@ export interface Prepared {
   readonly driver: Driver | undefined
   readonly primary: OpenCodeTui.Tui | undefined
   readonly llm: Llm
+  readonly llmController: OpenCodeServer.Server["llm"]
   readonly network: OpenCodeNetwork.Network
   readonly tools: Driver["tools"]
   readonly tuis: OpenCodeTui.Tuis
@@ -118,6 +119,7 @@ export const makeWithServices = Effect.fn("OpenCodeDriver.makePreparedWithServic
       driver,
       primary,
       llm,
+      llmController: server.llm,
       network,
       tools: server.tools,
       tuis: server.tuis,

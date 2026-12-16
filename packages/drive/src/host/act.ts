@@ -1,0 +1,87 @@
+import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
+import * as Ref from "effect/Ref"
+import * as Semaphore from "effect/Semaphore"
+import * as OpenCodeUi from "../driver/ui.js"
+import {
+  HostError,
+  type Host,
+  type RecordedAction,
+  type StepRecorder,
+} from "./types.js"
+
+export interface HostSlot {
+  readonly host: Host<any, any, any, any, any, any>
+  readonly instances: Ref.Ref<Option.Option<unknown>>
+}
+
+export interface EnvironmentAct {
+  act(op: string, args: unknown): Effect.Effect<unknown, unknown>
+}
+
+export interface MakeActOptions {
+  readonly slots: ReadonlyMap<string, HostSlot>
+  readonly environment: EnvironmentAct
+  readonly recorder: StepRecorder
+  readonly onTimeout?: (error: OpenCodeUi.UiTimeoutError) => Effect.Effect<void>
+}
+
+export interface ActAction {
+  readonly host: string
+  readonly op: string
+  readonly args?: unknown
+}
+
+export const guardTimeout = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  onTimeout: ((error: OpenCodeUi.UiTimeoutError) => Effect.Effect<void>) | undefined,
+): Effect.Effect<A, E, R> =>
+  onTimeout === undefined
+    ? effect
+    : effect.pipe(
+        Effect.tapError((cause) =>
+          cause instanceof OpenCodeUi.UiTimeoutError
+            ? onTimeout(cause).pipe(Effect.ignore)
+            : Effect.void,
+        ),
+      )
+
+export const makeAct = Effect.fn("Hosts.makeAct")(function* (
+  options: MakeActOptions,
+) {
+  const semaphore = yield* Semaphore.make(1)
+  const dispatch = (action: ActAction) =>
+    Effect.gen(function* () {
+      if (action.host === "env")
+        return yield* options.environment.act(action.op, action.args)
+      const slot = options.slots.get(action.host)
+      if (slot === undefined)
+        return yield* Effect.fail(
+          new HostError({
+            host: action.host,
+            reason: "not-open",
+            message: `host "${action.host}" is not open`,
+          }),
+        )
+      const instance = yield* Ref.get(slot.instances)
+      if (Option.isNone(instance))
+        return yield* Effect.fail(
+          new HostError({
+            host: action.host,
+            reason: "not-open",
+            message: `host "${action.host}" is not open`,
+          }),
+        )
+      return yield* slot.host.act(instance.value, action.op, action.args)
+    })
+  return (action: ActAction): Effect.Effect<unknown, unknown> => {
+    const recorded: RecordedAction =
+      action.args === undefined
+        ? { host: action.host, op: action.op }
+        : { host: action.host, op: action.op, args: action.args }
+    const apply = guardTimeout(dispatch(action), options.onTimeout)
+    return semaphore.withPermit(
+      Effect.suspend(() => options.recorder.step(recorded, apply)),
+    )
+  }
+})

@@ -1,14 +1,16 @@
-import { defineScript } from "opencode-drive"
+import { defineScript, Llm } from "opencode-drive"
 import * as Effect from "effect/Effect"
+import * as Stream from "effect/Stream"
 
 export default defineScript({
   launch: "manual",
-  run: ({ ui, server, tuis, artifacts }) =>
+  run: ({ ui, server, tuis, artifacts, llm }) =>
     Effect.gen(function* () {
       if (ui !== null)
         return yield* Effect.fail(
           new Error("manual scripts must not receive a default UI"),
         )
+      yield* llm.serve(() => Stream.make(Llm.finish("stop")))
       const tuiBeforeServer = yield* Effect.matchEffect(
         tuis.launch("too-early"),
         {

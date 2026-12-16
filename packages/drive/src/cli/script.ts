@@ -1,7 +1,12 @@
+import { rm } from "node:fs/promises"
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
+import * as Cause from "effect/Cause"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import { toStringUnknown } from "effect/Inspectable"
 import * as Schema from "effect/Schema"
 import * as OpenCodeDriver from "../driver/index.js"
 import type * as OpenCodeTui from "../driver/client.js"
@@ -9,7 +14,10 @@ import * as OpenCodeUi from "../driver/ui.js"
 import * as OpenCodeGui from "../driver/gui.js"
 import * as OpenCodeRune from "../driver/rune.js"
 import * as PreparedDriver from "../driver/prepared.js"
-import type * as OpenCodeInstance from "../instance/runtime.js"
+import * as OpenCodeServer from "../driver/server.js"
+import { initializeInstance } from "../instance/instance.js"
+import * as OpenCodeInstance from "../instance/runtime.js"
+import { configureLogFile, logError, logSuccess } from "../log.js"
 import { createScriptFileSystem } from "../script/filesystem.js"
 import { hasGitMetadata } from "../script/project.js"
 import { Names as ToolNames } from "../tool/types.js"
@@ -204,6 +212,142 @@ export const runScript = Effect.fn("DriveCli.runScript")(function* (
   for (const path of report.recordings) reportRecording(path)
   return undefined
 })
+
+
+const runModuleFileEffect = Effect.fn("DriveCli.runModuleFile")(function* (
+  file: string,
+) {
+  const value = yield* Effect.tryPromise({
+    try: async () => {
+      const module: unknown = await import(pathToFileURL(resolve(file)).href)
+      return isRecord(module) ? module.default : undefined
+    },
+    catch: (cause) => cause,
+  })
+  if (isProvidedEffect(value)) {
+    if (process.env.OPENCODE_DRIVE_GUI_FORCE === "1" && process.env.OPENCODE_DRIVE_GUI !== undefined)
+      return yield* Effect.fail(new Error('--gui requires a script with launch: "gui-rune"'))
+    yield* value
+    return undefined
+  }
+  if (isScriptDefinition(value)) {
+    const script = yield* loadScript(file)
+    yield* runScriptValue(script)
+    return undefined
+  }
+  return yield* Effect.fail(
+    new Error(
+      "program must default-export a fully provided Effect; script must default-export defineScript(...)",
+    ),
+  )
+})
+
+export const runModuleFile = (file: string) =>
+  runModuleFileEffect(file).pipe(Effect.provide(NodeServices.layer))
+
+const runScriptValue = Effect.fn("DriveCli.runScriptValue")(function* (
+  script: ScriptDefinition,
+) {
+  const rune = isRuneScript(script)
+  const guiFlag = process.env.OPENCODE_DRIVE_GUI_FORCE === "1"
+    ? process.env.OPENCODE_DRIVE_GUI
+    : undefined
+  if (guiFlag !== undefined && guiFlag !== "" && !rune)
+    return yield* Effect.fail(new Error('--gui requires a script with launch: "gui-rune"'))
+  const artifacts = yield* Effect.tryPromise({
+    try: () => initializeInstance(),
+    catch: (cause) => cause,
+  })
+  configureLogFile(artifacts)
+  logSuccess(`using artifacts ${artifacts}`)
+  const target = OpenCodeServer.resolveTarget({}, process.env)
+  const dev = target.dev
+  const withRune: ScriptDefinition = rune ? applyRuneEnvironment(script, guiFlag) : script
+  const desktop = "launch" in withRune && withRune.launch === "gui" && dev === undefined
+    ? OpenCodeGui.packagedApp(withRune.gui)
+    : undefined
+  logSuccess("launching instance")
+  const screenshots: string[] = []
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const instance = yield* OpenCodeInstance.make({
+          artifacts,
+          name: `script-${crypto.randomUUID().slice(0, 12)}`,
+          command: desktop ? [OpenCodeGui.bundledCli(desktop)] : undefined,
+          dev,
+          network: withRune.network,
+          visible: false,
+          viewport: withRune.tui?.viewport,
+          project: withRune.project,
+          config: withRune.config,
+          tui: withRune.tuiConfig,
+          setup: withRune.setup,
+          tools: withRune.tools,
+          log: logSuccess,
+        })
+        yield* runScript(
+          withRune,
+          instance,
+          (path) => {
+            screenshots.push(path)
+          },
+          (path) => logSuccess(`recording ${path}`),
+        )
+      }),
+    ),
+  )
+  if (Exit.isFailure(result)) {
+    if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.failCause(result.cause)
+    const failure = Cause.squash(result.cause)
+    logError(formatFailure(failure))
+    return yield* Effect.fail(failure)
+  }
+  for (const screenshot of screenshots) console.log(screenshot)
+  if (process.env.OPENCODE_DRIVE_KEEP_ARTIFACTS !== "1")
+    yield* Effect.tryPromise({
+      try: () => rm(artifacts, { recursive: true, force: true }),
+      catch: (cause) => {
+        logError(`failed to clean artifacts ${artifacts}: ${message(cause)}`)
+        return cause
+      },
+    })
+  return undefined
+})
+
+function isProvidedEffect(value: unknown): value is Effect.Effect<unknown, unknown> {
+  return Effect.isEffect(value)
+}
+
+type RuneScript = RuneScriptDefinition & { readonly kind: "opencode-drive/script" }
+
+function isRuneScript(script: ScriptDefinition): script is RuneScript {
+  return "launch" in script && script.launch === "gui-rune"
+}
+
+function applyRuneEnvironment(
+  script: RuneScript,
+  guiFlag: string | undefined,
+): RuneScript {
+  const options = script.rune ?? {}
+  if (guiFlag !== undefined && guiFlag !== "")
+    return { ...script, rune: { ...options, binary: undefined, dev: guiFlag } }
+  if (options.binary !== undefined || options.dev !== undefined) return script
+  const gui = process.env.OPENCODE_DRIVE_GUI
+  if (gui !== undefined && gui !== "")
+    return { ...script, rune: { ...options, binary: undefined, dev: gui } }
+  return script
+}
+
+function formatFailure(failure: unknown): string {
+  if (!(failure instanceof Error)) return toStringUnknown(failure)
+  const cause = failure.cause === undefined ? "" : formatFailure(failure.cause)
+  return [failure.message || failure.name, cause].filter(Boolean).join("\nCaused by: ")
+}
+
+function message(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
 
 function isZeroStatusTuiExit(cause: unknown) {
   return (

@@ -1,7 +1,7 @@
 import { mkdir, rm, symlink } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { dirname, join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const packageRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)))
 const requireFromDrive = createRequire(join(packageRoot, "package.json"))
@@ -12,7 +12,7 @@ const bunTypesRoot = dirname(requireFromDrive.resolve("@types/bun/package.json")
 const requireFromBunTypes = createRequire(join(bunTypesRoot, "package.json"))
 const bunRuntimeTypesRoot = dirname(requireFromBunTypes.resolve("bun-types/package.json"))
 
-type Contract = "program" | "script"
+type Contract = "program" | "script" | "module"
 
 export async function prepareScriptModule(artifacts: string, script: string) {
   const source = await resolveSource(script, "script")
@@ -33,6 +33,37 @@ export async function prepareProgram(artifacts: string, script: string) {
       `import program from ${JSON.stringify(program)}`,
       'if (!Effect.isEffect(program)) throw new Error("program must default-export a fully provided Effect")',
       "await Effect.runPromise(program)",
+      "",
+    ].join("\n"),
+  )
+  return runner
+}
+
+/**
+ * Prepares a module that default-exports either a fully provided Effect
+ * program or a defineScript definition, type-checking both contracts before
+ * importing it.
+ */
+export async function prepareModule(artifacts: string, script: string) {
+  const source = await resolveSource(script, "program")
+  const root = await prepareRuntimeRoot(artifacts)
+  try {
+    await typecheck(root, source, "module")
+  } catch (error) {
+    // defineScript is kept temporarily until wave 3; like start --script, skip
+    // its type check so runtime validation reports script-shape errors.
+    const text = await Bun.file(source).text()
+    if (!/\bdefineScript\b/.test(text)) throw error
+  }
+  const program = await compileScript(root, source)
+  const runner = join(root, "program-runner.ts")
+  const runModule = pathToFileURL(join(packageRoot, "src", "cli", "script.ts")).href
+  await Bun.write(
+    runner,
+    [
+      'import * as Effect from "effect/Effect"',
+      `import { runModuleFile } from ${JSON.stringify(runModule)}`,
+      `await Effect.runPromise(runModuleFile(${JSON.stringify(program)}))`,
       "",
     ].join("\n"),
   )
@@ -85,13 +116,23 @@ async function typecheck(root: string, source: string, contract: Contract) {
           "void checked",
           "",
         ].join("\n")
-      : [
-          'import type { ScriptDefinition } from "opencode-drive/script"',
-          `import script from ${JSON.stringify(source)}`,
-          "const checked: ScriptDefinition = script",
-          "void checked",
-          "",
-        ].join("\n"),
+      : contract === "module"
+        ? [
+            'import type * as Effect from "effect/Effect"',
+            `import program from ${JSON.stringify(source)}`,
+            "type ScriptLike = { readonly kind: \"opencode-drive/script\"; readonly run: (context: never) => unknown }",
+            "type ModuleValue = Effect.Effect<unknown, unknown, never> | ScriptLike | ((...args: never[]) => unknown)",
+            "const checked: ModuleValue = program",
+            "void checked",
+            "",
+          ].join("\n")
+        : [
+            'import type { ScriptDefinition } from "opencode-drive/script"',
+            `import script from ${JSON.stringify(source)}`,
+            "const checked: ScriptDefinition = script",
+            "void checked",
+            "",
+          ].join("\n"),
   )
   await Bun.write(
     tsconfig,

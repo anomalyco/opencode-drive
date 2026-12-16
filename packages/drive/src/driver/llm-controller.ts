@@ -15,6 +15,7 @@ import type { BackendConnection } from "../simulation/connector.js"
 import {
   causeError,
   controllerError,
+  LlmCallError,
   LlmControllerError,
   LlmSettlementError,
 } from "./llm-errors.js"
@@ -28,11 +29,16 @@ import * as LlmState from "./llm-state.js"
  */
 
 export {
+  LlmCallError,
   LlmControllerError,
   LlmModeError,
   LlmSettlementError,
 } from "./llm-errors.js"
-export type { Response } from "./llm-responder.js"
+export type {
+  RespondResult,
+  RespondStatus,
+  Response,
+} from "./llm-responder.js"
 export type { ServeHandler, TitleHandler } from "./llm-state.js"
 
 export interface Options {
@@ -40,6 +46,34 @@ export interface Options {
   readonly requestTimeout?: number
   /** Time allowed for queued and active responses to settle. Defaults to 30,000. */
   readonly settlementTimeout?: number
+}
+
+/** A pending normal call. */
+export interface CallInfo {
+  readonly call: string
+  readonly requestId: string
+  readonly request: unknown
+}
+
+/** The identity passed to answer listeners. */
+export interface CallRef {
+  readonly call: string
+  readonly requestId: string
+}
+
+/** The result passed to answer listeners. */
+export interface AnswerResult {
+  readonly outputs: ReadonlyArray<Llm.Output>
+  readonly status: LlmResponder.RespondStatus
+}
+
+/** Receives started/finished events for every normal LLM answer. */
+export interface Listener {
+  readonly started: (call: CallRef) => Effect.Effect<void>
+  readonly finished: (
+    call: CallRef,
+    result: AnswerResult,
+  ) => Effect.Effect<void>
 }
 
 export interface Controller {
@@ -59,6 +93,19 @@ export interface Controller {
   readonly title: (
     handler: LlmState.TitleHandler,
   ) => Effect.Effect<void, LlmState.RejectionError>
+  /** Pending normal calls, in arrival order. */
+  readonly calls: () => Effect.Effect<ReadonlyArray<CallInfo>>
+  /** Waits for the next pending call or a specific named pending call. */
+  readonly take: (
+    call?: string,
+  ) => Effect.Effect<CallInfo, LlmState.RejectionError>
+  /** Answers a pending call by id. */
+  readonly respond: (
+    call: string,
+    output: Iterable<Llm.Output> | Stream.Stream<Llm.Output>,
+  ) => Effect.Effect<void, LlmState.RejectionError>
+  /** Registers a listener for every normal answer. */
+  readonly listen: (listener: Listener) => Effect.Effect<void>
   readonly settle: () => Effect.Effect<
     void,
     LlmControllerError | LlmSettlementError
@@ -76,12 +123,49 @@ export interface Attachment {
 /** A committed normal job: its selection plus the shell-owned completion. */
 interface NormalJob extends LlmState.NormalStart {
   readonly completion: LlmState.Completion
+  readonly listeners: ReadonlyArray<Listener>
 }
+
+type ListenerEvent =
+  | {
+      readonly _tag: "Started"
+      readonly call: CallRef
+      readonly listeners: ReadonlyArray<Listener>
+    }
+  | {
+      readonly _tag: "Finished"
+      readonly call: CallRef
+      readonly result: AnswerResult
+      readonly listeners: ReadonlyArray<Listener>
+    }
+  | { readonly _tag: "Barrier"; readonly done: Deferred.Deferred<void> }
 
 const NonNegativeMilliseconds = Schema.Finite.check(
   Schema.isGreaterThanOrEqualTo(0),
 )
 const decodeOutputs = Schema.decodeUnknownEffect(Schema.Array(Llm.Output))
+
+const toResponse = (
+  output: Iterable<Llm.Output> | Stream.Stream<Llm.Output>,
+): Effect.Effect<LlmResponder.Response, LlmControllerError> =>
+  Stream.isStream(output)
+    ? Effect.succeed(output)
+    : Effect.try({
+        try: () => Array.from(output),
+        catch: (cause) => controllerError("respond", cause),
+      }).pipe(
+        Effect.flatMap((items) =>
+          decodeOutputs(items).pipe(
+            Effect.map((decoded) => Stream.fromIterable(decoded)),
+            Effect.mapError((cause) => controllerError("respond", cause)),
+          ),
+        ),
+      )
+
+const callRef = (request: LlmState.CallRequest): CallRef => ({
+  call: request.call,
+  requestId: request.request.id,
+})
 
 export const make = Effect.fn("LlmController.make")(function* (
   backendOrOptions?: BackendConnection | Options,
@@ -103,7 +187,9 @@ export const make = Effect.fn("LlmController.make")(function* (
 
   const state = yield* Ref.make(LlmState.initial)
   const lock = yield* Semaphore.make(1)
-  const changes = yield* Queue.sliding<void>(1)
+  const changeSignal = yield* Ref.make(yield* Deferred.make<void>())
+  const listenerEvents = yield* Queue.unbounded<ListenerEvent>()
+  const listenersRef = yield* Ref.make<ReadonlyArray<Listener>>([])
   const failureSignal = yield* Deferred.make<never, LlmControllerError>()
   const tasks = yield* FiberSet.make<void, never>()
   const parentScope = yield* Scope.Scope
@@ -112,9 +198,47 @@ export const make = Effect.fn("LlmController.make")(function* (
     | undefined
   >(undefined)
 
-  yield* Effect.addFinalizer(() => Queue.shutdown(changes))
+  yield* Effect.addFinalizer(() => Queue.shutdown(listenerEvents))
 
-  const notify = Queue.offer(changes, undefined).pipe(Effect.asVoid)
+  /** Wakes every waiter; callers must hold the lock. */
+  const notify = Effect.gen(function* () {
+    const previous = yield* Ref.get(changeSignal)
+    const next = yield* Deferred.make<void>()
+    yield* Ref.set(changeSignal, next)
+    yield* Deferred.succeed(previous, undefined)
+  }).pipe(Effect.asVoid)
+
+  const emitListenerEvent = (event: ListenerEvent) =>
+    Queue.offer(listenerEvents, event).pipe(Effect.asVoid)
+
+  const emitStarted = (job: NormalJob) =>
+    job.listeners.length === 0
+      ? Effect.void
+      : emitListenerEvent({
+          _tag: "Started",
+          call: callRef(job.request),
+          listeners: job.listeners,
+        })
+
+  const emitFinished = (job: NormalJob, result: AnswerResult) =>
+    job.listeners.length === 0
+      ? Effect.void
+      : emitListenerEvent({
+          _tag: "Finished",
+          call: callRef(job.request),
+          result,
+          listeners: job.listeners,
+        })
+
+  const flushListeners = Effect.gen(function* () {
+    const done = yield* Deferred.make<void>()
+    const offered = yield* Queue.offer(listenerEvents, {
+      _tag: "Barrier",
+      done,
+    })
+    if (!offered) return
+    yield* Deferred.await(done)
+  })
 
   const respondTo = (
     request: LlmState.AttachedRequest,
@@ -147,9 +271,42 @@ export const make = Effect.fn("LlmController.make")(function* (
     },
   )
 
+  const dispatchListenerEvent = (event: ListenerEvent): Effect.Effect<void> => {
+    if (event._tag === "Barrier")
+      return Deferred.succeed(event.done, undefined).pipe(Effect.asVoid)
+    if (event.listeners.length === 0) return Effect.void
+    return Effect.forEach(
+      event.listeners,
+      (listener) => {
+        const callback =
+          event._tag === "Started"
+            ? listener.started(event.call)
+            : listener.finished(event.call, event.result)
+        return callback.pipe(
+          Effect.catchCause((cause) =>
+            lock
+              .withPermit(recordFailureLocked(causeError("listen", cause)))
+              .pipe(Effect.asVoid),
+          ),
+        )
+      },
+      { discard: true },
+    )
+  }
+
+  yield* FiberSet.run(
+    tasks,
+    Effect.forever(
+      Effect.flatMap(Queue.take(listenerEvents), dispatchListenerEvent),
+    ),
+  )
+
   const completeNormal = Effect.fn("LlmController.completeNormal")(function* (
     job: NormalJob,
-    error?: LlmControllerError,
+    outcome: {
+      readonly result?: AnswerResult
+      readonly error?: LlmControllerError
+    },
   ) {
     const sendCompletion = LlmState.NormalSource.$is("Queued")(job.source)
       ? job.source.response.completed
@@ -159,15 +316,17 @@ export const make = Effect.fn("LlmController.make")(function* (
         yield* Ref.update(state, (current) =>
           LlmState.finishNormal(current, job.completion, sendCompletion),
         )
-        if (error === undefined) {
+        if (outcome.error === undefined) {
+          if (outcome.result !== undefined)
+            yield* emitFinished(job, outcome.result)
           yield* Deferred.succeed(job.completion, undefined)
           if (sendCompletion !== undefined)
             yield* Deferred.succeed(sendCompletion, undefined)
         } else {
-          yield* Deferred.fail(job.completion, error)
+          yield* Deferred.fail(job.completion, outcome.error)
           if (sendCompletion !== undefined)
-            yield* Deferred.fail(sendCompletion, error)
-          yield* recordFailureLocked(error)
+            yield* Deferred.fail(sendCompletion, outcome.error)
+          yield* recordFailureLocked(outcome.error)
         }
         yield* notify
       }),
@@ -190,13 +349,18 @@ export const make = Effect.fn("LlmController.make")(function* (
         Effect.suspend(() =>
           respondTo(job.request, handler(job.request.request, job.index)),
         ),
+      Responded: ({ output }) => respondTo(job.request, output),
     })
     return Effect.matchCauseEffect(output, {
       onFailure: (cause) =>
         abandoned(cause)
-          ? completeNormal(job)
-          : completeNormal(job, causeError("respond", cause, job.request.request.id)),
-      onSuccess: () => completeNormal(job),
+          ? completeNormal(job, {
+              result: { outputs: [], status: "abandoned" },
+            })
+          : completeNormal(job, {
+              error: causeError("respond", cause, job.request.request.id),
+            }),
+      onSuccess: (result) => completeNormal(job, { result }),
     })
   }
 
@@ -207,8 +371,11 @@ export const make = Effect.fn("LlmController.make")(function* (
       const start = LlmState.nextNormal(current)
       if (start === undefined) return
       const completion = yield* Deferred.make<void, LlmControllerError>()
+      const listeners = yield* Ref.get(listenersRef)
+      const job: NormalJob = { ...start, completion, listeners }
       yield* Ref.set(state, LlmState.startNormal(current, start, completion))
-      yield* FiberSet.run(tasks, runNormal({ ...start, completion }))
+      yield* emitStarted(job)
+      yield* FiberSet.run(tasks, runNormal(job))
       yield* notify
     }
   })
@@ -380,6 +547,7 @@ export const make = Effect.fn("LlmController.make")(function* (
         ),
       ),
     )
+    yield* flushListeners
   })
 
   const serve = Effect.fn("LlmController.serve")(
@@ -411,15 +579,127 @@ export const make = Effect.fn("LlmController.make")(function* (
       ),
   )
 
-  const inspectSettlement = lock.withPermit(
-    Effect.gen(function* () {
-      const current = yield* Ref.get(state)
-      const settlement = LlmState.inspectSettlement(current)
-      if (LlmState.Settlement.$is("Done")(settlement))
-        yield* Ref.set(state, LlmState.markSettled(current))
-      return settlement
-    }),
-  )
+  const calls = Effect.fn("LlmController.calls")(function* () {
+    const current = yield* Ref.get(state)
+    return current.requests.map((request) => LlmState.callInfo(request))
+  })
+
+  const take = Effect.fn("LlmController.take")(function* (call?: string) {
+    while (true) {
+      const step = yield* lock.withPermit(
+        Effect.gen(function* () {
+          const current = yield* Ref.get(state)
+          if (current.failure !== undefined)
+            return { _tag: "Fail" as const, error: current.failure }
+          const match =
+            call === undefined
+              ? current.requests[0]
+              : current.requests.find((request) => request.call === call)
+          if (match !== undefined)
+            return { _tag: "Done" as const, value: LlmState.callInfo(match) }
+          if (call !== undefined) {
+            const classification = LlmState.callState(current, call)
+            if (classification === "invalid")
+              return {
+                _tag: "Fail" as const,
+                error: new LlmCallError({
+                  call,
+                  reason: "unknown",
+                  message: `unknown LLM call ${call}`,
+                }),
+              }
+            if (classification === "answered")
+              return {
+                _tag: "Fail" as const,
+                error: new LlmCallError({
+                  call,
+                  reason: "answered",
+                  message: `LLM call ${call} was already answered`,
+                }),
+              }
+          }
+          if (current.settling || current.settled)
+            return {
+              _tag: "Fail" as const,
+              error: controllerError(
+                "take",
+                current.settled
+                  ? "LLM controller is settled"
+                  : "LLM controller is settling",
+              ),
+            }
+          const waiter = yield* Ref.get(changeSignal)
+          return { _tag: "Wait" as const, waiter }
+        }),
+      )
+      switch (step._tag) {
+        case "Done":
+          return step.value
+        case "Fail":
+          return yield* Effect.fail(step.error)
+        case "Wait":
+          yield* Deferred.await(step.waiter)
+      }
+    }
+  })
+
+  const listen = Effect.fn("LlmController.listen")(function* (
+    listener: Listener,
+  ) {
+    yield* lock.withPermit(
+      Ref.update(listenersRef, (current) => [...current, listener]),
+    )
+  })
+
+  const respond = Effect.fn("LlmController.respond")(function* (
+    call: string,
+    output: Iterable<Llm.Output> | Stream.Stream<Llm.Output>,
+  ) {
+    const response = yield* toResponse(output)
+    yield* lock.withPermit(
+      Effect.gen(function* () {
+        const current = yield* Ref.get(state)
+        const rejection = LlmState.rejectRespond(current, call)
+        if (rejection !== undefined) return yield* Effect.fail(rejection)
+        const completion = yield* Deferred.make<void, LlmControllerError>()
+        const [next, start] = LlmState.startCall(
+          current,
+          call,
+          completion,
+          response,
+        )
+        if (start === undefined)
+          return yield* Effect.fail(
+            new LlmCallError({
+              call,
+              reason: "unknown",
+              message: `unknown LLM call ${call}`,
+            }),
+          )
+        yield* Ref.set(state, next)
+        const listeners = yield* Ref.get(listenersRef)
+        const job: NormalJob = { ...start, completion, listeners }
+        yield* emitStarted(job)
+        yield* FiberSet.run(tasks, runNormal(job))
+        yield* notify
+        return undefined
+      }),
+    )
+    yield* flushListeners
+  })
+
+  const inspectSettlement = Effect.gen(function* () {
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        const current = yield* Ref.get(state)
+        const settlement = LlmState.inspectSettlement(current)
+        if (LlmState.Settlement.$is("Done")(settlement))
+          yield* Ref.set(state, LlmState.markSettled(current))
+        const waiter = yield* Ref.get(changeSignal)
+        return { settlement, waiter }
+      }),
+    )
+  })
 
   const awaitSettlement = (): Effect.Effect<
     void,
@@ -428,11 +708,12 @@ export const make = Effect.fn("LlmController.make")(function* (
     Effect.suspend(() =>
       Effect.flatMap(
         inspectSettlement,
-        LlmState.Settlement.$match({
-          Done: () => Effect.void,
-          Fail: ({ error }) => Effect.fail(error),
-          Wait: () => Effect.andThen(Queue.take(changes), awaitSettlement()),
-        }),
+        ({ settlement, waiter }) =>
+          LlmState.Settlement.$match(settlement, {
+            Done: () => Effect.void,
+            Fail: ({ error }) => Effect.fail(error),
+            Wait: () => Effect.andThen(Deferred.await(waiter), awaitSettlement()),
+          }),
       ),
     )
 
@@ -463,7 +744,10 @@ export const make = Effect.fn("LlmController.make")(function* (
         yield* notify
       }),
     )
-    yield* awaitSettlement().pipe(
+    yield* Effect.gen(function* () {
+      yield* awaitSettlement()
+      yield* flushListeners
+    }).pipe(
       Effect.timeoutOrElse({
         duration: settlementTimeout,
         orElse: () => Effect.flatMap(failSettlementTimeout, Effect.fail),
@@ -504,6 +788,10 @@ export const make = Effect.fn("LlmController.make")(function* (
     send,
     serve,
     title,
+    calls,
+    take,
+    respond,
+    listen,
     settle,
     shutdown,
     failure: Deferred.await(failureSignal),
