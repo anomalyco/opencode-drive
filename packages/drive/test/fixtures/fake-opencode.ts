@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
 
 const serviceMode = process.env.OPENCODE_DRIVE_SCRIPTED === "1"
 const role = serviceMode
@@ -297,14 +298,26 @@ if (process.argv.includes("write-stdio")) {
   console.error(`fake opencode ${role} stderr`)
 }
 
+const exitTrigger = role === "client" && process.argv.includes("exit-on-trigger") && process.env.OPENCODE_TEST_HOME
+  ? join(process.env.OPENCODE_TEST_HOME, "exit-trigger")
+  : undefined
 await new Promise<void>((resolve) => {
-  process.once("SIGINT", resolve)
+  let poll: ReturnType<typeof setInterval> | undefined
+  const finish = () => {
+    if (poll !== undefined) clearInterval(poll)
+    resolve()
+  }
+  process.once("SIGINT", finish)
   if (process.argv.includes("ignore-sigterm"))
     process.on("SIGTERM", () => undefined)
-  else process.once("SIGTERM", resolve)
+  else process.once("SIGTERM", finish)
   const lifetime = role === "service" ? Number.NaN : Number(process.argv[2])
-  if (Number.isFinite(lifetime)) setTimeout(resolve, lifetime)
-  if (process.argv.includes("exit-after-attach")) void exitAfterAttach.promise.then(resolve)
+  if (Number.isFinite(lifetime)) setTimeout(finish, lifetime)
+  if (exitTrigger !== undefined)
+    poll = setInterval(() => {
+      if (existsSync(exitTrigger)) finish()
+    }, 25)
+  if (process.argv.includes("exit-after-attach")) void exitAfterAttach.promise.then(finish)
 })
 await Promise.all([ui?.stop(true), backend?.stop(true)])
 if (role === "client" && process.argv.includes("crash")) process.exit(1)
