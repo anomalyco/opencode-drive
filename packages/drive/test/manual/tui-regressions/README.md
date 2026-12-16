@@ -72,9 +72,9 @@ The desired invariant is that the TUI remains alive and returns to an actionable
 
 Scripted TUIs connect explicitly to Drive's owned server endpoint, even without
 network chaos. A retained TUI must not elect an unowned managed service while
-`server.kill()` and `server.launch()` control replacement. The owned HTTP URL and
-existing credential remain stable across generations; non-scripted live
-launches keep their managed behavior.
+`env` `stop` and `start` acts on `"server"` control replacement. The owned HTTP URL and
+existing credential remain stable across generations; the underlying managed-service
+behavior outside scripted runs is unchanged.
 
 The ownership probe holds replacement at a known ten-second boundary and
 inspects registration without reading or printing credentials:
@@ -155,9 +155,10 @@ Interruption uses the existing `llm.pending` simulation capability. If OpenCode 
 
 `network-properties.ts` runs a seeded state machine where user prompts and
 network faults are transitions in one sequence. The script enables Drive's
-`network` option, so the TUI is pinned to a chaos TCP proxy with `--server`:
-latency windows, blackhole partitions, and connection kills degrade the HTTP
-and SSE path while the Drive control plane stays clean. Prompts stream paced
+`network: true` option and drives the proxy with `env` `network`/`cut`/`heal` acts, so
+the TUI is pinned to a chaos TCP proxy with `--server`: latency windows, blackhole
+partitions, and connection kills degrade the HTTP and SSE path while the Drive
+control plane stays clean. Prompts stream paced
 replies so faults land mid-stream. Verification follows the liveness recipe:
 heal the network, then require every outstanding prompt to converge on screen
 and in the server projection, exactly once, with the composer actionable.
@@ -439,8 +440,8 @@ screen-scrape bookkeeping in new probes.
 ## Multi-tool interleavings
 
 `multi-tool-interleavings.ts` launches shell, question, read, and glob calls in
-one assistant step. Drive controls the declared shell by call ID from `run`,
-holding it open while three permissions coexist,
+one assistant step. Drive controls the declared shell through a `tool("shell")` host
+by call ID, holding it open while three permissions coexist,
 approves the question so its form is hidden behind the remaining read and glob
 permissions, and lets glob complete while read permission stays visible. It
 then rejects read, answers the form, and releases shell last. Permission
