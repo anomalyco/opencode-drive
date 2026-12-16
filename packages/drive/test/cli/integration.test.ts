@@ -664,7 +664,7 @@ export default OpenCodeDriver.use({
     ])
     expect(ambientStatus, `${ambientStdout}\n${ambientStderr}`).toBe(1)
     expect(`${ambientStdout}\n${ambientStderr}`).toContain(
-      "gui-rune needs rune.binary, rune.checkout, or rune.dev",
+      "gui() requires binary or checkout",
     )
   }, 60_000)
 

@@ -18,7 +18,7 @@ const bunRuntimeTypesRoot = dirname(requireFromBunTypes.resolve("bun-types/packa
 export async function prepareModule(artifacts: string, script: string) {
   const source = await resolveSource(script)
   const root = await prepareRuntimeRoot(artifacts)
-  await typecheck(root, source, false)
+  await typecheck(root, source)
   const program = await compileScript(root, source)
   const runner = join(root, "program-runner.ts")
   const runModule = pathToFileURL(join(packageRoot, "src", "cli", "script.ts")).href
@@ -37,7 +37,7 @@ export async function prepareModule(artifacts: string, script: string) {
 export async function checkScript(artifacts: string, script: string) {
   const source = await resolveSource(script)
   const root = await prepareRuntimeRoot(artifacts)
-  await typecheck(root, source, true)
+  await typecheck(root, source)
 }
 
 async function resolveSource(script: string) {
@@ -67,7 +67,7 @@ async function compileScript(root: string, source: string) {
   return file
 }
 
-async function typecheck(root: string, source: string, capture: boolean) {
+async function typecheck(root: string, source: string) {
   const contractFile = join(root, "program-contract.ts")
   const tsconfig = join(root, "program-tsconfig.json")
   await Bun.write(
@@ -131,7 +131,6 @@ async function typecheck(root: string, source: string, capture: boolean) {
     .map((value) => value.trim())
     .filter(Boolean)
     .join("\n")
-  if (!capture && diagnostics) process.stdout.write(`${diagnostics}\n`)
   throw new Error(diagnostics || `program type check failed with status ${status}`)
 }
 

@@ -95,12 +95,20 @@ describe("OpenCodeRune", () => {
       yield* Effect.promise(() => writeFile(binary, ""))
       expect(OpenCodeRune.resolveTarget({ binary })).toEqual({ _tag: "Binary", path: binary })
       expect(OpenCodeRune.resolveTarget({ checkout: root })).toEqual({ _tag: "Checkout", path: root })
-      expect(OpenCodeRune.resolveTarget({ dev: root })).toEqual({ _tag: "Checkout", path: root })
-      expect(OpenCodeRune.resolveTarget({ checkout: root, dev: binary })).toEqual({ _tag: "Checkout", path: root })
       // A directory given as the binary is run as given, not built.
-      expect(OpenCodeRune.resolveTarget({ binary: root, dev: root })).toEqual({ _tag: "Binary", path: root })
+      expect(OpenCodeRune.resolveTarget({ binary: root })).toEqual({ _tag: "Binary", path: root })
       expect(OpenCodeRune.resolveTarget({})).toBeUndefined()
     })))
+
+  it.effect("requires a binary or checkout", () =>
+    Effect.gen(function* () {
+      const failure = yield* OpenCodeRune.launch({} as OpenCodeInstance.Instance).pipe(Effect.flip)
+      expect(failure).toMatchObject({
+        _tag: "RuneLaunchError",
+        operation: "command",
+        message: "gui() requires binary or checkout",
+      })
+    }))
 
   it.effect("returns the executable a checkout's build reports", () =>
     Effect.scoped(Effect.gen(function* () {

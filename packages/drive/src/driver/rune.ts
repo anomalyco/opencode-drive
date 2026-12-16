@@ -23,8 +23,6 @@ export interface RuneOptions {
    * and runs that build. Ignored when `binary` is set.
    */
   readonly checkout?: string
-  /** Alias for `checkout`, kept for existing script launches. */
-  readonly dev?: string
   /** The window's size in points. Defaults to 1280 by 800. */
   readonly viewport?: { readonly width: number; readonly height: number }
   /** Device pixels per point. Defaults to 2. */
@@ -63,13 +61,13 @@ export interface LaunchedRune {
 }
 
 /**
- * The executable `launch` runs: `binary`, else `checkout` (or `dev`); a
- * directory is a checkout to build. Targets come only from script options.
+ * The executable `launch` runs: `binary`, else `checkout`; a directory is a
+ * checkout to build. Targets come only from script options.
  */
 export const resolveTarget = (
-  options: Pick<RuneOptions, "binary" | "checkout" | "dev">,
+  options: Pick<RuneOptions, "binary" | "checkout">,
 ): { readonly _tag: "Checkout"; readonly path: string } | { readonly _tag: "Binary"; readonly path: string } | undefined => {
-  const target = options.binary ?? options.checkout ?? options.dev
+  const target = options.binary ?? options.checkout
   if (target === undefined) return undefined
   return options.binary === undefined && isDirectory(target)
     ? { _tag: "Checkout", path: resolve(target) }
@@ -182,7 +180,7 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
   if (target === undefined)
     return yield* new RuneLaunchError({
       operation: "command",
-      message: "gui-rune needs rune.binary, rune.checkout, or rune.dev",
+      message: "gui() requires binary or checkout",
     })
   const timeout = options.timeout ?? (target._tag === "Checkout" ? 900_000 : 120_000)
   const deadline = Date.now() + timeout
