@@ -54,6 +54,7 @@ export interface EnvironmentOptions {
   }
   readonly network: OpenCodeNetworkService
   readonly guard?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  readonly reportUnexpectedExit?: (hostId: string, status: number) => Effect.Effect<void>
 }
 
 export interface EnvironmentController {
@@ -167,6 +168,9 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
         addRecording: (recording) => {
           recorded.push(recording)
         },
+        ...(options.reportUnexpectedExit === undefined
+          ? {}
+          : { reportUnexpectedExit: options.reportUnexpectedExit }),
       }
       const started = yield* Effect.tryPromise({
         try: () => mkdir(directory, { recursive: true }),
@@ -370,10 +374,19 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
     const slot = slots.get(id)
     if (slot === undefined) return {}
     const helpers = slot.host.helpers(boundAct as never) as Record<string, unknown>
-    const notOpen = (..._args: unknown[]) =>
-      Effect.fail(
-        hostError(id, "not-open", `host "${id}" is not open`),
-      )
+    const notOpen = new Proxy(
+      (..._args: unknown[]) =>
+        Effect.fail(
+          hostError(id, "not-open", `host "${id}" is not open`),
+        ),
+      {
+        get(target, property, receiver) {
+          if (property === "then" || property === "toJSON") return undefined
+          if (typeof property === "symbol") return Reflect.get(target, property, receiver)
+          return notOpen
+        },
+      },
+    ) as unknown as (...args: unknown[]) => Effect.Effect<never, HostError>
     return new Proxy(
       {},
       {
@@ -382,10 +395,7 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
           if (property === "then" || property === "toJSON") return undefined
           if (Object.hasOwn(helpers, property)) return helpers[property]
           const current = slot.current
-          if (current === undefined) {
-            if (slot.knownQueryKinds.get(property) === "value") return undefined
-            return notOpen
-          }
+          if (current === undefined) return notOpen
           let cached = slot.queries.get(current)
           if (cached === undefined) {
             cached = slot.host.queries(current, queryContext) as Record<

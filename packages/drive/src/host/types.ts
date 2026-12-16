@@ -52,6 +52,8 @@ export interface HostContext {
   readonly reportCompatibility?: (compatibility: EndpointCompatibility) => void
   /** Keeps a recording across host stops so RunReport.recordings includes it. */
   readonly addRecording?: (recording: HostRecordingHandle) => void
+  /** Reports a host process that exited without being stopped; fails the run. */
+  readonly reportUnexpectedExit?: (hostId: string, status: number) => Effect.Effect<void>
 }
 
 export interface Host<

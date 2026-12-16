@@ -186,7 +186,6 @@ const makeHostsWithServices = <const HS extends Hosts>(
       artifacts: project.artifacts,
       directory: project.directory,
       name: `library-${crypto.randomUUID().slice(0, 12)}`,
-      scripted: true,
       command: options.opencode?.command,
       dev: options.opencode?.dev,
       env: options.opencode?.env,
@@ -207,6 +206,7 @@ const makeHostsWithServices = <const HS extends Hosts>(
       never,
       OpenCodeUi.UiTimeoutError
     >()
+    const hostExitFailure = yield* Deferred.make<never, OpenCodeDriverError>()
     const onTimeout = (timeout: OpenCodeUi.UiTimeoutError) =>
       Deferred.fail(operationFailure, timeout).pipe(Effect.asVoid)
     const guard = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -226,6 +226,14 @@ const makeHostsWithServices = <const HS extends Hosts>(
       },
       network: prepared.network,
       guard,
+      reportUnexpectedExit: (hostId, status) =>
+        Deferred.fail(
+          hostExitFailure,
+          error(
+            "tui.exit",
+            `OpenCode TUI "${hostId}" exited with status ${status}`,
+          ),
+        ).pipe(Effect.asVoid),
     })
     const opencode = (yield* controller.startServer()) as OpenCodeSdk.OpenCode
     yield* controller.startAuto()
@@ -289,9 +297,13 @@ const makeHostsWithServices = <const HS extends Hosts>(
     )
     return {
       context,
-      failure: prepared.failure,
+      failure: Effect.raceFirst(prepared.failure, Deferred.await(hostExitFailure)),
       operationFailure,
-      settle: () => settle as Effect.Effect<RunReport, HostsSettleError>,
+      settle: () =>
+        Effect.raceFirst(
+          Deferred.await(operationFailure),
+          Effect.raceFirst(Deferred.await(hostExitFailure), settle),
+        ) as Effect.Effect<RunReport, HostsSettleError>,
     }
   })
 

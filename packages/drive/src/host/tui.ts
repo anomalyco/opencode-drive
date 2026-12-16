@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Ref from "effect/Ref"
 import * as Scope from "effect/Scope"
 import type { Frontend, Terminal } from "../client/protocol.js"
 import type { Recording } from "../driver/client.js"
@@ -110,6 +111,7 @@ export interface TuiInstance {
   readonly ui: OpenCodeUi.TerminalUi
   readonly recording?: TuiRecording
   readonly compatibility: SimulationConnector.EndpointCompatibility
+  readonly beginStop: () => Effect.Effect<void>
   readonly close: () => Effect.Effect<void>
 }
 
@@ -201,9 +203,15 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
     surface: "terminal",
     open: (options?.open === "manual" ? "manual" : "auto") as OpenOf<O>,
     lifecycle: true,
-    ...(options?.viewport === undefined
-      ? {}
-      : { meta: { viewport: options.viewport, ...(options.recording === true ? { recording: true } : {}) } }),
+    meta: {
+      ...(options?.viewport === undefined ? {} : { viewport: options.viewport }),
+      recording: options?.recording === true,
+      keypressOverlay: options?.keypressOverlay === true,
+      pointerOverlay:
+        options?.pointerOverlay === true ||
+        (typeof options?.pointerOverlay === "object" &&
+          options.pointerOverlay !== null),
+    },
     start: (ctx: HostContext) =>
       Effect.gen(function* () {
         const parentScope = yield* Scope.Scope
@@ -233,11 +241,26 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
         )
         ctx.reportCompatibility?.(started.compatibility)
         if (started.recording !== undefined) ctx.addRecording?.(started.recording)
+        const stopping = yield* Ref.make(false)
+        yield* started._exitCode.pipe(
+          Effect.flatMap((status) =>
+            Ref.get(stopping).pipe(
+              Effect.flatMap((stopping) =>
+                stopping
+                  ? Effect.void
+                  : ctx.reportUnexpectedExit?.(ctx.hostId, status) ?? Effect.void,
+              ),
+            ),
+          ),
+          Effect.catchCause(() => Effect.void),
+          Effect.forkIn(scope),
+        )
         return {
           hostId: ctx.hostId,
           ui: started.ui,
           ...(started.recording === undefined ? {} : { recording: started.recording }),
           compatibility: started.compatibility,
+          beginStop: () => Ref.set(stopping, true),
           close: () => Scope.close(scope, Exit.void),
         } satisfies TuiInstance
       }),
@@ -249,6 +272,7 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
       }).pipe(Effect.orDie),
     stop: (i) =>
       Effect.gen(function* () {
+        yield* i.beginStop()
         if (i.recording !== undefined)
           yield* i.recording.finish().pipe(
             Effect.catchCause((cause) =>

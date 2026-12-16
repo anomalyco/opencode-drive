@@ -274,17 +274,18 @@ const backend = role === "client" ? undefined : Bun.serve({
               },
             }),
           )
-        socket.send(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            method: "llm.request",
-            params: {
-              id: "ex_mock",
-              url: "https://api.openai.com/v1/chat/completions",
-              body: {},
-            },
-          }),
-        )
+        if (!process.argv.includes("no-llm-request"))
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "llm.request",
+              params: {
+                id: "ex_mock",
+                url: "https://api.openai.com/v1/chat/completions",
+                body: {},
+              },
+            }),
+          )
         if (process.argv.includes("exit-after-attach")) exitAfterAttach.resolve()
       }
     },
@@ -306,6 +307,7 @@ await new Promise<void>((resolve) => {
   if (process.argv.includes("exit-after-attach")) void exitAfterAttach.promise.then(resolve)
 })
 await Promise.all([ui?.stop(true), backend?.stop(true)])
+if (role === "client" && process.argv.includes("crash")) process.exit(1)
 
 function frontend(method: string, params: unknown) {
   if (method === "simulation.handshake") return handshake(params, "ui")

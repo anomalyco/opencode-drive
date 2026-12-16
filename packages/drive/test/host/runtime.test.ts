@@ -15,16 +15,22 @@ const fakeOpenCode = [
   process.execPath,
   resolve("test", "fixtures", "fake-opencode.ts"),
 ]
+const quietFakeOpenCode = [...fakeOpenCode, "no-llm-request"]
 
 function makeTestRecorder() {
   const actions: RecordedAction[] = []
   const registered: string[] = []
+  const registrations: Array<{
+    hostId: string
+    host: { kind: string; surface?: "terminal" | "image"; meta?: unknown }
+  }> = []
   const unregistered: string[] = []
   const settled: string[] = []
   const recorder: StepRecorder = {
-    register: (hostId) =>
+    register: (hostId, host) =>
       Effect.sync(() => {
         registered.push(hostId)
+        registrations.push({ hostId, host })
       }),
     unregister: (hostId) =>
       Effect.sync(() => {
@@ -42,7 +48,7 @@ function makeTestRecorder() {
       }),
     event: () => Effect.void,
   }
-  return { recorder, actions, registered, unregistered, settled }
+  return { recorder, actions, registered, registrations, unregistered, settled }
 }
 
 const frameText = (frame: Terminal.CapturedFrame) =>
@@ -51,7 +57,10 @@ const frameText = (frame: Terminal.CapturedFrame) =>
 type ProbeOps = {
   readonly ping: { readonly args: { readonly value: string }; readonly reply: string }
 }
-type ProbeQueries = { readonly value: () => Effect.Effect<string> }
+type ProbeQueries = {
+  readonly value: () => Effect.Effect<string>
+  readonly recording: { readonly finish: () => Effect.Effect<string> }
+}
 type ProbeHelpers = {
   ping(value: string): Effect.Effect<string, HostError>
 }
@@ -87,7 +96,7 @@ function probeHost(options: {
     start: (ctx) =>
       Effect.sync(() => {
         if (options.recording === true)
-          ctx.addRecording({
+          ctx.addRecording?.({
             path: "/tmp/opencode-drive-probe.mp4",
             timeline: "/tmp/opencode-drive-probe.jsonl",
             finish: () => Effect.succeed("/tmp/opencode-drive-probe.mp4"),
@@ -96,7 +105,10 @@ function probeHost(options: {
       }),
     act,
     stop: () => Effect.void,
-    queries: () => ({ value: () => Effect.succeed("ok") }),
+    queries: () => ({
+      value: () => Effect.succeed("ok"),
+      recording: { finish: () => Effect.succeed("ok") },
+    }),
     helpers: (bound) => ({
       ping: (value) => bound("ping", { value }),
     }),
@@ -115,6 +127,32 @@ const idleHost: Host<unknown, EmptyOps, Record<never, never>, Record<never, neve
   helpers: () => ({}),
 }
 
+type TimeoutOps = { readonly state: { readonly args?: never; readonly reply: void } }
+const timeoutHost: Host<
+  unknown,
+  TimeoutOps,
+  Record<never, never>,
+  Record<never, never>,
+  "auto",
+  OpenCodeDriver.UiTimeoutError
+> = {
+  kind: "service",
+  open: "auto",
+  lifecycle: false,
+  start: () => Effect.succeed(undefined),
+  act: () =>
+    Effect.fail(
+      new OpenCodeDriver.UiTimeoutError({
+        operation: "state",
+        milliseconds: 1,
+        message: "ui.state timed out",
+      }),
+    ),
+  stop: () => Effect.void,
+  queries: () => ({}),
+  helpers: () => ({}),
+}
+
 describe("hosts core runtime", () => {
   it.live("routes acts to the right TUI and manages host and server lifecycle", () =>
     Effect.gen(function* () {
@@ -124,12 +162,21 @@ describe("hosts core runtime", () => {
           hosts: {
             alice: tui({ viewport: { cols: 80, rows: 24 } }),
             bob: tui({ open: "manual" }),
+            recording: tui({ open: "manual", recording: true }),
           },
           recorder: rec.recorder,
-          opencode: { command: fakeOpenCode },
+          opencode: { command: quietFakeOpenCode },
         },
         (ctx) =>
           Effect.gen(function* () {
+            const unopenedRecording = yield* ctx.hosts.recording.recording
+              .finish()
+              .pipe(Effect.flip)
+            expect(unopenedRecording).toMatchObject({
+              _tag: "HostError",
+              host: "recording",
+              reason: "not-open",
+            })
             const bobQuery = yield* ctx.hosts.bob.state().pipe(Effect.flip)
             expect(bobQuery).toMatchObject({
               _tag: "HostError",
@@ -321,6 +368,21 @@ describe("hosts core runtime", () => {
       expect(rec.settled.some((description) => description.startsWith("waitFor"))).toBe(
         true,
       )
+      expect(
+        rec.registrations.find((entry) => entry.hostId === "alice")?.host.meta,
+      ).toMatchObject({
+        viewport: { cols: 80, rows: 24 },
+        recording: false,
+        keypressOverlay: false,
+        pointerOverlay: false,
+      })
+      expect(
+        rec.registrations.find((entry) => entry.hostId === "bob")?.host.meta,
+      ).toEqual({
+        recording: false,
+        keypressOverlay: false,
+        pointerOverlay: false,
+      })
     }),
   )
 
@@ -345,7 +407,7 @@ describe("hosts core runtime", () => {
             Effect.sync(() => {
               setupSeen.push(config.preparedBy)
             }),
-          opencode: { command: fakeOpenCode },
+          opencode: { command: quietFakeOpenCode },
         },
         (ctx) =>
           Effect.gen(function* () {
@@ -361,6 +423,14 @@ describe("hosts core runtime", () => {
             yield* ctx.act({ host: "env", op: "heal" })
 
             yield* ctx.act({ host: "env", op: "stop", args: { host: "probe" } })
+            const stoppedQuery = yield* ctx.hosts.probe.recording
+              .finish()
+              .pipe(Effect.flip)
+            expect(stoppedQuery).toMatchObject({
+              _tag: "HostError",
+              host: "probe",
+              reason: "not-open",
+            })
             const rawAct = ctx.act as (action: unknown) => Effect.Effect<unknown, unknown>
             const refused = yield* rawAct({
               host: "env",
@@ -388,6 +458,76 @@ describe("hosts core runtime", () => {
       yield* Effect.promise(() =>
         rm(report.report.artifacts, { recursive: true, force: true }),
       )
+    }),
+  )
+
+  it.live("reports an unexpected host TUI exit as a run failure", () =>
+    Effect.gen(function* () {
+      const failure = yield* OpenCodeDriver.use(
+        {
+          hosts: { alice: tui() },
+          opencode: {
+            command: [...fakeOpenCode, "800", "no-llm-request", "crash"],
+          },
+        },
+        () => Effect.never,
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: 10_000,
+          orElse: () => Effect.die(new Error("host TUI exit was not reported")),
+        }),
+        Effect.flip,
+      )
+
+      expect(failure).toMatchObject({
+        _tag: "OpenCodeDriverError",
+        operation: "tui.exit",
+      })
+      expect(failure.message).toContain(
+        'OpenCode TUI "alice" exited with status 1',
+      )
+    }),
+  )
+
+  it.live("fails make + settle with the fatal UiTimeoutError guard", () =>
+    Effect.gen(function* () {
+      const failure = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const driver = yield* OpenCodeDriver.make({
+            hosts: { timeout: timeoutHost },
+            opencode: { command: quietFakeOpenCode },
+          })
+          const caught = yield* driver
+            .act({ host: "timeout", op: "state" })
+            .pipe(Effect.flip)
+          expect(caught).toBeInstanceOf(OpenCodeDriver.UiTimeoutError)
+          return yield* driver.settle().pipe(Effect.flip)
+        }),
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: 10_000,
+          orElse: () => Effect.die(new Error("fatal timeout guard did not fail settle")),
+        }),
+      )
+
+      expect(failure).toBeInstanceOf(OpenCodeDriver.UiTimeoutError)
+    }),
+  )
+
+  it.live("fails settlement when a normal LLM request is unanswered", () =>
+    Effect.gen(function* () {
+      const failure = yield* OpenCodeDriver.use(
+        {
+          hosts: { alice: tui() },
+          opencode: { command: fakeOpenCode },
+        },
+        () => Effect.sleep(100),
+      ).pipe(Effect.flip)
+
+      expect(failure).toMatchObject({
+        _tag: "LlmSettlementError",
+        unexpectedRequests: 1,
+      })
     }),
   )
 })

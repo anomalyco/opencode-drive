@@ -80,6 +80,8 @@ export const makeAct = Effect.fn("Hosts.makeAct")(function* (
         ? { host: action.host, op: action.op }
         : { host: action.host, op: action.op, args: action.args }
     const apply = guardTimeout(dispatch(action), options.onTimeout)
-    return semaphore.withPermit(options.recorder.step(recorded, apply))
+    return semaphore.withPermit(
+      Effect.suspend(() => options.recorder.step(recorded, apply)),
+    )
   }
 })

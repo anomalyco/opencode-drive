@@ -36,6 +36,7 @@
     "src/client",
     "src/driver",
     "src/frame",
+    "src/host",
     "src/instance",
     "src/llm",
     "src/log.ts",
