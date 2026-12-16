@@ -1,13 +1,14 @@
 import { describe, expectTypeOf, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
-import { OpenCodeDriver, tui } from "../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui } from "../../src/index.js"
 import type {
   EnvError,
   Host,
   HostError,
   HostNetwork,
   HostsContext,
+  LlmError,
   TuiError,
   TuiHost,
 } from "../../src/index.js"
@@ -60,6 +61,44 @@ describe("hosts core types", () => {
     expectTypeOf<"recording" extends keyof Ctx["hosts"]["alice"] ? true : false>().toEqualTypeOf<false>()
     expectTypeOf<Ctx["hosts"]["bob"]["recording"]["path"]>().toEqualTypeOf<string>()
     expectTypeOf<Ctx["hosts"]["bob"]["recording"]["timeline"]>().toEqualTypeOf<string>()
+  })
+
+  it("types the llm host respond args and queries", () => {
+    expectTypeOf(llm()["open"]).toEqualTypeOf<"auto">()
+    expectTypeOf(llm()["kind"]).toEqualTypeOf<"service">()
+    expectTypeOf(llm()["lifecycle"]).toEqualTypeOf<false>()
+    expectTypeOf(llm({ requestTimeout: 1, settlementTimeout: 2 })).toExtend<Host<any, any, any, any, "auto", any>>()
+    const check = (ctx: HostsContext<{ llm: ReturnType<typeof llm> }>) => {
+      expectTypeOf(
+        ctx.act({
+          host: "llm",
+          op: "respond",
+          args: { call: "llm#1", outputs: [Llm.text("hi")] },
+        }),
+      ).toExtend<Effect.Effect<void, LlmError | HostError>>()
+      expectTypeOf<Effect.Success<ReturnType<typeof ctx.hosts.llm.take>>["call"]>().toEqualTypeOf<string>()
+      expectTypeOf<Effect.Success<ReturnType<typeof ctx.hosts.llm.calls>>>().toExtend<ReadonlyArray<unknown>>()
+      ctx.hosts.llm.queue(Llm.text("hi"))
+      ctx.hosts.llm.send(Llm.text("hi"))
+      ctx.hosts.llm.serve(() => Stream.make(Llm.text("hi")))
+      ctx.hosts.llm.title(() => Effect.succeed("Title"))
+      ctx.hosts.llm.take()
+      ctx.hosts.llm.take("llm#1")
+      ctx.hosts.llm.respond("llm#1", [Llm.text("hi")])
+      // @ts-expect-error missing respond args
+      ctx.act({ host: "llm", op: "respond" })
+      // @ts-expect-error missing call
+      ctx.act({ host: "llm", op: "respond", args: { outputs: [] } })
+      // @ts-expect-error wrong call type
+      ctx.act({ host: "llm", op: "respond", args: { call: 1, outputs: [] } })
+      // @ts-expect-error outputs must be Llm outputs
+      ctx.act({ host: "llm", op: "respond", args: { call: "llm#1", outputs: ["nope"] } })
+      // @ts-expect-error outputs must be Llm outputs
+      ctx.hosts.llm.respond("llm#1", ["nope"])
+      // @ts-expect-error unknown llm op
+      ctx.act({ host: "llm", op: "queue", args: {} })
+    }
+    void check
   })
 
   it("types replies and helpers per host and op", () => {

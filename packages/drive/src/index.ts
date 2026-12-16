@@ -5,7 +5,7 @@ export * as OpenCodeDriver from "./driver/index.js"
 export * as Errors from "./script/errors.js"
 export * as Tool from "./tool/index.js"
 export { Frontend, Image, Terminal } from "./client/protocol.js"
-export { HostError, noopRecorder, tui } from "./host/index.js"
+export { HostError, llm, noopRecorder, tui } from "./host/index.js"
 export { LlmCallError } from "./driver/llm-controller.js"
 export type {
   Act,
@@ -28,6 +28,13 @@ export type {
   HostsError,
   HostsSettleError,
   LifecycleKeys,
+  LlmError,
+  LlmHelpers,
+  LlmHost,
+  LlmHostOptions,
+  LlmInstance,
+  LlmOps,
+  LlmQueries,
   ManualKeys,
   Observation,
   OpMap,

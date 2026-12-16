@@ -69,6 +69,11 @@ export interface Host<
   readonly open: Open
   readonly meta?: Record<string, unknown>
   readonly lifecycle: boolean
+  /**
+   * Ops recorded by the host itself as background steps (reserve/complete)
+   * rather than a foreground recorder step.
+   */
+  readonly backgroundOps?: ReadonlyArray<string>
   prepare?(ctx: PrepareContext): Effect.Effect<void>
   start(ctx: HostContext): Effect.Effect<Instance, HostError, Scope.Scope>
   act<K extends keyof Ops & string>(
