@@ -8,7 +8,7 @@ The generated manifest is the source of truth for the current state count. It co
 
 ## Prerequisites
 
-- [Bun](https://bun.sh/) 1.3 or newer.
+- [Bun](https://bun.sh/) 1.3.14 or newer.
 - A current local OpenCode v2 checkout with dependencies installed.
 
 ## Install
@@ -35,9 +35,9 @@ bun run dev
 
 Open the URL printed by `bun run dev`.
 
-Each revision is resolved to an immutable commit and captured from an isolated detached worktree. Set IDs are derived from the commit SHA, prior sets remain in the manifest, and rerunning the same commit/theme replaces only that set. Sets are ordered by commit time, so the newest commit is selected when the catalog opens.
+Each revision is resolved to an immutable commit and captured from an isolated detached worktree. Each capture invocation rebuilds `public/drive-captures.json` for the requested revisions and themes; set IDs come from the theme (or the commit SHA when no theme is given), with a commit-SHA prefix when multiple revisions are captured. The catalog opens the `opencode` set when present, otherwise the set covering the most screens.
 
-Prepared revision worktrees are cached under `.tmp/capture-worktrees`. Warm captures reuse the exact resolved commit and its installed dependencies; pass `--fresh` to deliberately rebuild the prepared checkout. Full capture groups scenarios by their declared LLM response mode and reuses one OpenCode process within each group. Frames are staged under `.tmp` and replace the revision directory only after every scenario succeeds.
+Prepared revision worktrees are cached under `.tmp/capture-worktrees`. Warm captures reuse the exact resolved commit and its installed dependencies; pass `--fresh` to deliberately rebuild the prepared checkout. Full capture runs the baseline and each lifecycle scenario in its own OpenCode Drive process, and captures multiple sets in separate worker processes (`--jobs`, default 3). Frames are staged under `.tmp/capture-staging` and replace variant directories only after every scenario succeeds.
 
 During scenario development, execute one registered flow without changing the authoritative manifest:
 
@@ -71,7 +71,7 @@ Repeated revisions and themes form a cross-product. Use `--theme default` to inc
 
 In the catalog:
 
-- Use the capture-set picker or press up/down to compare revisions and themes without losing the current screen.
+- Use the capture-set picker, or press Shift+Up/Down outside the viewer, to compare revisions and themes without losing the current screen.
 - In the viewer, press left/right to move through flow steps and up/down to switch capture sets.
 - Use **Copy ID** to copy the active flow state address, or the capture ID when browsing screens directly.
 - Open captures have stable `screen`, `flow`, and `set` URL parameters for sharing an exact catalog state.
@@ -111,7 +111,7 @@ bun run capture -- \
   --revision HEAD
 ```
 
-Commit local changes first: capture sets intentionally resolve Git commits and exclude an uncommitted working tree. In the catalog, `origin/v2` is the before set and `HEAD` is the after set; use the picker or up/down without losing the selected state.
+Commit local changes first: capture sets intentionally resolve Git commits and exclude an uncommitted working tree. In the catalog, `origin/v2` is the before set and `HEAD` is the after set; use the picker or Shift+Up/Down (or up/down in the viewer) without losing the selected state.
 
 Themes and checkout comparisons can be combined:
 
@@ -124,7 +124,7 @@ bun run capture -- \
   --theme rosepine
 ```
 
-Each capture set runs in an isolated OpenCode Drive instance. Independent sets capture concurrently, while states inside one set remain sequential so session-dependent states stay deterministic.
+Each capture set runs in an isolated OpenCode Drive process. Independent sets capture concurrently in separate worker processes up to `--jobs`, while states inside one set remain sequential so session-dependent states stay deterministic.
 
 ## Agent Workflow
 
@@ -139,7 +139,7 @@ Capture the OpenCode terminal catalog with these variants:
 - redesign: ~/code/opencode-redesign using the rosepine theme
 
 Run generation, typecheck, tests, and the production build. Start the local
-catalog and verify that left/right moves through flow steps while up/down changes variants.
+catalog and verify that in the viewer left/right moves through flow steps while up/down changes variants.
 Do not hand-edit generated frame files.
 ```
 
@@ -168,7 +168,7 @@ Capture writes:
 
 ```text
 public/drive-captures.json
-public/captures/<variant>/<screen>.frame.json
+public/captures/<set-id>/<screen>.frame.json
 ```
 
 Generation reads those files and writes:
@@ -224,7 +224,7 @@ The target OpenCode checkout predates the simulation protocol change. Fetch and 
 
 ### Capture times out waiting for text
 
-OpenCode UI copy changed. Read the current v2 TUI source, update the exact wait marker in `scripts/capture-opencode-drive.ts`, and rerun the whole capture. Do not weaken waits with arbitrary sleeps.
+OpenCode UI copy changed. Read the current v2 TUI source, update the exact wait marker in the scenario under `scenarios/` (or the baseline in `scripts/capture-opencode-drive.ts`), and rerun the whole capture. Do not weaken waits with arbitrary sleeps.
 
 ### A theme does not appear
 

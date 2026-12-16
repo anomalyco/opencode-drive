@@ -10,20 +10,20 @@ Minimize authoritative three-theme capture wall time without sharing OpenCode dr
 bun run bench:capture-matrix
 ```
 
-Primary metric: `capture_matrix_total_ms`. Correctness requires identical ordered screen coverage for Opencode, Tokyo Night, and Everforest before publication.
+Primary metric: `capture_matrix_total_ms`. Correctness requires identical ordered screen coverage for Opencode, Tokyo Night, and Everforest before publication. The default run uses revision `HEAD` and a sibling `opencode` checkout; pass `<revision> <opencode>` after `--` to target another checkout.
 
 ## Baseline
 
 - Sequential three-theme capture: 465,542 ms
-- Output: 65 screens per theme, 195 frames total
+- Output: 65 screens per theme, 195 frames total at the time of this baseline (current manifest: 76 screens per theme, 228 frames total)
 
 ## Experiment 1: Process-Isolated Theme Workers
 
 Hypothesis: theme captures can run concurrently when each owns a separate Bun process and `OpenCodeDriver` lifecycle. Earlier in-process concurrency was discarded because LLM and permission timing became nondeterministic.
 
-The coordinator now starts up to three theme workers, collects their staged outputs in requested order, and publishes only after every worker succeeds. A failed worker leaves the existing public manifest untouched.
+The coordinator starts up to `--jobs` theme workers (3 in the benchmark), collects their staged outputs in requested order, and publishes only after every worker succeeds. A failed worker leaves the existing public manifest untouched.
 
-Final clean parallel run: 170,584 ms, a 2.73x speedup over the 465,509 ms sequential control. The first publication attempts exposed aggregation contract bugs; both were caught by generation validation and fixed before deployment. The final run captured and generated all 65 screens for each theme successfully.
+Final clean parallel run: 170,584 ms, a 2.73x speedup over the 465,542 ms sequential control. The first publication attempts exposed aggregation contract bugs; both were caught by generation validation and fixed before deployment. At the time of the experiment, the final run captured and generated all 65 screens for each theme successfully.
 
 ## Dead Ends
 

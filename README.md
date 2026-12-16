@@ -5,7 +5,7 @@ This monorepo contains the public `opencode-drive` package and its private OpenC
 - [`packages/drive`](packages/drive): drive isolated OpenCode TUIs and the Rune desktop with scripted hosts, simulated LLMs and tools, recordings, and replay-v1 runs.
 - [`apps/catalog`](apps/catalog): capture and browse deterministic OpenCode UI flows.
 
-OpenCode Drive v3 is script-only. A script is a default-exported `OpenCodeDriver.use` Effect that declares `hosts` up front and drives them with typed helpers, queries, and the raw `act({ host, op, args })` action:
+OpenCode Drive v3 is script-only. A script is a default-exported `OpenCodeDriver.use` Effect that declares `hosts` up front and drives them with typed helpers, queries, and the raw `act({ host, op, args })` action. The OpenCode checkout or command comes from the script's `opencode: { dev | command }` option; the CLI takes no target flags:
 
 ```ts
 import { Effect } from "effect"
@@ -31,7 +31,7 @@ opencode-drive check ./drive.ts
 opencode-drive script init ./drive.ts
 ```
 
-Every run writes a `replay-v1` document (steps, per-host observations, screenshots, and masked screen hashes) by default and returns its path on `RunReport.replay`.
+By default every run records a `replay-v1` document under `<media>/replay/` and reports its absolute path on `RunReport.replay` (`OpenCodeDriver.useReport` returns `{ value, report }`; `OpenCodeDriver.make` exposes `settle()`). Pass `replay: false` to opt out. A replay contains the observed `hosts`, a `boot` observation, `steps`, and an `outcome`: each foreground `act` is a step with observations of every live surface host, while LLM answers and tool callbacks are background steps. Terminal observations carry `screenHash` values with volatile text (spinners, durations, clocks, timestamps, and ids) masked; content-addressed `frames/` and `shots/` files hold terminal frames and screenshots. Successful `waitFor`, `getElement`, `getNode`, and `screenshot` queries settle the current step (`settled: true`) and record `meta.waits`. Inspect `shots/` directly or decode `replay.json` with `decodeReplay` from `opencode-drive/replay`; a replay-tree viewer is a separate consumer that builds trees from `*/replay/replay.json` (this repository writes the format and does not ship a viewer command).
 
 ```bash
 bun install
