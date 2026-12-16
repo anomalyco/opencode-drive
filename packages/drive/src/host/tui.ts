@@ -307,12 +307,8 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
     stop: (i) =>
       Effect.gen(function* () {
         yield* i.beginStop()
-        if (i.recording !== undefined)
-          yield* i.recording.finish().pipe(
-            Effect.catchCause((cause) =>
-              Effect.logError("OpenCode TUI recording finalization failed", cause),
-            ),
-          )
+        // Closing the scope flushes the timeline before the socket and process;
+        // settlement exports the MP4 outside the foreground act lock.
         yield* i.close()
       }),
     queries: (i: TuiInstance, ctx: QueryContext) => {
