@@ -98,6 +98,8 @@ export interface Controller {
   readonly controls: StaticControls
   readonly configure: (config: OpenCodeConfig) => void
   readonly names: ReadonlySet<string>
+  /** Pending static tool calls that have not settled yet. */
+  readonly pending: () => ReadonlyArray<{ readonly tool: Name; readonly id: string }>
 }
 
 export function composeSetup(
@@ -130,6 +132,10 @@ export const make = Effect.fn("ToolController.make")(function* (configuration?: 
   const controlledCalls: {
     [Tool in Name]?: ControlledCallsFor<Tool>
   } = {}
+  const controlledStates: Array<{
+    readonly tool: Name
+    readonly pending: () => ReadonlyArray<string>
+  }> = []
   const add = (name: string, definition: Definition) => {
     if (definitions.has(name)) throw new Error(`tool handler already registered: ${name}`)
     definitions.set(name, definition)
@@ -222,6 +228,7 @@ export const make = Effect.fn("ToolController.make")(function* (configuration?: 
           const controlled = makeControlledHandler<ShellInput, ShellResult>("shell")
           handle("shell", controlled.handler)
           controlledCalls.shell = controlled.calls
+          controlledStates.push({ tool: "shell", pending: controlled.pending })
           closeControls.push(controlled.close)
           break
         }
@@ -229,6 +236,7 @@ export const make = Effect.fn("ToolController.make")(function* (configuration?: 
           const controlled = makeControlledHandler<WebFetchInput, WebFetchResult>("webfetch")
           handle("webfetch", controlled.handler)
           controlledCalls.webfetch = controlled.calls
+          controlledStates.push({ tool: "webfetch", pending: controlled.pending })
           closeControls.push(controlled.close)
           break
         }
@@ -236,6 +244,7 @@ export const make = Effect.fn("ToolController.make")(function* (configuration?: 
           const controlled = makeControlledHandler<WebSearchInput, WebSearchResult>("websearch")
           handle("websearch", controlled.handler)
           controlledCalls.websearch = controlled.calls
+          controlledStates.push({ tool: "websearch", pending: controlled.pending })
           closeControls.push(controlled.close)
           break
         }
@@ -243,6 +252,7 @@ export const make = Effect.fn("ToolController.make")(function* (configuration?: 
           const controlled = makeControlledHandler<WriteInput, WriteResult>("write")
           handle("write", controlled.handler)
           controlledCalls.write = controlled.calls
+          controlledStates.push({ tool: "write", pending: controlled.pending })
           closeControls.push(controlled.close)
           break
         }
@@ -262,8 +272,18 @@ export const make = Effect.fn("ToolController.make")(function* (configuration?: 
       : Effect.succeed(calls)
   }
   const controls: StaticControls = { control }
+  const pending = () =>
+    controlledStates.flatMap((state) =>
+      state.pending().map((id) => ({ tool: state.tool, id })),
+    )
   if (definitions.size === 0)
-    return { enabled: false, controls, configure() {}, names: new Set() } satisfies Controller
+    return {
+      enabled: false,
+      controls,
+      configure() {},
+      names: new Set(),
+      pending,
+    } satisfies Controller
 
   const token = crypto.randomUUID()
   const indexes = new Map<string, number>()
@@ -333,6 +353,7 @@ export const make = Effect.fn("ToolController.make")(function* (configuration?: 
     enabled: true,
     controls,
     names: new Set(definitions.keys()),
+    pending,
     configure(config) {
       const current = config.plugins
       if (current !== undefined && !Array.isArray(current))
@@ -352,6 +373,7 @@ function makeControlledHandler<Input, Output>(name: Name): {
   readonly calls: ControlledCalls<Input, Output>
   readonly handler: Handler<Input, Output>
   readonly close: Effect.Effect<void>
+  readonly pending: () => ReadonlyArray<string>
 } {
   type Call = ControlledCall<Input, Output>
   type Waiter = {
@@ -363,6 +385,7 @@ function makeControlledHandler<Input, Output>(name: Name): {
   type Active = {
     readonly call: Call
     claimed: boolean
+    readonly isPending: () => boolean
     readonly interrupt: (reason: Interruption) => void
   }
 
@@ -514,6 +537,7 @@ function makeControlledHandler<Input, Output>(name: Name): {
       const record: Active = {
         call,
         claimed: false,
+        isPending: () => state === "pending",
         interrupt: (reason) => {
           if (state !== "pending") return
           state = reason
@@ -544,7 +568,17 @@ function makeControlledHandler<Input, Output>(name: Name): {
     for (const record of records.values()) record.interrupt("controller-closed")
   })
 
-  return { calls: { take }, handler, close }
+  const list: ControlledCalls<Input, Output>["calls"] = () =>
+    Effect.succeed(
+      Array.from(records.values())
+        .filter((record) => record.isPending() && !record.claimed)
+        .map((record) => ({ id: record.call.id, input: record.call.input })),
+    )
+  const pending = () =>
+    Array.from(records.values())
+      .filter((record) => record.isPending())
+      .map((record) => record.call.id)
+  return { calls: { take, calls: list }, handler, close, pending }
 }
 
 function execute(

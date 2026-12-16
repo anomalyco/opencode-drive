@@ -49,6 +49,7 @@ export interface Controller {
 
 type Waiter = {
   readonly callID?: string
+  readonly name?: string
   readonly resume: (effect: Effect.Effect<Invocation, LifecycleError>) => void
   delivered?: Active
 }
@@ -160,11 +161,25 @@ export const make = Effect.fn("ToolProducer.make")(function* (
 
   const deliver = (record: Active) => {
     const callID = record.call.context.id
-    const exact = waiters.findIndex((waiter) => waiter.callID === callID)
+    const matchesName = (waiter: Waiter) =>
+      waiter.name === undefined || waiter.name === record.call.name
+    const exact = waiters.findIndex(
+      (waiter) => waiter.callID === callID && matchesName(waiter),
+    )
+    const named = waiters.findIndex(
+      (waiter) =>
+        waiter.callID === undefined && waiter.name === record.call.name,
+    )
+    const generic = waiters.findIndex(
+      (waiter) =>
+        waiter.callID === undefined && waiter.name === undefined,
+    )
     const index =
       exact >= 0
         ? exact
-        : waiters.findIndex((waiter) => waiter.callID === undefined)
+        : named >= 0
+          ? named
+          : generic
     if (index < 0) {
       record.claimed = false
       return
@@ -707,90 +722,123 @@ export const make = Effect.fn("ToolProducer.make")(function* (
       return undefined
     })
 
-  function take(): Effect.Effect<Invocation, LifecycleError>
-  function take(callID: string): Effect.Effect<Invocation, LifecycleError>
-  function take(callID?: string): Effect.Effect<Invocation, LifecycleError> {
-    const decoded: Effect.Effect<string | undefined, LifecycleError> =
-      callID === undefined
-        ? Effect.succeed(undefined)
-        : decodeCallID(callID).pipe(
+  const takeInternal = Effect.fn("ToolProducer.take")(function* (
+    filter: { readonly callID?: string; readonly name?: string },
+  ) {
+    const callID =
+      filter.callID === undefined
+        ? undefined
+        : yield* decodeCallID(filter.callID).pipe(
             Effect.mapError((error) =>
               lifecycleError("take", "rejected", error.message),
             ),
           )
-    return decoded.pipe(
-      Effect.flatMap((callID) =>
-        Effect.callback<Invocation, LifecycleError>((resume) => {
-          if (closed || settled) {
-            resume(
-              Effect.fail(
-                lifecycleError(
-                  "take",
-                  "controller-closed",
-                  settled ? "dynamic tool controller is settled" : "dynamic tool controller is closed",
-                  callID,
-                ),
-              ),
-            )
-            return undefined
-          }
+    const name = filter.name
+    return yield* Effect.callback<Invocation, LifecycleError>((resume) => {
+      if (closed || settled) {
+        resume(
+          Effect.fail(
+            lifecycleError(
+              "take",
+              "controller-closed",
+              settled ? "dynamic tool controller is settled" : "dynamic tool controller is closed",
+              callID,
+            ),
+          ),
+        )
+        return undefined
+      }
+      if (
+        callID !== undefined &&
+        (Array.from(records.values()).some(
+          (record) =>
+            record.call.context.id === callID && record.claimed,
+        ) ||
+          waiters.some((waiter) => waiter.callID === callID))
+      ) {
+        resume(
+          Effect.fail(
+            lifecycleError(
+              "take",
+              "already-claimed",
+              `dynamic tool call is already claimed: ${callID}`,
+              callID,
+            ),
+          ),
+        )
+        return undefined
+      }
+      let record = Array.from(records.values()).find(
+        (candidate) =>
+          !candidate.claimed &&
+          (callID === undefined ||
+            candidate.call.context.id === callID) &&
+          (name === undefined || candidate.call.name === name),
+      )
+      if (record !== undefined) {
+        record.claimed = true
+        resume(Effect.succeed(record.call))
+        if (record.state === "cancelled") records.delete(record.call.id)
+        return Effect.sync(() => {
           if (
-            callID !== undefined &&
-            (Array.from(records.values()).some(
-              (record) =>
-                record.call.context.id === callID && record.claimed,
-            ) ||
-              waiters.some((waiter) => waiter.callID === callID))
+            record !== undefined &&
+            records.get(record.call.id) === record
           ) {
-            resume(
-              Effect.fail(
-                lifecycleError(
-                  "take",
-                  "already-claimed",
-                  `dynamic tool call is already claimed: ${callID}`,
-                  callID,
-                ),
-              ),
-            )
-            return undefined
+            record.claimed = false
+            deliver(record)
           }
-          let record = Array.from(records.values()).find(
-            (candidate) =>
-              !candidate.claimed &&
-              (callID === undefined ||
-                candidate.call.context.id === callID),
-          )
-          if (record !== undefined) {
-            record.claimed = true
-            resume(Effect.succeed(record.call))
-            if (record.state === "cancelled") records.delete(record.call.id)
-            return Effect.sync(() => {
-              if (
-                record !== undefined &&
-                records.get(record.call.id) === record
-              ) {
-                record.claimed = false
-                deliver(record)
-              }
-            })
+        })
+      }
+      const waiter: Waiter = {
+        ...(callID === undefined ? {} : { callID }),
+        ...(name === undefined ? {} : { name }),
+        resume,
+      }
+      waiters.push(waiter)
+      return Effect.sync(() => {
+        const index = waiters.indexOf(waiter)
+        if (index >= 0) waiters.splice(index, 1)
+        else if (waiter.delivered !== undefined) {
+          record = waiter.delivered
+          if (records.get(record.call.id) === record) {
+            record.claimed = false
+            deliver(record)
           }
-          const waiter: Waiter = { callID, resume }
-          waiters.push(waiter)
-          return Effect.sync(() => {
-            const index = waiters.indexOf(waiter)
-            if (index >= 0) waiters.splice(index, 1)
-            else if (waiter.delivered !== undefined) {
-              record = waiter.delivered
-              if (records.get(record.call.id) === record) {
-                record.claimed = false
-                deliver(record)
-              }
-            }
-          })
-        }),
-      ),
+        }
+      })
+    })
+  })
+  function take(): Effect.Effect<Invocation, LifecycleError>
+  function take(callID: string): Effect.Effect<Invocation, LifecycleError>
+  function take(callID?: string): Effect.Effect<Invocation, LifecycleError> {
+    return takeInternal(callID === undefined ? {} : { callID })
+  }
+  function takeFor(name: string): Effect.Effect<Invocation, LifecycleError>
+  function takeFor(name: string, callID: string): Effect.Effect<Invocation, LifecycleError>
+  function takeFor(name: string, callID?: string): Effect.Effect<Invocation, LifecycleError> {
+    return takeInternal(
+      callID === undefined ? { name } : { name, callID },
     )
   }
+  const calls = (name?: string): Effect.Effect<ReadonlyArray<{
+    readonly id: string
+    readonly name: string
+    readonly input: Invocation["input"]
+  }>> =>
+    Effect.succeed(
+      Array.from(records.values())
+        .filter(
+          (record) =>
+            record.state === "pending" &&
+            !record.claimed &&
+            (name === undefined || record.call.name === name),
+        )
+        .map((record) => ({
+          id: record.call.context.id,
+          name: record.call.name,
+          input: record.call.input,
+        })),
+    )
 
   const endGeneration = lifecycle.withPermit(
     Effect.gen(function* () {
@@ -944,7 +992,7 @@ export const make = Effect.fn("ToolProducer.make")(function* (
   yield* Effect.addFinalizer(() => shutdown)
 
   return {
-    controls: { attach, take },
+    controls: { attach, take, takeFor, calls },
     connect,
     connectFrom,
     endGeneration,
