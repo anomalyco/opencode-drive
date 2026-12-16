@@ -36,6 +36,7 @@ import * as ToolController from "../tool/controller.js"
 import type * as Tool from "../tool/index.js"
 import { guardTimeout, makeAct } from "../host/act.js"
 import { makeEnvironment } from "../host/env.js"
+import { isLlmHost, llmOptionsOf } from "../host/llm.js"
 import {
   noopRecorder,
   type Host,
@@ -180,6 +181,19 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
     const entries = Object.entries(options.hosts) as Array<
       [string, Host<any, any, any, any, any, any>]
     >
+    const llmHosts = entries.filter(([, host]) => isLlmHost(host))
+    if (llmHosts.length > 1)
+      return yield* Effect.fail(
+        error("hosts", "only one llm() host may be declared per run"),
+      )
+    const llmHost = llmHosts[0]
+    const llmOptions =
+      options.llm === undefined && llmHost === undefined
+        ? undefined
+        : {
+            ...options.llm,
+            ...(llmHost === undefined ? {} : llmOptionsOf(llmHost[1])),
+          }
     const toolController = yield* ToolController.make(options.tools)
     const project = yield* OpenCodeProject.make({
       project: options.project,
@@ -211,7 +225,7 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
       launch: "manual",
       artifactsRetained: options.keepArtifacts ?? false,
       compatibility: target.compatibility,
-      ...(options.llm === undefined ? {} : { llm: options.llm }),
+      ...(llmOptions === undefined ? {} : { llm: llmOptions }),
     })
     const recorder = options.recorder ?? noopRecorder
     const operationFailure = yield* Deferred.make<

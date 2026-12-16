@@ -287,6 +287,18 @@ const backend = role === "client" ? undefined : Bun.serve({
               },
             }),
           )
+        if (process.argv.includes("two-llm-requests"))
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "llm.request",
+              params: {
+                id: "ex_mock_2",
+                url: "https://api.openai.com/v1/chat/completions",
+                body: {},
+              },
+            }),
+          )
         if (process.argv.includes("exit-after-attach")) exitAfterAttach.resolve()
       }
     },
