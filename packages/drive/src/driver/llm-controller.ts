@@ -189,6 +189,7 @@ export const make = Effect.fn("LlmController.make")(function* (
   const lock = yield* Semaphore.make(1)
   const changeSignal = yield* Ref.make(yield* Deferred.make<void>())
   const listenerEvents = yield* Queue.unbounded<ListenerEvent>()
+  const listenerDispatcher = yield* Ref.make<number | undefined>(undefined)
   const listenersRef = yield* Ref.make<ReadonlyArray<Listener>>([])
   const failureSignal = yield* Deferred.make<never, LlmControllerError>()
   const tasks = yield* FiberSet.make<void, never>()
@@ -231,6 +232,10 @@ export const make = Effect.fn("LlmController.make")(function* (
         })
 
   const flushListeners = Effect.gen(function* () {
+    // A listener calling send/respond runs on the dispatcher fiber itself;
+    // waiting for a barrier queued behind its own event would deadlock.
+    if ((yield* Ref.get(listenerDispatcher)) === (yield* Effect.fiberId))
+      return
     const done = yield* Deferred.make<void>()
     const offered = yield* Queue.offer(listenerEvents, {
       _tag: "Barrier",
@@ -277,29 +282,30 @@ export const make = Effect.fn("LlmController.make")(function* (
     if (event.listeners.length === 0) return Effect.void
     return Effect.forEach(
       event.listeners,
-      (listener) => {
-        const callback =
+      (listener) =>
+        Effect.suspend(() =>
           event._tag === "Started"
             ? listener.started(event.call)
-            : listener.finished(event.call, event.result)
-        return callback.pipe(
+            : listener.finished(event.call, event.result),
+        ).pipe(
           Effect.catchCause((cause) =>
             lock
               .withPermit(recordFailureLocked(causeError("listen", cause)))
               .pipe(Effect.asVoid),
           ),
-        )
-      },
+        ),
       { discard: true },
     )
   }
 
-  yield* FiberSet.run(
-    tasks,
-    Effect.forever(
+  // The listener dispatcher has its own lifetime: settlement failures clear
+  // job tasks, but must not kill the queue that reports listener failures.
+  yield* Effect.gen(function* () {
+    yield* Ref.set(listenerDispatcher, yield* Effect.fiberId)
+    yield* Effect.forever(
       Effect.flatMap(Queue.take(listenerEvents), dispatchListenerEvent),
-    ),
-  )
+    )
+  }).pipe(Effect.forkIn(parentScope))
 
   const completeNormal = Effect.fn("LlmController.completeNormal")(function* (
     job: NormalJob,
@@ -447,8 +453,12 @@ export const make = Effect.fn("LlmController.make")(function* (
 
   const recordRouterFailure = (cause: Cause.Cause<Schema.SchemaError>) =>
     lock.withPermit(
-      recordFailureLocked(causeError("route requests", cause)),
-    ).pipe(Effect.asVoid)
+      Effect.gen(function* () {
+        const current = yield* Ref.get(state)
+        if (current.failure !== undefined || current.settled) return
+        yield* recordFailureLocked(causeError("route requests", cause))
+      }),
+    )
 
   const attach = Effect.fn("LlmController.attach")(function* (
     backend: BackendConnection,
@@ -693,7 +703,7 @@ export const make = Effect.fn("LlmController.make")(function* (
       Effect.gen(function* () {
         const current = yield* Ref.get(state)
         const settlement = LlmState.inspectSettlement(current)
-        if (LlmState.Settlement.$is("Done")(settlement))
+        if (!LlmState.Settlement.$is("Wait")(settlement))
           yield* Ref.set(state, LlmState.markSettled(current))
         const waiter = yield* Ref.get(changeSignal)
         return { settlement, waiter }
@@ -747,6 +757,8 @@ export const make = Effect.fn("LlmController.make")(function* (
     yield* Effect.gen(function* () {
       yield* awaitSettlement()
       yield* flushListeners
+      // A listener may have recorded a failure while flushing.
+      yield* awaitSettlement()
     }).pipe(
       Effect.timeoutOrElse({
         duration: settlementTimeout,

@@ -305,6 +305,7 @@ export const startCall = (
       ...state,
       requests: state.requests.filter((candidate) => candidate !== request),
       activeNormal: [...state.activeNormal, completion],
+      requestIndex: state.requestIndex + 1,
     },
     {
       request,

@@ -6,6 +6,7 @@ export * as Errors from "./script/errors.js"
 export * as Tool from "./tool/index.js"
 export { Frontend, Image, Terminal } from "./client/protocol.js"
 export { HostError, noopRecorder, tui } from "./host/index.js"
+export { LlmCallError } from "./driver/llm-controller.js"
 export type {
   Act,
   ArgsField,
@@ -24,6 +25,7 @@ export type {
   Hosts,
   HostsContext,
   HostsDriver,
+  HostsError,
   HostsSettleError,
   LifecycleKeys,
   ManualKeys,
