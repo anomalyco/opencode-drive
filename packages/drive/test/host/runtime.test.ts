@@ -1,0 +1,393 @@
+import { readFile, rm } from "node:fs/promises"
+import { resolve } from "node:path"
+import { describe, expect, it } from "@effect/vitest"
+import { Effect } from "effect"
+import { OpenCodeDriver, tui } from "../../src/index.js"
+import type {
+  Host,
+  HostError,
+  RecordedAction,
+  StepRecorder,
+} from "../../src/index.js"
+import type { Terminal } from "../../src/client/protocol.js"
+
+const fakeOpenCode = [
+  process.execPath,
+  resolve("test", "fixtures", "fake-opencode.ts"),
+]
+
+function makeTestRecorder() {
+  const actions: RecordedAction[] = []
+  const registered: string[] = []
+  const unregistered: string[] = []
+  const settled: string[] = []
+  const recorder: StepRecorder = {
+    register: (hostId) =>
+      Effect.sync(() => {
+        registered.push(hostId)
+      }),
+    unregister: (hostId) =>
+      Effect.sync(() => {
+        unregistered.push(hostId)
+      }),
+    step: (action, apply) => {
+      actions.push(action)
+      return apply
+    },
+    reserve: () => Effect.succeed({ index: actions.length }),
+    complete: () => Effect.void,
+    settled: (description) =>
+      Effect.sync(() => {
+        settled.push(description)
+      }),
+    event: () => Effect.void,
+  }
+  return { recorder, actions, registered, unregistered, settled }
+}
+
+const frameText = (frame: Terminal.CapturedFrame) =>
+  frame.lines.map((line) => line.spans.map((span) => span.text).join("")).join("\n")
+
+type ProbeOps = {
+  readonly ping: { readonly args: { readonly value: string }; readonly reply: string }
+}
+type ProbeQueries = { readonly value: () => Effect.Effect<string> }
+type ProbeHelpers = {
+  ping(value: string): Effect.Effect<string, HostError>
+}
+type ProbeInstance = { readonly recordingPath: string }
+
+function probeHost(options: {
+  readonly recording?: boolean
+  readonly prepare?: (ctx: {
+    readonly config: Record<string, unknown>
+    readonly hostId: string
+  }) => Effect.Effect<void>
+} = {}): Host<ProbeInstance, ProbeOps, ProbeQueries, ProbeHelpers, "auto"> & {
+  readonly surface: "terminal"
+  readonly lifecycle: true
+} {
+  function act<K extends keyof ProbeOps & string>(
+    _instance: ProbeInstance,
+    op: K,
+    args: ProbeOps[K]["args"],
+  ): Effect.Effect<ProbeOps[K]["reply"]> {
+    if (op === "ping")
+      return Effect.succeed((args as ProbeOps["ping"]["args"]).value) as Effect.Effect<
+        ProbeOps[K]["reply"]
+      >
+    return Effect.die(new Error(`unknown probe op ${op}`))
+  }
+  return {
+    kind: "probe",
+    surface: "terminal",
+    open: "auto",
+    lifecycle: true,
+    ...(options.prepare === undefined ? {} : { prepare: options.prepare }),
+    start: (ctx) =>
+      Effect.sync(() => {
+        if (options.recording === true)
+          ctx.addRecording({
+            path: "/tmp/opencode-drive-probe.mp4",
+            timeline: "/tmp/opencode-drive-probe.jsonl",
+            finish: () => Effect.succeed("/tmp/opencode-drive-probe.mp4"),
+          })
+        return { recordingPath: "/tmp/opencode-drive-probe.mp4" }
+      }),
+    act,
+    stop: () => Effect.void,
+    queries: () => ({ value: () => Effect.succeed("ok") }),
+    helpers: (bound) => ({
+      ping: (value) => bound("ping", { value }),
+    }),
+  }
+}
+
+type EmptyOps = Record<never, never>
+const idleHost: Host<unknown, EmptyOps, Record<never, never>, Record<never, never>> = {
+  kind: "service",
+  open: "auto",
+  lifecycle: false,
+  start: () => Effect.succeed(undefined),
+  act: () => Effect.die(new Error("idle host has no ops")),
+  stop: () => Effect.void,
+  queries: () => ({}),
+  helpers: () => ({}),
+}
+
+describe("hosts core runtime", () => {
+  it.live("routes acts to the right TUI and manages host and server lifecycle", () =>
+    Effect.gen(function* () {
+      const rec = makeTestRecorder()
+      const report = yield* OpenCodeDriver.useReport(
+        {
+          hosts: {
+            alice: tui({ viewport: { cols: 80, rows: 24 } }),
+            bob: tui({ open: "manual" }),
+          },
+          recorder: rec.recorder,
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            const bobQuery = yield* ctx.hosts.bob.state().pipe(Effect.flip)
+            expect(bobQuery).toMatchObject({
+              _tag: "HostError",
+              host: "bob",
+              reason: "not-open",
+            })
+            const bobAct = yield* ctx.hosts.bob
+              .submit("no")
+              .pipe(Effect.flip)
+            expect(bobAct).toMatchObject({
+              _tag: "HostError",
+              host: "bob",
+              reason: "not-open",
+            })
+
+            expect((yield* ctx.hosts.alice.state()).focused.editor).toBe(true)
+            yield* ctx.hosts.alice.submit("hello alice")
+            yield* ctx.hosts.alice.waitFor("hello alice")
+            const aliceFrame = yield* ctx.hosts.alice.capture()
+            expect(frameText(aliceFrame)).toContain("hello alice")
+            expect(frameText(aliceFrame)).toContain("alice")
+            expect(
+              (ctx.hosts.alice as unknown as { recording?: unknown }).recording,
+            ).toBeUndefined()
+
+            yield* ctx.act({ host: "env", op: "start", args: { host: "bob" } })
+            const already = yield* ctx.act({
+              host: "env",
+              op: "start",
+              args: { host: "bob" },
+            }).pipe(Effect.flip)
+            expect(already).toMatchObject({
+              _tag: "HostError",
+              host: "bob",
+              reason: "already-open",
+            })
+            const bobFrame = yield* ctx.hosts.bob.capture()
+            expect(frameText(bobFrame)).toContain("bob")
+            expect(frameText(bobFrame)).not.toContain("hello alice")
+
+            yield* ctx.hosts.bob.submit("hello bob")
+            yield* ctx.hosts.bob.waitFor("hello bob")
+            expect(frameText(yield* ctx.hosts.bob.capture())).toContain("hello bob")
+            expect(frameText(yield* ctx.hosts.alice.capture())).not.toContain(
+              "hello bob",
+            )
+
+            yield* ctx.act({ host: "bob", op: "click", args: { target: 1 } })
+            const missingClick = yield* ctx.act({
+              host: "bob",
+              op: "click",
+              args: { target: 99 },
+            }).pipe(Effect.flip)
+            expect(missingClick).toMatchObject({
+              _tag: "UiWaitTimeoutError",
+              operation: "click",
+            })
+
+            const rawAct = ctx.act as (action: unknown) => Effect.Effect<unknown, unknown>
+            const autoStart = yield* rawAct({
+              host: "env",
+              op: "start",
+              args: { host: "alice" },
+            }).pipe(Effect.flip)
+            expect(autoStart).toMatchObject({
+              _tag: "HostError",
+              host: "alice",
+              reason: "not-lifecycle",
+            })
+            const cutWithoutNetwork = yield* ctx.act({ host: "env", op: "cut" }).pipe(
+              Effect.flip,
+            )
+            expect(cutWithoutNetwork).toMatchObject({
+              _tag: "OpenCodeDriverError",
+              message: "network chaos requires the driver's network option",
+            })
+
+            yield* ctx.act({ host: "env", op: "stop", args: { host: "bob" } })
+            expect(
+              yield* ctx.hosts.bob.submit("stopped").pipe(Effect.flip),
+            ).toMatchObject({
+              _tag: "HostError",
+              host: "bob",
+              reason: "not-open",
+            })
+            expect(
+              yield* ctx.hosts.bob.capture().pipe(Effect.flip),
+            ).toMatchObject({
+              _tag: "HostError",
+              host: "bob",
+              reason: "not-open",
+            })
+            expect(
+              yield* ctx.act({
+                host: "env",
+                op: "stop",
+                args: { host: "bob" },
+              }).pipe(Effect.flip),
+            ).toMatchObject({
+              _tag: "HostError",
+              host: "bob",
+              reason: "not-open",
+            })
+
+            yield* ctx.act({ host: "env", op: "start", args: { host: "bob" } })
+            yield* ctx.hosts.bob.submit("after restart")
+            yield* ctx.hosts.bob.waitFor("after restart")
+            expect(frameText(yield* ctx.hosts.bob.capture())).toContain("after restart")
+            yield* ctx.act({ host: "env", op: "stop", args: { host: "bob" } })
+
+            yield* ctx.act({ host: "env", op: "stop", args: { host: "server" } })
+            expect(
+              yield* ctx.act({
+                host: "env",
+                op: "stop",
+                args: { host: "server" },
+              }).pipe(Effect.flip),
+            ).toMatchObject({
+              _tag: "HostError",
+              host: "server",
+              reason: "not-open",
+            })
+            expect(frameText(yield* ctx.hosts.alice.capture())).toContain("hello alice")
+
+            yield* ctx.act({ host: "env", op: "start", args: { host: "server" } })
+            expect(
+              yield* ctx.act({
+                host: "env",
+                op: "start",
+                args: { host: "server" },
+              }).pipe(Effect.flip),
+            ).toMatchObject({
+              _tag: "HostError",
+              host: "server",
+              reason: "already-open",
+            })
+            yield* ctx.act({ host: "env", op: "restart", args: { host: "server" } })
+
+            yield* ctx.act({ host: "env", op: "stop", args: { host: "alice" } })
+            expect(
+              yield* ctx.hosts.alice.state().pipe(Effect.flip),
+            ).toMatchObject({
+              _tag: "HostError",
+              host: "alice",
+              reason: "not-open",
+            })
+          }),
+      )
+
+      expect(report.report.recordings).toEqual([])
+      expect(rec.actions.filter((action) => action.op === "submit")).toEqual([
+        { host: "bob", op: "submit", args: { text: "no" } },
+        { host: "alice", op: "submit", args: { text: "hello alice" } },
+        { host: "bob", op: "submit", args: { text: "hello bob" } },
+        { host: "bob", op: "submit", args: { text: "stopped" } },
+        { host: "bob", op: "submit", args: { text: "after restart" } },
+      ])
+      expect(
+        rec.actions.some(
+          (action) => action.op === "type" || action.op === "enter",
+        ),
+      ).toBe(false)
+      expect(
+        rec.actions
+          .filter((action) => action.host === "env")
+          .map((action) => ({
+            op: action.op,
+            host: (action.args as { readonly host?: string } | undefined)?.host,
+          })),
+      ).toEqual([
+        { op: "start", host: "bob" },
+        { op: "start", host: "bob" },
+        { op: "start", host: "alice" },
+        { op: "cut", host: undefined },
+        { op: "stop", host: "bob" },
+        { op: "stop", host: "bob" },
+        { op: "start", host: "bob" },
+        { op: "stop", host: "bob" },
+        { op: "stop", host: "server" },
+        { op: "stop", host: "server" },
+        { op: "start", host: "server" },
+        { op: "start", host: "server" },
+        { op: "restart", host: "server" },
+        { op: "stop", host: "alice" },
+      ])
+      expect(rec.registered).toContain("alice")
+      expect(rec.registered.filter((host) => host === "bob")).toHaveLength(2)
+      expect(rec.unregistered.filter((host) => host === "bob")).toHaveLength(2)
+      expect(rec.settled.some((description) => description.startsWith("waitFor"))).toBe(
+        true,
+      )
+    }),
+  )
+
+  it.live("runs prepare hooks before project config and keeps stopped host recordings", () =>
+    Effect.gen(function* () {
+      const setupSeen: unknown[] = []
+      const report = yield* OpenCodeDriver.useReport(
+        {
+          keepArtifacts: true,
+          network: true,
+          hosts: {
+            probe: probeHost({
+              recording: true,
+              prepare: ({ config, hostId }) =>
+                Effect.sync(() => {
+                  config.preparedBy = hostId
+                }),
+            }),
+            idle: idleHost,
+          },
+          setup: ({ config }) =>
+            Effect.sync(() => {
+              setupSeen.push(config.preparedBy)
+            }),
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            expect(setupSeen).toEqual(["probe"])
+            expect(yield* ctx.hosts.probe.ping("pong")).toBe("pong")
+            expect(yield* ctx.network!.connections()).toBe(0)
+            expect(yield* ctx.act({ host: "env", op: "cut" })).toBe(0)
+            yield* ctx.act({
+              host: "env",
+              op: "network",
+              args: { latencyMs: 5, jitterMs: 1 },
+            })
+            yield* ctx.act({ host: "env", op: "heal" })
+
+            yield* ctx.act({ host: "env", op: "stop", args: { host: "probe" } })
+            const rawAct = ctx.act as (action: unknown) => Effect.Effect<unknown, unknown>
+            const refused = yield* rawAct({
+              host: "env",
+              op: "stop",
+              args: { host: "idle" },
+            }).pipe(Effect.flip)
+            expect(refused).toMatchObject({
+              _tag: "HostError",
+              host: "idle",
+              reason: "not-lifecycle",
+            })
+            return ctx.artifacts
+          }),
+      )
+
+      expect(report.report.recordings).toEqual(["/tmp/opencode-drive-probe.mp4"])
+      expect(report.value).toBe(report.report.artifacts)
+      const config = yield* Effect.promise(() =>
+        readFile(
+          `${report.report.artifacts}/files/.opencode/opencode.jsonc`,
+          "utf8",
+        ).then(JSON.parse),
+      )
+      expect(config.preparedBy).toBe("probe")
+      yield* Effect.promise(() =>
+        rm(report.report.artifacts, { recursive: true, force: true }),
+      )
+    }),
+  )
+})

@@ -1,0 +1,161 @@
+import { describe, expectTypeOf, it } from "@effect/vitest"
+import { Effect } from "effect"
+import type { Scope } from "effect"
+import { OpenCodeDriver, tui } from "../../src/index.js"
+import type {
+  EnvError,
+  Host,
+  HostError,
+  HostNetwork,
+  HostsContext,
+  TuiError,
+  TuiHost,
+} from "../../src/index.js"
+import type { Frontend, Terminal } from "../../src/client/protocol.js"
+
+type NoOps = Record<never, never>
+type NoQueries = Record<never, never>
+type NoHelpers = Record<never, never>
+
+const service: Host<unknown, NoOps, NoQueries, NoHelpers> = {
+  kind: "service",
+  open: "auto",
+  lifecycle: false,
+  start: () => Effect.succeed(undefined),
+  act: () => Effect.die(new Error("service host has no ops")),
+  stop: () => Effect.void,
+  queries: () => ({}),
+  helpers: () => ({}),
+}
+
+const hosts = {
+  alice: tui(),
+  bob: tui({ open: "manual", recording: true }),
+  service,
+}
+
+type Ctx = HostsContext<typeof hosts>
+
+describe("hosts core types", () => {
+  it("keeps literal open and typed recording queries", () => {
+    expectTypeOf(tui()["open"]).toEqualTypeOf<"auto">()
+    expectTypeOf(tui({ open: "manual" })["open"]).toEqualTypeOf<"manual">()
+    expectTypeOf(tui({ recording: true })).toExtend<TuiHost<{ readonly recording: true }>>()
+    expectTypeOf<"recording" extends keyof Ctx["hosts"]["bob"] ? true : false>().toEqualTypeOf<true>()
+    expectTypeOf<"recording" extends keyof Ctx["hosts"]["alice"] ? true : false>().toEqualTypeOf<false>()
+    expectTypeOf<Ctx["hosts"]["bob"]["recording"]["path"]>().toEqualTypeOf<string>()
+    expectTypeOf<Ctx["hosts"]["bob"]["recording"]["timeline"]>().toEqualTypeOf<string>()
+  })
+
+  it("types replies and helpers per host and op", () => {
+    const check = (ctx: Ctx) => {
+    expectTypeOf(ctx.act).toBeFunction()
+    expectTypeOf(ctx.act({ host: "alice", op: "submit", args: { text: "hi" } })).toExtend<
+      Effect.Effect<void, TuiError | HostError>
+    >()
+    expectTypeOf(ctx.act({ host: "env", op: "cut" })).toExtend<
+      Effect.Effect<number, EnvError>
+    >()
+    const cut = ctx.act({ host: "env", op: "cut" })
+    const submit = ctx.act({ host: "alice", op: "submit", args: { text: "hi" } })
+    expectTypeOf<Effect.Success<typeof cut>>().toEqualTypeOf<number>()
+    expectTypeOf<Effect.Success<typeof submit>>().toEqualTypeOf<void>()
+    expectTypeOf<Effect.Success<ReturnType<typeof ctx.hosts.alice.submit>>>().toEqualTypeOf<void>()
+    expectTypeOf<Effect.Success<ReturnType<typeof ctx.hosts.alice.capture>>>().toEqualTypeOf<
+      Terminal.CapturedFrame
+    >()
+    expectTypeOf<Effect.Success<ReturnType<typeof ctx.hosts.alice.state>>>().toEqualTypeOf<
+      Frontend.State
+    >()
+    expectTypeOf(ctx.hosts.alice.submit("hi")).toExtend<Effect.Effect<void, TuiError | HostError>>()
+    expectTypeOf(ctx.hosts.alice.arrow("down")).toExtend<Effect.Effect<void, TuiError | HostError>>()
+    expectTypeOf(ctx.hosts.alice.click(1, { x: 2, y: 3 })).toExtend<
+      Effect.Effect<void, TuiError | HostError>
+    >()
+    expectTypeOf(ctx.hosts.alice.mouse({ action: "move", x: 1, y: 2 })).toExtend<
+      Effect.Effect<void, TuiError | HostError>
+    >()
+    expectTypeOf(ctx.hosts.alice.resize({ cols: 80, rows: 24 })).toExtend<
+      Effect.Effect<void, TuiError | HostError>
+    >()
+    expectTypeOf<Ctx["network"]>().toEqualTypeOf<HostNetwork | undefined>()
+    }
+    void check
+    expectTypeOf<Ctx["network"]>().toEqualTypeOf<HostNetwork | undefined>()
+  })
+
+  it("rejects invalid hosts, ops, args and env actions", () => {
+    const check = (ctx: Ctx) => {
+      // @ts-expect-error unknown host
+      ctx.act({ host: "carol", op: "submit", args: { text: "x" } })
+      // @ts-expect-error unknown op
+      ctx.act({ host: "alice", op: "nope" })
+      // @ts-expect-error wrong args
+      ctx.act({ host: "alice", op: "submit", args: { text: 1 } })
+      // @ts-expect-error missing args
+      ctx.act({ host: "alice", op: "submit" })
+      // @ts-expect-error args on a parameterless op
+      ctx.act({ host: "alice", op: "enter", args: {} })
+      // @ts-expect-error args on a parameterless env op
+      ctx.act({ host: "env", op: "cut", args: {} })
+      // @ts-expect-error env start of an auto host
+      ctx.act({ host: "env", op: "start", args: { host: "alice" } })
+      // @ts-expect-error env stop of a non-lifecycle host
+      ctx.act({ host: "env", op: "stop", args: { host: "service" } })
+      // @ts-expect-error restart only accepts server
+      ctx.act({ host: "env", op: "restart", args: { host: "bob" } })
+      // @ts-expect-error wrong helper argument
+      ctx.hosts.alice.focus("prompt")
+      // @ts-expect-error wrong click argument
+      ctx.hosts.alice.click("1")
+      // @ts-expect-error manual host cannot be queried as recording
+      ctx.hosts.alice.recording
+      ctx.act({ host: "env", op: "start", args: { host: "bob" } })
+      ctx.act({ host: "env", op: "start", args: { host: "server" } })
+      ctx.act({ host: "env", op: "stop", args: { host: "alice" } })
+      ctx.act({ host: "env", op: "stop", args: { host: "server" } })
+      ctx.act({ host: "env", op: "restart", args: { host: "server" } })
+      ctx.act({ host: "env", op: "network", args: { latencyMs: 10 } })
+      ctx.act({ host: "env", op: "heal" })
+      ctx.act({ host: "bob", op: "enter" })
+    }
+    void check
+  })
+
+  it("rejects reserved host keys", () => {
+    const reserved = () => {
+      // @ts-expect-error env is reserved
+      return OpenCodeDriver.use({ hosts: { env: tui() } }, () => Effect.void)
+    }
+    const reservedServer = () => {
+      // @ts-expect-error server is reserved
+      return OpenCodeDriver.use({ hosts: { server: tui() } }, () => Effect.void)
+    }
+    const valid = () =>
+      OpenCodeDriver.use({ hosts }, (ctx) => Effect.succeed(ctx.artifacts))
+    void reserved
+    void reservedServer
+    void valid
+  })
+
+  it("make returns a context with settle", () => {
+    const check = () => {
+      const driver = OpenCodeDriver.make({ hosts })
+      return Effect.scoped(driver).pipe(
+        Effect.map((ctx) => {
+          expectTypeOf<typeof ctx.artifacts>().toEqualTypeOf<string>()
+          expectTypeOf<Effect.Success<ReturnType<typeof ctx.settle>>>().toEqualTypeOf<
+            import("../../src/driver/report.js").RunReport
+          >()
+          return ctx.directory
+        }),
+      )
+    }
+    void check
+    const scopeCheck = () =>
+      OpenCodeDriver.make({ hosts: { alice: tui() } }).pipe(Effect.scoped)
+    void scopeCheck
+    const acceptsScope = (scope: Scope.Scope) => scope
+    void acceptsScope
+  })
+})

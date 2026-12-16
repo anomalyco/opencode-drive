@@ -1,0 +1,303 @@
+import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import * as Scope from "effect/Scope"
+import type { Frontend, Terminal } from "../client/protocol.js"
+import type { Recording } from "../driver/client.js"
+import * as OpenCodeTui from "../driver/client.js"
+import * as OpenCodeUi from "../driver/ui.js"
+import type * as SimulationConnector from "../simulation/connector.js"
+import * as SimulationConnectorLayer from "../simulation/connector.js"
+import {
+  HostError,
+  type Host,
+  type HostContext,
+  type QueryContext,
+} from "./types.js"
+
+export interface TuiHostOptions {
+  readonly viewport?: Frontend.ResizeParams
+  readonly recording?: boolean
+  readonly keypressOverlay?: boolean
+  readonly pointerOverlay?: boolean | import("../recording/pointer.js").PointerOverlayOptions
+  readonly open?: "auto" | "manual"
+}
+
+type OpenOf<O extends TuiHostOptions> = O extends { readonly open: "manual" }
+  ? "manual"
+  : "auto"
+
+export type TuiOps = {
+  readonly type: { readonly args: { readonly text: string }; readonly reply: void }
+  readonly press: {
+    readonly args: { readonly key: string; readonly modifiers?: Frontend.KeyModifiers }
+    readonly reply: void
+  }
+  readonly enter: { readonly args?: never; readonly reply: void }
+  readonly arrow: {
+    readonly args: { readonly direction: Frontend.ArrowParams["direction"] }
+    readonly reply: void
+  }
+  readonly focus: { readonly args: { readonly target: number }; readonly reply: void }
+  readonly click: {
+    readonly args: { readonly target: number; readonly position?: OpenCodeUi.Position }
+    readonly reply: void
+  }
+  readonly mouse: { readonly args: Frontend.MouseParams; readonly reply: void }
+  readonly resize: { readonly args: Frontend.ResizeParams; readonly reply: void }
+  readonly submit: { readonly args: { readonly text: string }; readonly reply: void }
+}
+
+export type TuiError =
+  | OpenCodeUi.OperationError
+  | OpenCodeUi.UiPressError
+  | OpenCodeUi.UiCapabilityError
+  | OpenCodeUi.UiElementAmbiguousError
+  | OpenCodeUi.UiNodeAmbiguousError
+  | OpenCodeUi.WaitError
+  | HostError
+
+export interface TuiHelpers {
+  submit(text: string): Effect.Effect<void, TuiError | HostError>
+  type(text: string): Effect.Effect<void, TuiError | HostError>
+  press(key: string, modifiers?: Frontend.KeyModifiers): Effect.Effect<void, TuiError | HostError>
+  enter(): Effect.Effect<void, TuiError | HostError>
+  arrow(direction: Frontend.ArrowParams["direction"]): Effect.Effect<void, TuiError | HostError>
+  focus(target: number): Effect.Effect<void, TuiError | HostError>
+  click(
+    target: number,
+    position?: OpenCodeUi.Position,
+  ): Effect.Effect<void, TuiError | HostError>
+  mouse(params: Frontend.MouseParams): Effect.Effect<void, TuiError | HostError>
+  resize(size: Frontend.ResizeParams): Effect.Effect<void, TuiError | HostError>
+}
+
+export interface TuiBaseQueries {
+  waitFor: <E = never>(
+    target: string | OpenCodeUi.Predicate | OpenCodeUi.EffectPredicate<E>,
+    options?: OpenCodeUi.WaitOptions,
+  ) => Effect.Effect<
+    Frontend.State,
+    OpenCodeUi.OperationError | OpenCodeUi.WaitError | OpenCodeUi.UiPredicateError | E | HostError
+  >
+  getElement: (
+    target: number | string | OpenCodeUi.ElementQuery,
+    options?: OpenCodeUi.WaitOptions,
+  ) => Effect.Effect<
+    Frontend.Element,
+    OpenCodeUi.OperationError | OpenCodeUi.WaitError | OpenCodeUi.UiElementAmbiguousError | HostError
+  >
+  getNode: (
+    target: string | OpenCodeUi.SemanticQuery,
+    options?: OpenCodeUi.WaitOptions,
+  ) => Effect.Effect<
+    Frontend.SemanticNode,
+    OpenCodeUi.SemanticOperationError | OpenCodeUi.WaitError | OpenCodeUi.UiNodeAmbiguousError | HostError
+  >
+  state: () => Effect.Effect<Frontend.State, OpenCodeUi.OperationError | HostError>
+  snapshot: () => Effect.Effect<Frontend.SemanticSnapshot, OpenCodeUi.SemanticOperationError | HostError>
+  matches: (text: string) => Effect.Effect<boolean, OpenCodeUi.OperationError | HostError>
+  capture: () => Effect.Effect<Terminal.CapturedFrame, OpenCodeUi.OperationError | HostError>
+  screenshot: (name?: string) => Effect.Effect<string, OpenCodeUi.ScreenshotError | HostError>
+}
+
+export type TuiRecording = Recording
+
+export type TuiQueries<O extends TuiHostOptions = TuiHostOptions> = TuiBaseQueries &
+  (O extends { readonly recording: true } ? { readonly recording: TuiRecording } : {})
+
+export interface TuiInstance {
+  readonly hostId: string
+  readonly ui: OpenCodeUi.TerminalUi
+  readonly recording?: TuiRecording
+  readonly compatibility: SimulationConnector.EndpointCompatibility
+  readonly close: () => Effect.Effect<void>
+}
+
+export type TuiHost<O extends TuiHostOptions = {}> = Host<
+  TuiInstance,
+  TuiOps,
+  TuiQueries<O>,
+  TuiHelpers,
+  OpenOf<O>,
+  TuiError
+> & {
+  readonly surface: "terminal"
+  readonly lifecycle: true
+}
+
+function messageOf(cause: unknown): string {
+  if (cause instanceof Error) return cause.message
+  if (typeof cause === "object" && cause !== null && "message" in cause) {
+    const message = (cause as { readonly message: unknown }).message
+    if (typeof message === "string") return message
+  }
+  return String(cause)
+}
+
+function describeTarget(target: unknown): string {
+  return typeof target === "string" ? target : typeof target === "number" ? String(target) : "query"
+}
+
+export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O> {
+  const launchOptions: OpenCodeTui.TuiOptions = {
+    ...(options?.recording === undefined ? {} : { recording: options.recording }),
+    ...(options?.keypressOverlay === undefined ? {} : { keypressOverlay: options.keypressOverlay }),
+    ...(options?.pointerOverlay === undefined ? {} : { pointerOverlay: options.pointerOverlay }),
+    ...(options?.viewport === undefined ? {} : { viewport: options.viewport }),
+  }
+
+  function act<K extends keyof TuiOps & string>(
+    i: TuiInstance,
+    op: K,
+    args: TuiOps[K]["args"],
+  ): Effect.Effect<void, TuiError> {
+    switch (op) {
+      case "type":
+        return i.ui.type((args as TuiOps["type"]["args"]).text).pipe(Effect.asVoid)
+      case "press": {
+        const pressArgs = args as TuiOps["press"]["args"]
+        return i.ui.press(pressArgs.key, pressArgs.modifiers).pipe(Effect.asVoid)
+      }
+      case "enter":
+        return i.ui.enter().pipe(Effect.asVoid)
+      case "arrow":
+        return i.ui.arrow((args as TuiOps["arrow"]["args"]).direction).pipe(Effect.asVoid)
+      case "focus":
+        return i.ui.focus((args as TuiOps["focus"]["args"]).target).pipe(Effect.asVoid)
+      case "click":
+        return Effect.gen(function* () {
+          const clickArgs = args as TuiOps["click"]["args"]
+          const state = yield* i.ui.state()
+          const element = state.elements.find((candidate) => candidate.num === clickArgs.target)
+          if (element === undefined)
+            return yield* Effect.fail(
+              new OpenCodeUi.UiWaitTimeoutError({
+                operation: "click",
+                milliseconds: 0,
+                message: `ui.click target ${clickArgs.target} is not in the current UI state`,
+              }),
+            )
+          yield* i.ui.click(element, clickArgs.position)
+        }).pipe(Effect.asVoid)
+      case "mouse":
+        return i.ui.mouse(args as Frontend.MouseParams).pipe(Effect.asVoid)
+      case "resize":
+        return i.ui.resize(args as Frontend.ResizeParams).pipe(Effect.asVoid)
+      case "submit":
+        return i.ui.submit((args as TuiOps["submit"]["args"]).text).pipe(Effect.asVoid)
+      default:
+        return Effect.fail(
+          new HostError({
+            host: i.hostId,
+            reason: "unknown-op",
+            message: `host "${i.hostId}" does not support op "${String(op)}"`,
+          }),
+        )
+    }
+  }
+
+  return {
+    kind: "opencode-tui",
+    surface: "terminal",
+    open: (options?.open === "manual" ? "manual" : "auto") as OpenOf<O>,
+    lifecycle: true,
+    ...(options?.viewport === undefined
+      ? {}
+      : { meta: { viewport: options.viewport, ...(options.recording === true ? { recording: true } : {}) } }),
+    start: (ctx: HostContext) =>
+      Effect.gen(function* () {
+        const parentScope = yield* Scope.Scope
+        const scope = yield* Scope.fork(parentScope)
+        const started = yield* Effect.gen(function* () {
+          const connector = yield* SimulationConnectorLayer.Service
+          return yield* OpenCodeTui.make(
+            ctx.instance,
+            false,
+            ctx.hostId,
+            launchOptions,
+            connector,
+            ctx.compatibility,
+          )
+        }).pipe(
+          Effect.provide(SimulationConnectorLayer.layer),
+          Effect.provideService(Scope.Scope, scope),
+          Effect.mapError(
+            (cause) =>
+              new HostError({
+                host: ctx.hostId,
+                reason: "start-failed",
+                message: messageOf(cause),
+              }),
+          ),
+          Effect.onError(() => Scope.close(scope, Exit.void)),
+        )
+        ctx.reportCompatibility?.(started.compatibility)
+        if (started.recording !== undefined) ctx.addRecording?.(started.recording)
+        return {
+          hostId: ctx.hostId,
+          ui: started.ui,
+          ...(started.recording === undefined ? {} : { recording: started.recording }),
+          compatibility: started.compatibility,
+          close: () => Scope.close(scope, Exit.void),
+        } satisfies TuiInstance
+      }),
+    act,
+    observe: (i) =>
+      Effect.gen(function* () {
+        const frame = yield* i.ui.capture()
+        return { kind: "terminal", frame } as const
+      }).pipe(Effect.orDie),
+    stop: (i) =>
+      Effect.gen(function* () {
+        if (i.recording !== undefined)
+          yield* i.recording.finish().pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError("OpenCode TUI recording finalization failed", cause),
+            ),
+          )
+        yield* i.close()
+      }),
+    queries: (i: TuiInstance, ctx: QueryContext) => {
+      const base: TuiBaseQueries = {
+        waitFor: (target, options) =>
+          i.ui.waitFor(target, options).pipe(
+            Effect.tap(() => ctx.settled(`waitFor ${describeTarget(target)}`)),
+          ),
+        getElement: (target, options) =>
+          i.ui.getElement(target, options).pipe(
+            Effect.tap(() => ctx.settled(`getElement ${describeTarget(target)}`)),
+          ),
+        getNode: (target, options) =>
+          i.ui.getNode(target, options).pipe(
+            Effect.tap(() => ctx.settled(`getNode ${describeTarget(target)}`)),
+          ),
+        state: () => i.ui.state(),
+        snapshot: () => i.ui.snapshot(),
+        matches: (text) => i.ui.matches(text),
+        capture: () => i.ui.capture(),
+        screenshot: (name) =>
+          i.ui.screenshot(name).pipe(
+            Effect.tap(() =>
+              ctx.settled(name === undefined ? "screenshot" : `screenshot ${name}`),
+            ),
+          ),
+      }
+      return (i.recording === undefined
+        ? base
+        : { ...base, recording: i.recording }) as TuiQueries<O>
+    },
+    helpers: (bound) => ({
+      submit: (text) => bound("submit", { text }),
+      type: (text) => bound("type", { text }),
+      press: (key, modifiers) =>
+        bound("press", modifiers === undefined ? { key } : { key, modifiers }),
+      enter: () => bound("enter"),
+      arrow: (direction) => bound("arrow", { direction }),
+      focus: (target) => bound("focus", { target }),
+      click: (target, position) =>
+        bound("click", position === undefined ? { target } : { target, position }),
+      mouse: (params) => bound("mouse", params),
+      resize: (size) => bound("resize", size),
+    }),
+  } satisfies TuiHost<O>
+}
