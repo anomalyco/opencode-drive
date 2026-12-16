@@ -11,16 +11,26 @@ type Color = Span["fg"]
 // chrome (checkboxes, block bars, borders), so masking them would collapse
 // distinct screens.
 const SPINNER_GLYPHS = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏▪▫⋯]/gu
-// Block activity bars animate by changing how many cells are filled.
-const BLOCK_SPINNER = /[■⬝]{2,}/g
-// The composer rotates a random example prompt after "Ask anything…".
-const ASK_SUGGESTION = /Ask anything… "[^"]*"?/g
-const COMMAND_SUGGESTION = /Run a command… "[^"]*"?/g
-// Devtools runtime status reflects event-loop delay, not screen content.
-const RUNTIME_STATUS = /[○⦿●] UI/g
+// The session activity bar is an 8-cell knight-rider sweep immediately followed
+// by the "esc interrupt" hint. Require that line-start spinner context (and its
+// fixed width) so static bars, meters and two-cell indicators are not masked.
+const BLOCK_SPINNER = /(?<=^[ \t]*)[■⬝]{8}(?= esc interrupt\b)/gm
+const SPINNER_FG: Color = [128, 128, 128, 255]
+// The composer rotates a random example prompt after "Ask anything…". A hint
+// truncated by a narrow width has no closing quote, so stop the unclosed body
+// at borders, two spaces, line breaks, or a style change, and bound its length.
+const ASK_SUGGESTION =
+  /Ask anything… "(?:[^"│┃║╭╮╰╯─━\r\n]{0,160}?)(?:"|(?=[ \t]{2})|(?=[│┃║╭╮╰╯─━\r\n])|$)/g
+const COMMAND_SUGGESTION =
+  /Run a command… "(?:[^"│┃║╭╮╰╯─━\r\n]{0,160}?)(?:"|(?=[ \t]{2})|(?=[│┃║╭╮╰╯─━\r\n])|$)/g
+// Devtools runtime status reflects event-loop delay, not screen content. Only
+// mask the status item in the devtools Server row, and only a whole "UI" word.
+const RUNTIME_STATUS = /(?<=Server[ \t]+)[○⦿●] UI\b/g
 const RUNTIME_STATUS_FG: Color = [128, 128, 128, 255]
-// The startup overlay appears only when startup crosses a timer threshold.
-const STARTUP_OVERLAY = /^\s*⠿?\s*(?:Finishing startup…|Loading plugins…)$/gu
+// The startup overlay appears only when startup crosses a timer threshold. It
+// occupies a spinner line (indented or spinner-prefixed), never a plain log line.
+const STARTUP_OVERLAY =
+  /(?:^[ \t]+⠿?|^[ \t]*⠿)[ \t]*(?:Finishing startup…|Loading plugins…)[ \t]*$/gmu
 
 const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T[\d:.]+Z?/g
 const COMPOUND_DURATION = /\b\d+m \d+s\b/g
@@ -36,15 +46,28 @@ const MASK_RULES: ReadonlyArray<{
   readonly pattern: RegExp
   readonly replacement: string
   readonly normalizeStyle?: (cell: Cell) => Cell
+  readonly uniformStyle?: boolean
 }> = [
   { pattern: SPINNER_GLYPHS, replacement: SPINNER_PLACEHOLDER },
-  { pattern: BLOCK_SPINNER, replacement: SPINNER_PLACEHOLDER },
-  { pattern: ASK_SUGGESTION, replacement: "Ask anything… \"<suggestion>\"" },
-  { pattern: COMMAND_SUGGESTION, replacement: "Run a command… \"<command>\"" },
+  {
+    pattern: BLOCK_SPINNER,
+    replacement: SPINNER_PLACEHOLDER,
+    normalizeStyle: (cell) => ({ ...cell, fg: SPINNER_FG, attributes: 0 }),
+  },
+  {
+    pattern: ASK_SUGGESTION,
+    replacement: "Ask anything… \"<suggestion>\"",
+    uniformStyle: true,
+  },
+  {
+    pattern: COMMAND_SUGGESTION,
+    replacement: "Run a command… \"<command>\"",
+    uniformStyle: true,
+  },
   {
     pattern: RUNTIME_STATUS,
     replacement: "○ UI",
-    normalizeStyle: (cell) => ({ ...cell, fg: RUNTIME_STATUS_FG }),
+    normalizeStyle: (cell) => ({ ...cell, fg: RUNTIME_STATUS_FG, attributes: 0 }),
   },
   { pattern: STARTUP_OVERLAY, replacement: "" },
   { pattern: ISO_TIMESTAMP, replacement: "<timestamp>" },
@@ -84,11 +107,17 @@ interface StyledText {
   readonly attributes: number
 }
 
+const sameStyle = (left: Cell, right: Cell) =>
+  left.attributes === right.attributes &&
+  sameColor(left.fg, right.fg) &&
+  sameColor(left.bg, right.bg)
+
 function applyMaskRule(
   cells: ReadonlyArray<Cell>,
   pattern: RegExp,
   replacement: string,
   normalizeStyle?: (cell: Cell) => Cell,
+  uniformStyle = false,
 ): Cell[] {
   const starts: number[] = []
   let text = ""
@@ -108,6 +137,12 @@ function applyMaskRule(
     let end = start
     const matchEnd = match.index + match[0].length
     while (end < cells.length && starts[end]! < matchEnd) end += 1
+    if (uniformStyle) {
+      const style = cells[start]!
+      let bounded = start + 1
+      while (bounded < end && sameStyle(cells[bounded]!, style)) bounded += 1
+      end = bounded
+    }
     matches.push({ start, end })
   }
   if (matches.length === 0) return [...cells]
@@ -153,6 +188,7 @@ function normalizeLine(spans: Spans) {
       rule.pattern,
       rule.replacement,
       rule.normalizeStyle,
+      rule.uniformStyle,
     )
   const groups: StyledText[] = []
   for (const cell of masked) {
