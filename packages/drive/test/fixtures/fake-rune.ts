@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 
@@ -68,12 +69,18 @@ const ui = Bun.serve({
   },
 })
 
-const lifetime = Number(process.env.FAKE_RUNE_LIFETIME_MS)
-let timer: ReturnType<typeof setTimeout> | undefined
-if (Number.isFinite(lifetime)) timer = setTimeout(() => process.exit(0), lifetime)
+const trigger = process.env.FAKE_RUNE_EXIT_TRIGGER
 await new Promise<void>((resolve) => {
-  process.once("SIGTERM", resolve)
-  process.once("SIGINT", resolve)
+  let poll: ReturnType<typeof setInterval> | undefined
+  const finish = () => {
+    if (poll !== undefined) clearInterval(poll)
+    resolve()
+  }
+  if (trigger !== undefined)
+    poll = setInterval(() => {
+      if (existsSync(trigger)) finish()
+    }, 25)
+  process.once("SIGTERM", finish)
+  process.once("SIGINT", finish)
 })
-if (timer !== undefined) clearTimeout(timer)
 await ui.stop(true)

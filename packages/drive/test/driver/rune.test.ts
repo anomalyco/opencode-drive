@@ -335,12 +335,15 @@ describe("OpenCodeRune", () => {
       const artifacts = join(root, "artifacts")
       const instance = yield* launchInstance(root, artifacts)
       const binary = yield* fakeRuneBinary(root)
+      const trigger = join(root, "exit-trigger")
       const launched = yield* OpenCodeRune.launch(instance, {
         id: "crash",
         binary,
-        env: { FAKE_RUNE_LIFETIME_MS: "2000" },
+        env: { FAKE_RUNE_EXIT_TRIGGER: trigger },
         timeout: 10_000,
       })
+      // Only exit once launch (and its readiness checks) has completed.
+      yield* Effect.promise(() => Bun.write(trigger, ""))
       const exit = yield* Effect.exit(launched.failure)
       expect(Exit.isFailure(exit)).toBe(true)
       expect(String(exit)).toContain("Rune exited with status 0")

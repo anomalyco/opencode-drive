@@ -467,10 +467,18 @@ describe("hosts core runtime", () => {
         {
           hosts: { alice: tui() },
           opencode: {
-            command: [...fakeOpenCode, "800", "no-llm-request", "crash"],
+            command: [...fakeOpenCode, "no-llm-request", "crash", "exit-on-trigger"],
           },
         },
-        () => Effect.never,
+        (ctx) =>
+          Effect.gen(function* () {
+            // The program runs only after every auto host is ready; trigger the
+            // exit now instead of racing a spawn lifetime against startup.
+            yield* Effect.promise(() =>
+              Bun.write(`${ctx.artifacts}/exit-trigger`, ""),
+            )
+            return yield* Effect.never
+          }),
       ).pipe(
         Effect.timeoutOrElse({
           duration: 10_000,

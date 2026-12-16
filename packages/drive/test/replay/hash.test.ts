@@ -30,6 +30,31 @@ function frame(
   }
 }
 
+const red = [255, 0, 0, 255] as const
+const blue = [0, 0, 255, 255] as const
+
+function spanFrame(
+  spans: ReadonlyArray<{ readonly text: string; readonly color: typeof fg | typeof red | typeof blue }>,
+): Terminal.CapturedFrame {
+  const length = spans.reduce((total, span) => total + [...span.text].length, 0)
+  return {
+    cols: Math.max(1, length),
+    rows: 1,
+    cursor: [0, 0],
+    lines: [
+      {
+        spans: spans.map((span) => ({
+          text: span.text,
+          fg: span.color,
+          bg,
+          attributes: 0,
+          width: Math.max(1, [...span.text].length),
+        })),
+      },
+    ],
+  }
+}
+
 describe("screenHash", () => {
   it.effect("masks spinner glyphs, durations, clocks, timestamps and ids", () =>
     Effect.sync(() => {
@@ -51,10 +76,30 @@ describe("screenHash", () => {
     }),
   )
 
-  it.effect("masks one-cell spinner glyphs", () =>
+  it.effect("masks default one-cell spinner glyphs but not UI chrome", () =>
     Effect.sync(() => {
       expect(screenHash(frame("▪ loading"))).toBe(screenHash(frame("▫ loading")))
-      expect(screenHash(frame("□ loading"))).toBe(screenHash(frame("■ loading")))
+      expect(screenHash(frame("⋯ loading"))).toBe(screenHash(frame("⠋ loading")))
+      // Checkboxes, progress bars and borders are static screen content.
+      expect(screenHash(frame("□ loading"))).not.toBe(screenHash(frame("■ loading")))
+      expect(screenHash(frame("█ bar"))).not.toBe(screenHash(frame("░ bar")))
+      expect(screenHash(frame("▀ top"))).not.toBe(screenHash(frame("▄ top")))
+    }),
+  )
+
+  it.effect("masks volatile tokens across styled spans", () =>
+    Effect.sync(() => {
+      const split = (first: string, second: string) =>
+        spanFrame([
+          { text: first, color: red },
+          { text: second, color: blue },
+        ])
+      expect(screenHash(split("ses_", "abc123"))).toBe(screenHash(split("ses_", "xyz789")))
+      expect(screenHash(split("1.2", "s"))).toBe(screenHash(split("3.4", "s")))
+      expect(screenHash(split("12:", "34"))).toBe(screenHash(split("23:", "59")))
+      expect(screenHash(split("2026-12-16T12:", "34:56Z"))).toBe(
+        screenHash(split("2025-01-01T00:", "00:00Z")),
+      )
     }),
   )
 

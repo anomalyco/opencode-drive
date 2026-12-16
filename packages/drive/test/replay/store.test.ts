@@ -4,7 +4,15 @@ import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import type { Terminal } from "../../src/client/protocol.js"
-import { decodeReplay, ReplayStore, type Step } from "../../src/replay/index.js"
+import {
+  decodeReplay,
+  ReplayStore,
+  type Boot,
+  type Host,
+  type Outcome,
+  type Step,
+  type StepPatch,
+} from "../../src/replay/index.js"
 
 function frame(text = "hello"): Terminal.CapturedFrame {
   return {
@@ -131,6 +139,81 @@ describe("ReplayStore", () => {
       const store = yield* ReplayStore.make(dir, { id: "run-4", source, hosts })
       const result = yield* Effect.exit(store.updateStep(4, { label: "missing" }))
       expect(result._tag).toBe("Failure")
+    }),
+  )
+
+  it.effect("strips undefined optional fields recursively", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      const store = yield* ReplayStore.make(dir, { id: "run-5", source, hosts })
+      const boot = {
+        observe: {
+          tui: { frame: "frames/a.json", screenshot: undefined, settled: true },
+        },
+        meta: { keep: 1, drop: undefined, nested: { keep: true, drop: undefined } },
+      } as unknown as Boot
+      yield* store.setBoot(boot)
+      yield* store.appendStep({
+        action: { host: "tui", op: "submit", args: { text: "hi", dropped: undefined } },
+        label: undefined,
+        observe: { tui: { screenshot: undefined, frame: "frames/a.json" } },
+        meta: { nested: { keep: "yes", drop: undefined }, list: [1, undefined, 2] },
+      } as unknown as Step)
+      const updated = yield* store.updateStep(0, {
+        observe: { tui: { screenHash: "sha256:abc", screenshot: undefined } },
+        events: undefined,
+      } as unknown as StepPatch)
+      expect("screenshot" in (updated.observe.tui ?? {})).toBe(false)
+      yield* store.setOutcome({ status: "pass", failure: undefined } as unknown as Outcome)
+
+      const path = yield* store.finalize()
+      const contents = JSON.parse(yield* Effect.promise(() => Bun.file(path).text()))
+      expect(contents.boot).toEqual({
+        observe: { tui: { frame: "frames/a.json", settled: true } },
+        meta: { keep: 1, nested: { keep: true } },
+      })
+      expect(contents.steps[0]).toEqual({
+        action: { host: "tui", op: "submit", args: { text: "hi" } },
+        observe: { tui: { screenHash: "sha256:abc" } },
+        meta: { nested: { keep: "yes" }, list: [1, 2] },
+      })
+      expect(contents.outcome).toEqual({ status: "pass" })
+      const replay = yield* decodeReplay(contents)
+      expect(replay.steps).toHaveLength(1)
+    }),
+  )
+
+  it.effect("upserts hosts registered after creation", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      const store = yield* ReplayStore.make(dir, { id: "run-6", source, hosts: [] })
+      yield* store.upsertHost({
+        id: "tui",
+        kind: "opencode-tui",
+        surface: "terminal",
+        meta: { viewport: undefined, cols: 80 },
+      } as unknown as Host)
+      yield* store.upsertHost({ id: "llm", kind: "service", meta: undefined } as unknown as Host)
+      yield* store.upsertHost({
+        id: "tui",
+        kind: "opencode-tui",
+        surface: "image",
+        meta: { cols: 120, nested: { keep: true, drop: undefined } },
+      } as unknown as Host)
+
+      const path = yield* store.finalize()
+      const replay = yield* decodeReplay(
+        JSON.parse(yield* Effect.promise(() => Bun.file(path).text())),
+      )
+      expect(replay.hosts).toEqual([
+        {
+          id: "tui",
+          kind: "opencode-tui",
+          surface: "image",
+          meta: { cols: 120, nested: { keep: true } },
+        },
+        { id: "llm", kind: "service" },
+      ])
     }),
   )
 })
