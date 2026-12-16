@@ -5,6 +5,7 @@ import * as Exit from "effect/Exit"
 import * as Layer from "effect/Layer"
 import * as Scope from "effect/Scope"
 import * as NodeServices from "@effect/platform-node/NodeServices"
+import { isValidName } from "../instance/names.js"
 import * as OpenCodeInstance from "../instance/runtime.js"
 import * as SimulationConnector from "../simulation/connector.js"
 import { createScriptFileSystem } from "../script/filesystem.js"
@@ -63,8 +64,10 @@ export interface Options {
   readonly keepArtifacts?: boolean
 }
 
-export interface HostsOptions<HS extends Hosts> extends Omit<Options, "tui"> {
+export interface HostsOptions<HS extends Hosts, Net extends boolean = false> extends Omit<Options, "tui" | "network"> {
   readonly hosts: HS & NoReservedHostKeys<HS>
+  /** Enables the chaos network controls and exposes `ctx.network`. */
+  readonly network?: Net
   /** Step recorder for host actions and observations. Defaults to a no-op recorder. */
   readonly recorder?: StepRecorder
 }
@@ -151,21 +154,29 @@ const makeManaged = (
   )
 
 const isHostsOptions = (
-  options: Options | HostsOptions<Hosts> | undefined,
-): options is HostsOptions<Hosts> =>
+  options: Options | HostsOptions<Hosts, boolean> | undefined,
+): options is HostsOptions<Hosts, boolean> =>
   options !== undefined &&
   "hosts" in options &&
   (options as { readonly hosts?: unknown }).hosts !== undefined
 
-const makeHostsWithServices = <const HS extends Hosts>(
-  options: HostsOptions<HS>,
+const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = false>(
+  options: HostsOptions<HS, Net>,
 ) =>
   Effect.gen(function* () {
-    for (const key of Object.keys(options.hosts))
+    for (const key of Object.keys(options.hosts)) {
       if (key === "env" || key === "server")
         return yield* Effect.fail(
           error("hosts", `host id "${key}" is reserved`),
         )
+      if (!isValidName(key))
+        return yield* Effect.fail(
+          error(
+            "hosts",
+            `invalid host id "${key}": use 1-64 letters, numbers, dots, underscores, or dashes starting with a letter or number`,
+          ),
+        )
+    }
     const entries = Object.entries(options.hosts) as Array<
       [string, Host<any, any, any, any, any, any>]
     >
@@ -182,23 +193,24 @@ const makeHostsWithServices = <const HS extends Hosts>(
           : [{ hostId, prepare: host.prepare }],
       ),
     })
+    const target = OpenCodeServer.resolveTarget(options.opencode)
     const instance = yield* OpenCodeInstance.make({
       artifacts: project.artifacts,
       directory: project.directory,
       name: `library-${crypto.randomUUID().slice(0, 12)}`,
-      command: options.opencode?.command,
-      dev: options.opencode?.dev,
-      env: options.opencode?.env,
+      command: target.command,
+      dev: target.dev,
+      env: target.env,
       network: options.network,
-      visible: options.opencode?.visible,
+      visible: target.visible,
     }, toolController).pipe(
       Effect.mapError((cause) => error("server.prepare", cause)),
     )
     const prepared = yield* PreparedDriver.makeWithServices(instance, {
-      visible: options.opencode?.visible,
+      visible: target.visible,
       launch: "manual",
       artifactsRetained: options.keepArtifacts ?? false,
-      compatibility: options.opencode?.compatibility,
+      compatibility: target.compatibility,
       ...(options.llm === undefined ? {} : { llm: options.llm }),
     })
     const recorder = options.recorder ?? noopRecorder
@@ -217,7 +229,7 @@ const makeHostsWithServices = <const HS extends Hosts>(
       instance,
       parentScope,
       artifacts: instance.artifacts,
-      compatibility: options.opencode?.compatibility ?? "preferred",
+      compatibility: target.compatibility ?? "preferred",
       llm: prepared.llmController,
       recorder,
       server: {
@@ -274,12 +286,22 @@ const makeHostsWithServices = <const HS extends Hosts>(
       directory: instance.directory,
       artifacts: instance.artifacts,
       fs,
-    } as HostsContext<HS>
-    const settle = yield* SharedEffect.make(
+    } as HostsContext<HS, Net>
+    const settleReport = yield* SharedEffect.make(
       Effect.gen(function* () {
-        yield* controller.stopAll()
-        const hostRecordings = yield* controller.settleRecordings()
-        const base = yield* prepared.settle()
+        const baseExit = yield* Effect.exit(prepared.settle())
+        const stopExit = yield* Effect.exit(controller.stopAll())
+        const recordingsExit = yield* Effect.exit(controller.settleRecordings())
+        const settled = Exit.asVoidAll([baseExit, stopExit, recordingsExit])
+        if (Exit.isFailure(settled)) return yield* Effect.failCause(settled.cause)
+        if (
+          Exit.isFailure(baseExit) ||
+          Exit.isFailure(stopExit) ||
+          Exit.isFailure(recordingsExit)
+        )
+          return yield* Effect.die(new Error("unreachable settlement result"))
+        const base = baseExit.value
+        const hostRecordings = recordingsExit.value
         const recordings = [
           ...new Set([...base.recordings, ...hostRecordings]),
         ]
@@ -300,19 +322,28 @@ const makeHostsWithServices = <const HS extends Hosts>(
       failure: Effect.raceFirst(prepared.failure, Deferred.await(hostExitFailure)),
       operationFailure,
       settle: () =>
-        Effect.raceFirst(
-          Deferred.await(operationFailure),
-          Effect.raceFirst(Deferred.await(hostExitFailure), settle),
-        ) as Effect.Effect<RunReport, HostsSettleError>,
+        Effect.gen(function* () {
+          const settlement = yield* Effect.exit(settleReport)
+          if (yield* Deferred.isDone(operationFailure))
+            return yield* Effect.fail(yield* Deferred.await(operationFailure))
+          if (yield* Deferred.isDone(hostExitFailure))
+            return yield* Effect.fail(yield* Deferred.await(hostExitFailure))
+          if (Exit.isFailure(settlement))
+            return yield* Effect.failCause(settlement.cause)
+          return settlement.value
+        }) as Effect.Effect<RunReport, HostsSettleError>,
+      settleReport: () => settleReport,
     }
   })
 
-const makeHostsManaged = <const HS extends Hosts>(options: HostsOptions<HS>) =>
+const makeHostsManaged = <const HS extends Hosts, Net extends boolean = false>(
+  options: HostsOptions<HS, Net>,
+) =>
   makeHostsWithServices(options).pipe(Effect.provide(layer))
 
-export function make<const HS extends Hosts>(
-  options: HostsOptions<HS>,
-): Effect.Effect<HostsDriver<HS>, HostsError, Scope.Scope>
+export function make<const HS extends Hosts, Net extends boolean = false>(
+  options: HostsOptions<HS, Net>,
+): Effect.Effect<HostsDriver<HS, Net>, HostsError, Scope.Scope>
 export function make(
   options?: Options,
 ): Effect.Effect<
@@ -320,7 +351,7 @@ export function make(
   Effect.Error<ReturnType<typeof makeManaged>>,
   Scope.Scope
 >
-export function make(options?: Options | HostsOptions<Hosts>) {
+export function make(options?: Options | HostsOptions<Hosts, boolean>) {
   if (isHostsOptions(options)) {
     return makeHostsManaged(options).pipe(
       Effect.map(({ context, settle }) => ({ ...context, settle })),
@@ -333,8 +364,8 @@ type Program<A, E, R> = (
   driver: Driver,
 ) => Effect.Effect<A, E, R>
 
-type HostsProgram<HS extends Hosts, A, E, R> = (
-  context: HostsContext<HS>,
+type HostsProgram<HS extends Hosts, A, E, R, Net extends boolean = false> = (
+  context: HostsContext<HS, Net>,
 ) => Effect.Effect<A, E, R>
 
 const runReport = <A, E, R>(
@@ -361,9 +392,9 @@ const runReport = <A, E, R>(
     ),
   )
 
-const runHostsReport = <const HS extends Hosts, A, E, R>(
-  options: HostsOptions<HS>,
-  program: HostsProgram<HS, A, E, R>,
+const runHostsReport = <const HS extends Hosts, A, E, R, Net extends boolean = false>(
+  options: HostsOptions<HS, Net>,
+  program: HostsProgram<HS, A, E, R, Net>,
 ): Effect.Effect<
   { readonly value: A; readonly report: RunReport },
   E | HostsError | HostsSettleError,
@@ -384,7 +415,7 @@ const runHostsReport = <const HS extends Hosts, A, E, R>(
             ),
           ),
         )
-        const settlement = yield* Effect.exit(runtime.settle())
+        const settlement = yield* Effect.exit(runtime.settleReport())
         if (Exit.isFailure(useExit) && Exit.isFailure(settlement))
           return yield* Effect.failCause(
             Cause.combine(useExit.cause, settlement.cause),
@@ -397,9 +428,9 @@ const runHostsReport = <const HS extends Hosts, A, E, R>(
     ),
   )
 
-export function useReport<const HS extends Hosts, A, E, R>(
-  options: HostsOptions<HS>,
-  program: HostsProgram<HS, A, E, R>,
+export function useReport<const HS extends Hosts, A, E, R, Net extends boolean = false>(
+  options: HostsOptions<HS, Net>,
+  program: HostsProgram<HS, A, E, R, Net>,
 ): Effect.Effect<
   { readonly value: A; readonly report: RunReport },
   E | HostsError | HostsSettleError,
@@ -415,10 +446,10 @@ export function useReport<A, E, R>(
 export function useReport(
   optionsOrProgram:
     | Options
-    | HostsOptions<Hosts>
+    | HostsOptions<Hosts, boolean>
     | Program<unknown, unknown, unknown>
-    | HostsProgram<Hosts, unknown, unknown, unknown>,
-  program?: Program<unknown, unknown, unknown> | HostsProgram<Hosts, unknown, unknown, unknown>,
+    | HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
+  program?: Program<unknown, unknown, unknown> | HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
 ): Effect.Effect<
   { readonly value: unknown; readonly report: RunReport },
   unknown,
@@ -431,7 +462,7 @@ export function useReport(
   if (isHostsOptions(optionsOrProgram))
     return runHostsReport(
       optionsOrProgram,
-      program as HostsProgram<Hosts, unknown, unknown, unknown>,
+      program as HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
     )
   return runReport(
     optionsOrProgram,
@@ -442,14 +473,14 @@ export function useReport(
 const run = <A, E, R>(options: Options, program: Program<A, E, R>) =>
   runReport(options, program).pipe(Effect.map(({ value }) => value))
 
-const runHosts = <const HS extends Hosts, A, E, R>(
-  options: HostsOptions<HS>,
-  program: HostsProgram<HS, A, E, R>,
+const runHosts = <const HS extends Hosts, A, E, R, Net extends boolean = false>(
+  options: HostsOptions<HS, Net>,
+  program: HostsProgram<HS, A, E, R, Net>,
 ) => runHostsReport(options, program).pipe(Effect.map(({ value }) => value))
 
-export function use<const HS extends Hosts, A, E, R>(
-  options: HostsOptions<HS>,
-  program: HostsProgram<HS, A, E, R>,
+export function use<const HS extends Hosts, A, E, R, Net extends boolean = false>(
+  options: HostsOptions<HS, Net>,
+  program: HostsProgram<HS, A, E, R, Net>,
 ): Effect.Effect<A, E | HostsError | HostsSettleError, R>
 export function use<A, E, R>(
   f: Program<A, E, R>,
@@ -461,10 +492,10 @@ export function use<A, E, R>(
 export function use(
   optionsOrProgram:
     | Options
-    | HostsOptions<Hosts>
+    | HostsOptions<Hosts, boolean>
     | Program<unknown, unknown, unknown>
-    | HostsProgram<Hosts, unknown, unknown, unknown>,
-  program?: Program<unknown, unknown, unknown> | HostsProgram<Hosts, unknown, unknown, unknown>,
+    | HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
+  program?: Program<unknown, unknown, unknown> | HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
 ): Effect.Effect<unknown, unknown, unknown> {
   if (typeof optionsOrProgram === "function")
     return run({}, optionsOrProgram as Program<unknown, unknown, unknown>)
@@ -473,7 +504,7 @@ export function use(
   if (isHostsOptions(optionsOrProgram))
     return runHosts(
       optionsOrProgram,
-      program as HostsProgram<Hosts, unknown, unknown, unknown>,
+      program as HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
     )
   return run(
     optionsOrProgram,
@@ -485,10 +516,21 @@ export { OpenCodeDriverError } from "./error.js"
 export { GuiLaunchError } from "./gui.js"
 export { RuneLaunchError } from "./rune.js"
 export {
+  LlmCallError,
   LlmControllerError,
   LlmModeError,
   LlmSettlementError,
 } from "./llm-controller.js"
+export { HostError } from "../host/types.js"
+export type {
+  Host,
+  Hosts,
+  HostsContext,
+  HostsDriver,
+  HostsError,
+  HostsSettleError,
+} from "../host/types.js"
+export { tui } from "../host/tui.js"
 export {
   UiCapabilityError,
   UiElementAmbiguousError,

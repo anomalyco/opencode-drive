@@ -6,8 +6,11 @@ type Spans = Frame["lines"][number]["spans"]
 type Span = Spans[number]
 type Color = Span["fg"]
 
-const SPINNER_GLYPHS =
-  /[\u2800-\u28FF\u2580\u2582\u2584\u2586\u2588\u258C\u2590\u2591\u2592\u2593\u2596\u2597\u2598\u2599\u259A\u259B\u259C\u259D\u259E\u259F\u25A0\u25A1\u25A7\u25A8\u25A9\u25AA\u25AB\u{1CD00}-\u{1CEAF}\u{1FB00}-\u{1FBFF}]/gu
+// OpenCode's default spinner frames, the animations-off/still glyph, and the
+// default one-cell seed frames. Other one-cell motion presets reuse common UI
+// chrome (checkboxes, block bars, borders), so masking them would collapse
+// distinct screens.
+const SPINNER_GLYPHS = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏▪▫⋯]/gu
 
 const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T[\d:.]+Z?/g
 const COMPOUND_DURATION = /\b\d+m \d+s\b/g
@@ -19,17 +22,29 @@ const TOOL_ID = /\btool_\d+\b/g
 
 const SPINNER_PLACEHOLDER = "⠿"
 
+const MASK_RULES: ReadonlyArray<{
+  readonly pattern: RegExp
+  readonly replacement: string
+}> = [
+  { pattern: SPINNER_GLYPHS, replacement: SPINNER_PLACEHOLDER },
+  { pattern: ISO_TIMESTAMP, replacement: "<timestamp>" },
+  { pattern: COMPOUND_DURATION, replacement: "<duration>" },
+  { pattern: DURATION, replacement: "<duration>" },
+  { pattern: CLOCK_TIME, replacement: "<time>" },
+  { pattern: PREFIXED_ID, replacement: "<id>" },
+  { pattern: INV_ID, replacement: "<id>" },
+  { pattern: TOOL_ID, replacement: "<id>" },
+]
+
 /** Masks volatile text while preserving the rest of the span. */
-export const maskScreenText = (text: string): string =>
-  text
-    .replace(SPINNER_GLYPHS, SPINNER_PLACEHOLDER)
-    .replace(ISO_TIMESTAMP, "<timestamp>")
-    .replace(COMPOUND_DURATION, "<duration>")
-    .replace(DURATION, "<duration>")
-    .replace(CLOCK_TIME, "<time>")
-    .replace(PREFIXED_ID, "<id>")
-    .replace(INV_ID, "<id>")
-    .replace(TOOL_ID, "<id>")
+export const maskScreenText = (text: string): string => {
+  let masked = text
+  for (const rule of MASK_RULES) {
+    rule.pattern.lastIndex = 0
+    masked = masked.replace(rule.pattern, rule.replacement)
+  }
+  return masked
+}
 
 const sameColor = (left: Color, right: Color) =>
   left === right ||
@@ -49,6 +64,53 @@ interface StyledText {
   readonly attributes: number
 }
 
+function applyMaskRule(
+  cells: ReadonlyArray<Cell>,
+  pattern: RegExp,
+  replacement: string,
+): Cell[] {
+  const starts: number[] = []
+  let text = ""
+  for (const cell of cells) {
+    starts.push(text.length)
+    text += cell.char
+  }
+  const matches: Array<{ readonly start: number; readonly end: number }> = []
+  pattern.lastIndex = 0
+  for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
+    if (match[0] === "") {
+      pattern.lastIndex += 1
+      continue
+    }
+    const start = starts.indexOf(match.index)
+    if (start === -1) continue
+    let end = start
+    const matchEnd = match.index + match[0].length
+    while (end < cells.length && starts[end]! < matchEnd) end += 1
+    matches.push({ start, end })
+  }
+  if (matches.length === 0) return [...cells]
+  const result: Cell[] = []
+  let cursor = 0
+  for (const match of matches) {
+    if (match.start < cursor) continue
+    for (let index = cursor; index < match.start; index += 1)
+      result.push(cells[index]!)
+    const style = cells[match.start]!
+    for (const char of replacement)
+      result.push({
+        char,
+        fg: style.fg,
+        bg: style.bg,
+        attributes: style.attributes,
+      })
+    cursor = match.end
+  }
+  for (let index = cursor; index < cells.length; index += 1)
+    result.push(cells[index]!)
+  return result
+}
+
 function normalizeLine(spans: Spans) {
   const cells: Cell[] = []
   for (const span of spans) {
@@ -62,8 +124,11 @@ function normalizeLine(spans: Spans) {
     }
   }
   while (cells.length > 0 && cells[cells.length - 1]!.char === " ") cells.pop()
+  let masked: ReadonlyArray<Cell> = cells
+  for (const rule of MASK_RULES)
+    masked = applyMaskRule(masked, rule.pattern, rule.replacement)
   const groups: StyledText[] = []
-  for (const cell of cells) {
+  for (const cell of masked) {
     const previous = groups[groups.length - 1]
     if (
       previous !== undefined &&
@@ -82,7 +147,7 @@ function normalizeLine(spans: Spans) {
     }
   }
   return groups.map((group) => [
-    maskScreenText(group.text),
+    group.text,
     [...group.fg],
     [...group.bg],
     group.attributes,
@@ -95,7 +160,7 @@ export const sha256Hex = (data: string | Uint8Array): string =>
 /**
  * Deterministic screen hash: sha256 over each line's styled spans after
  * trailing blank cells are trimmed and volatile text (spinners, durations,
- * clocks, timestamps and ids) is masked.
+ * clocks, timestamps and ids) is masked across the full line text.
  */
 export function screenHash(frame: Frame): string {
   const normalized = frame.lines.map((line) => normalizeLine(line.spans))

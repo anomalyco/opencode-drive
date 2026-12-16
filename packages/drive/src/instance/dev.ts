@@ -23,7 +23,7 @@ export const prepareDev = Effect.fn("OpenCodeInstance.prepareDev")(function* (
         throw new Error(`OpenCode development dependency not found: ${solid}; run bun install in ${root}`)
       if (!(await Bun.file(simulation).exists()))
         throw new Error(
-          `OpenCode development checkout does not include simulation support: ${simulation}; --dev requires a V2 checkout with packages/simulation`,
+          `OpenCode development checkout does not include simulation support: ${simulation}; opencode.dev requires a V2 checkout with packages/simulation`,
         )
       const preload = join(artifacts, "node_modules", "@opentui", "solid")
       await mkdir(join(artifacts, "node_modules", "@opentui"), {

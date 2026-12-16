@@ -25,22 +25,12 @@ export interface Target {
 }
 
 /**
- * Resolves the OpenCode launch target. Precedence: an explicit CLI --dev flag
- * (OPENCODE_DRIVE_DEV_FORCE=1 with OPENCODE_DRIVE_DEV), then explicit script
- * options (`dev` or `command`), then an ambient OPENCODE_DRIVE_DEV, then the
- * default binary.
+ * Resolves the OpenCode launch target from the script's explicit `opencode`
+ * options (`dev` or `command`). There is no CLI flag or ambient environment
+ * fallback; without an explicit target the default binary is used.
  */
-export function resolveTarget(
-  options: Target = {},
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): Target {
-  const forced = env.OPENCODE_DRIVE_DEV_FORCE === "1" && env.OPENCODE_DRIVE_DEV !== undefined && env.OPENCODE_DRIVE_DEV !== ""
-    ? env.OPENCODE_DRIVE_DEV
-    : undefined
-  if (forced !== undefined) return { ...options, dev: forced, command: undefined }
-  if (options.dev !== undefined || options.command !== undefined) return options
-  const ambient = env.OPENCODE_DRIVE_DEV
-  return ambient === undefined || ambient === "" ? options : { ...options, dev: ambient }
+export function resolveTarget(options: Target = {}): Target {
+  return options
 }
 
 export interface Options {

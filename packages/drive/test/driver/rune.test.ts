@@ -93,15 +93,13 @@ describe("OpenCodeRune", () => {
       const root = yield* temporary
       const binary = join(root, "opencode-desktop")
       yield* Effect.promise(() => writeFile(binary, ""))
-      expect(OpenCodeRune.resolveTarget({ binary }, {})).toEqual({ _tag: "Binary", path: binary })
-      expect(OpenCodeRune.resolveTarget({ checkout: root }, {})).toEqual({ _tag: "Checkout", path: root })
-      expect(OpenCodeRune.resolveTarget({ dev: root }, {})).toEqual({ _tag: "Checkout", path: root })
-      expect(OpenCodeRune.resolveTarget({ checkout: root, dev: binary }, {})).toEqual({ _tag: "Checkout", path: root })
+      expect(OpenCodeRune.resolveTarget({ binary })).toEqual({ _tag: "Binary", path: binary })
+      expect(OpenCodeRune.resolveTarget({ checkout: root })).toEqual({ _tag: "Checkout", path: root })
+      expect(OpenCodeRune.resolveTarget({ dev: root })).toEqual({ _tag: "Checkout", path: root })
+      expect(OpenCodeRune.resolveTarget({ checkout: root, dev: binary })).toEqual({ _tag: "Checkout", path: root })
       // A directory given as the binary is run as given, not built.
-      expect(OpenCodeRune.resolveTarget({ binary: root, dev: root }, {})).toEqual({ _tag: "Binary", path: root })
-      expect(OpenCodeRune.resolveTarget({}, { OPENCODE_DRIVE_GUI: root })).toEqual({ _tag: "Checkout", path: root })
-      expect(OpenCodeRune.resolveTarget({}, { OPENCODE_DRIVE_GUI: binary })).toEqual({ _tag: "Binary", path: binary })
-      expect(OpenCodeRune.resolveTarget({}, {})).toBeUndefined()
+      expect(OpenCodeRune.resolveTarget({ binary: root, dev: root })).toEqual({ _tag: "Binary", path: root })
+      expect(OpenCodeRune.resolveTarget({})).toBeUndefined()
     })))
 
   it.effect("returns the executable a checkout's build reports", () =>
@@ -258,6 +256,45 @@ describe("OpenCodeRune", () => {
       expect(bobManifest.endpoints.ui).toBe(bob.endpoint)
     })))
 
+  it.live("allocates the Rune endpoint only after the checkout build", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const root = yield* temporary
+      const artifacts = join(root, "artifacts")
+      const instance = yield* launchInstance(root, artifacts)
+      const binary = yield* fakeRuneBinary(root)
+      const marker = join(root, "build-started")
+      const artifact = JSON.stringify({
+        reason: "compiler-artifact",
+        target: { name: "opencode-desktop" },
+        executable: binary,
+      })
+      const { checkout, bin } = yield* fakeCargo(
+        root,
+        `echo started > "${marker}"\nsleep 0.5\necho '${artifact}'`,
+      )
+      const fiber = yield* withPath(
+        bin,
+        OpenCodeRune.launch(instance, { id: "built", checkout, timeout: 15_000 }),
+      ).pipe(Effect.forkChild)
+      yield* Effect.promise(async () => {
+        const deadline = Date.now() + 10_000
+        while (!(await Bun.file(marker).exists()) && Date.now() < deadline)
+          await Bun.sleep(25)
+      })
+      expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(true)
+      const registry = join(artifacts, "hosts", "built", "drive")
+      const exists = (path: string) =>
+        Effect.promise(() => readdir(path).then(() => true, () => false))
+      expect(yield* exists(registry)).toBe(false)
+      const launched = yield* Fiber.join(fiber)
+      expect(yield* exists(registry)).toBe(true)
+      const launchRecord = yield* Effect.promise(() =>
+        Bun.file(join(artifacts, "hosts", "built", "rune", "launch.json")).json(),
+      ) as { readonly pid: number }
+      yield* launched.stop
+      expect(yield* gone([launchRecord.pid])).toEqual([])
+    })), 20_000)
+
   it.live("launches Rune with its own manifest, compatibility, failure and stop", () =>
     Effect.scoped(Effect.gen(function* () {
       const root = yield* temporary
@@ -335,12 +372,15 @@ describe("OpenCodeRune", () => {
       const artifacts = join(root, "artifacts")
       const instance = yield* launchInstance(root, artifacts)
       const binary = yield* fakeRuneBinary(root)
+      const trigger = join(root, "exit-trigger")
       const launched = yield* OpenCodeRune.launch(instance, {
         id: "crash",
         binary,
-        env: { FAKE_RUNE_LIFETIME_MS: "2000" },
+        env: { FAKE_RUNE_EXIT_TRIGGER: trigger },
         timeout: 10_000,
       })
+      // Only exit once launch (and its readiness checks) has completed.
+      yield* Effect.promise(() => Bun.write(trigger, ""))
       const exit = yield* Effect.exit(launched.failure)
       expect(Exit.isFailure(exit)).toBe(true)
       expect(String(exit)).toContain("Rune exited with status 0")

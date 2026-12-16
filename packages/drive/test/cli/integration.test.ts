@@ -168,13 +168,15 @@ export default defineScript({
     expect(await Bun.file(join(artifacts, "child.pid")).exists()).toBe(true)
   })
 
-  test("prints a nested cause when a script error has an empty message", async () => {
+  test("prints a nested cause once when a script error has an empty message", async () => {
     const root = await temporary()
     const child = spawn(["run", fixture("empty-message-script.ts")], root)
     const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
 
     expect(status).toBe(1)
     expect(stderr).toContain("schema mismatch")
+    expect(stderr.match(/schema mismatch/g)).toHaveLength(1)
+    expect(stderr).not.toContain("program exited with status")
   })
 
   test("checks a typed script without modifying its source directory", async () => {
@@ -341,13 +343,96 @@ export default defineScript({
     expect(result.secondPid).not.toBe(result.firstPid)
   }, 60_000)
 
-  test("rejects the removed callback script shape", async () => {
+  test("rejects an invalid default-exported function before importing it", async () => {
     const root = await temporary()
-    const child = spawn(["run", fixture("callback-script.ts")], root)
-    expect(await child.exited).toBe(1)
-    expect(await new Response(child.stderr).text()).toContain(
-      "script must default-export defineScript(...)",
+    const marker = join(root, "imported.txt")
+    const script = join(root, "callback-script.ts")
+    await Bun.write(
+      script,
+      `import { writeFileSync } from "node:fs"
+writeFileSync(${JSON.stringify(marker)}, "imported")
+export default async function callbackScript() {}
+`,
     )
+    const child = spawn(["run", script], root)
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status).toBe(1)
+    expect(`${stdout}\n${stderr}`).toContain("not assignable")
+    expect(await Bun.file(marker).exists()).toBe(false)
+
+    const scriptMarker = join(root, "script-imported.txt")
+    const invalidScript = join(root, "async-script.ts")
+    await Bun.write(
+      invalidScript,
+      `import { writeFileSync } from "node:fs"
+import { defineScript } from "opencode-drive"
+writeFileSync(${JSON.stringify(scriptMarker)}, "imported")
+export default defineScript({ run: async () => {} })
+`,
+    )
+    const scriptChild = spawn(["run", invalidScript], root)
+    const [scriptStatus, scriptStdout, scriptStderr] = await Promise.all([
+      scriptChild.exited,
+      new Response(scriptChild.stdout).text(),
+      new Response(scriptChild.stderr).text(),
+    ])
+    expect(scriptStatus).toBe(1)
+    expect(`${scriptStdout}\n${scriptStderr}`).toContain("not assignable")
+    expect(await Bun.file(scriptMarker).exists()).toBe(false)
+  })
+
+  test("rejects an artifact root beneath ambient OpenCode configuration", async () => {
+    const root = await temporary()
+    await mkdir(join(root, ".opencode", "skills", "ambient"), { recursive: true })
+    const script = join(root, "ambient-check.ts")
+    await Bun.write(
+      script,
+      `import { defineScript } from "opencode-drive"
+import * as Effect from "effect/Effect"
+export default defineScript({ launch: "manual", run: () => Effect.void })
+`,
+    )
+    const child = spawn(["check", script], root)
+    const [status, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stderr).text(),
+    ])
+    expect(status).toBe(1)
+    expect(stderr).toContain(`would inherit ambient OpenCode configuration from ${join(root, ".opencode")}`)
+    expect(stderr).toContain("use a neutral TMPDIR")
+  })
+
+  test("rejects invalid rune options", async () => {
+    const root = await temporary()
+    for (const [field, expression] of [
+      ["checkout", "{ checkout: 42 }"],
+      ["id", "{ id: 42 }"],
+      ["compatibility", '{ compatibility: "legacy" }'],
+    ] as const) {
+      const script = join(root, `invalid-rune-${field}.ts`)
+      await Bun.write(
+        script,
+        `import { defineScript } from "opencode-drive"
+import * as Effect from "effect/Effect"
+const rune = ${expression}
+export default defineScript({ launch: "manual", rune, run: () => Effect.void } as any)
+`,
+      )
+      const child = spawn(["run", script], root)
+      const [status, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ])
+      expect(status, `${field}: ${stdout}\n${stderr}`).toBe(1)
+      expect(`${stdout}\n${stderr}`, field).toContain(
+        "script must default-export defineScript(...)",
+      )
+    }
   })
 
   test("does not apply primary TUI options to additional TUIs", async () => {
@@ -368,8 +453,8 @@ export default defineScript({
     await Bun.write(
       script,
       callback === "setup"
-        ? `import { Effect } from "effect"\nimport { defineScript } from "opencode-drive"\nexport default defineScript({ setup: async () => {}, run: () => Effect.void })\n`
-        : `import { defineScript } from "opencode-drive"\nexport default defineScript({ run: async () => {} })\n`,
+        ? "// @ts-nocheck\n" + `import { Effect } from "effect"\nimport { defineScript } from "opencode-drive"\nexport default defineScript({ setup: async () => {}, run: () => Effect.void })\n`
+        : "// @ts-nocheck\n" + `import { defineScript } from "opencode-drive"\nexport default defineScript({ run: async () => {} })\n`,
     )
     const child = spawn(["run", script], root)
     expect(await child.exited).toBe(1)
@@ -385,7 +470,7 @@ export default defineScript({
     const script = join(root, "promise-predicate-script.js")
     await Bun.write(
       script,
-      `import { defineScript } from "opencode-drive"\nexport default defineScript({ run: ({ ui }) => ui.waitFor(() => Promise.resolve(false)) })\n`,
+      `// @ts-nocheck\nimport { defineScript } from "opencode-drive"\nexport default defineScript({ run: ({ ui }) => ui.waitFor(() => Promise.resolve(false)) })\n`,
     )
     const child = spawn(["run", script], root)
     expect(await child.exited).toBe(1)
@@ -461,93 +546,228 @@ export default defineScript({
     expect(await Bun.file(join(root, "registry", `${name}.json`)).exists()).toBe(false)
   })
 
-  test("run --dev resolves the path and takes precedence over ambient OPENCODE_DRIVE_DEV", async () => {
+  test("uses a script's opencode.dev in legacy mode and ignores ambient OPENCODE_DRIVE_DEV", async () => {
     const root = await temporary()
-    const checkout = join(root, "relative-opencode")
-    await Promise.all([
-      mkdir(join(checkout, "packages", "cli", "src"), { recursive: true }),
-      mkdir(join(checkout, "packages", "tui", "node_modules", "@opentui", "solid"), { recursive: true }),
-      mkdir(join(checkout, "packages", "simulation"), { recursive: true }),
-    ])
-    await Promise.all([
-      Bun.write(join(checkout, "packages", "cli", "src", "index.ts"), ""),
-      Bun.write(join(checkout, "packages", "tui", "node_modules", "@opentui", "solid", "package.json"), "{}"),
-      Bun.write(join(checkout, "packages", "simulation", "package.json"), "{}"),
-    ])
-    const marker = join(root, "env.json")
-    const script = join(root, "env-script.ts")
+    await disableDefaultOpencode(root)
+    const scriptDev = await devCheckout(root, "script-dev")
+    const ambient = await devCheckout(root, "ambient-dev")
+    const script = join(root, "legacy-dev-program.ts")
     await Bun.write(
       script,
-      `import { defineScript } from "opencode-drive"
-import * as Effect from "effect/Effect"
-export default defineScript({
-  launch: "manual",
-  run: () => Effect.tryPromise(() => Bun.write(${JSON.stringify(marker)}, JSON.stringify({ dev: process.env.OPENCODE_DRIVE_DEV, force: process.env.OPENCODE_DRIVE_DEV_FORCE }))),
-})`,
+      `import { Effect } from "effect"
+import { OpenCodeDriver } from "opencode-drive"
+export default OpenCodeDriver.use({
+  keepArtifacts: true,
+  opencode: { dev: ${JSON.stringify(scriptDev.checkout)} },
+}, () => Effect.void)
+`,
     )
-    const child = Bun.spawn(
-      [process.execPath, resolve("src/cli/index.ts"), "run", "--dev", "relative-opencode", script],
-      {
-        cwd: root,
-        env: { ...baseEnv(root), OPENCODE_DRIVE_DEV: "/ambient" },
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    )
-    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
-    expect(status, stderr).toBe(0)
-    expect(JSON.parse(await Bun.file(marker).text())).toEqual({
-      dev: join(root, "relative-opencode"),
-      force: "1",
+    const child = spawnIn(root, ["run", script], {
+      OPENCODE_DRIVE_DEV: ambient.checkout,
     })
-  })
-
-  test("runs a defineScript module through run", async () => {
-    const root = await temporary()
-    const marker = join(root, "define-script.txt")
-    const script = join(root, "define-script.ts")
-    await Bun.write(
-      script,
-      `import { defineScript } from "opencode-drive"
-import * as Effect from "effect/Effect"
-export default defineScript({
-  launch: "manual",
-  run: () => Effect.tryPromise(() => Bun.write(${JSON.stringify(marker)}, "ran\\n")),
-})`,
-    )
-    const child = spawn(["run", script], root)
     const [status, stdout, stderr] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ])
     expect(status, `${stdout}\n${stderr}`).toBe(0)
-    expect(await Bun.file(marker).text()).toBe("ran\n")
+    expect(await Bun.file(scriptDev.marker).exists()).toBe(true)
+    expect(await Bun.file(ambient.marker).exists()).toBe(false)
   }, 30_000)
 
-  test("reads OPENCODE_DRIVE_DEV as the dev default when the script sets no target", async () => {
+  test("uses a script's opencode.dev in hosts mode", async () => {
     const root = await temporary()
-    const marker = join(root, "program-marker.txt")
-    const program = join(root, "program.ts")
+    await disableDefaultOpencode(root)
+    const hostsDev = await devCheckout(root, "hosts-dev")
+    const script = join(root, "hosts-dev-program.ts")
+    await Bun.write(
+      script,
+      `import { Effect } from "effect"
+import { OpenCodeDriver } from "opencode-drive"
+export default OpenCodeDriver.use({
+  keepArtifacts: true,
+  hosts: {},
+  opencode: { dev: ${JSON.stringify(hostsDev.checkout)} },
+}, () => Effect.void)
+`,
+    )
+    const child = spawnIn(root, ["run", script])
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status, `${stdout}\n${stderr}`).toBe(0)
+    expect(await Bun.file(hostsDev.marker).exists()).toBe(true)
+  }, 30_000)
+
+  test("uses a defineScript opencode.dev checkout", async () => {
+    const root = await temporary()
+    await disableDefaultOpencode(root)
+    const scriptDev = await devCheckout(root, "define-script-dev")
+    const script = join(root, "dev-script.ts")
+    await Bun.write(
+      script,
+      `import { defineScript } from "opencode-drive"
+import * as Effect from "effect/Effect"
+export default defineScript({
+  launch: "manual",
+  opencode: { dev: ${JSON.stringify(scriptDev.checkout)} },
+  run: ({ server }) => server.launch().pipe(Effect.asVoid),
+})
+`,
+    )
+    const child = spawnIn(root, ["run", script])
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status, `${stdout}\n${stderr}`).toBe(0)
+    expect(await Bun.file(scriptDev.marker).exists()).toBe(true)
+  }, 30_000)
+
+  test("ignores OPENCODE_DRIVE_DEV when the script sets no target", async () => {
+    const root = await temporary()
+    await disableDefaultOpencode(root)
+    const ambient = await devCheckout(root, "ambient-dev")
+    const program = join(root, "hosts-ambient-program.ts")
     await Bun.write(
       program,
       `import { Effect } from "effect"
 import { OpenCodeDriver } from "opencode-drive"
-void OpenCodeDriver
-export default Effect.tryPromise(() => Bun.write(${JSON.stringify(marker)}, process.env.OPENCODE_DRIVE_DEV ?? ""))
+export default OpenCodeDriver.use({
+  keepArtifacts: true,
+  hosts: {},
+}, () => Effect.void)
 `,
     )
-    const child = spawn(["run", program], root, { env: { OPENCODE_DRIVE_DEV: "/ambient-dev" } })
+    const child = spawnIn(root, ["run", program], { OPENCODE_DRIVE_DEV: ambient.checkout })
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status, `${stdout}\n${stderr}`).not.toBe(0)
+    expect(await Bun.file(ambient.marker).exists()).toBe(false)
+  }, 30_000)
+
+  test("uses a gui-rune script's rune options and ignores ambient GUI/RUNE variables", async () => {
+    const root = await temporary()
+    const binary = join(root, "desktop-bin")
+    await Bun.write(
+      binary,
+      `#!/bin/sh
+exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixture("fake-rune.ts"))} "$@"
+`,
+    )
+    await chmod(binary, 0o755)
+    const result = join(root, "gui-rune-result.json")
+    const script = join(root, "gui-rune-script.ts")
+    await Bun.write(
+      script,
+      `import { defineScript } from "opencode-drive"
+import * as Effect from "effect/Effect"
+export default defineScript({
+  launch: "gui-rune",
+  project: { files: { ".opencode/opencode.jsonc": "{}" } },
+  rune: { binary: ${JSON.stringify(binary)} },
+  run: ({ ui }) =>
+    Effect.gen(function* () {
+      const state = yield* ui.state()
+      yield* Effect.tryPromise(() =>
+        Bun.write(${JSON.stringify(result)}, JSON.stringify({ editor: state.focused.editor })),
+      ).pipe(Effect.asVoid)
+    }),
+})
+`,
+    )
+    const child = spawnIn(root, ["run", script], {
+      FAKE_OPENCODE_ARGS: "no-llm-request",
+      OPENCODE_DRIVE_GUI: join(root, "ambient-gui"),
+      OPENCODE_DRIVE_RUNE: join(root, "ambient-rune"),
+    })
     const [status, stdout, stderr] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ])
     expect(status, `${stdout}\n${stderr}`).toBe(0)
-    expect(await Bun.file(marker).text()).toBe("/ambient-dev")
-  }, 30_000)
+    expect(await Bun.file(result).json()).toEqual({ editor: true })
+
+    const noTargetScript = join(root, "gui-rune-no-target.ts")
+    await Bun.write(
+      noTargetScript,
+      `import { defineScript } from "opencode-drive"
+import * as Effect from "effect/Effect"
+export default defineScript({
+  launch: "gui-rune",
+  project: { files: { ".opencode/opencode.jsonc": "{}" } },
+  run: () => Effect.void,
 })
+`,
+    )
+    const ambientChild = spawnIn(root, ["run", noTargetScript], {
+      FAKE_OPENCODE_ARGS: "no-llm-request",
+      OPENCODE_DRIVE_GUI: binary,
+      OPENCODE_DRIVE_RUNE: binary,
+    })
+    const [ambientStatus, ambientStdout, ambientStderr] = await Promise.all([
+      ambientChild.exited,
+      new Response(ambientChild.stdout).text(),
+      new Response(ambientChild.stderr).text(),
+    ])
+    expect(ambientStatus, `${ambientStdout}\n${ambientStderr}`).toBe(1)
+    expect(`${ambientStdout}\n${ambientStderr}`).toContain(
+      "gui-rune needs rune.binary, rune.checkout, or rune.dev",
+    )
+  }, 60_000)
+
+})
+
+async function devCheckout(root: string, name: string) {
+  const checkout = join(root, name)
+  const marker = join(root, `${name}.launched.json`)
+  await Promise.all([
+    mkdir(join(checkout, "packages", "cli", "src", "services"), { recursive: true }),
+    mkdir(join(checkout, "packages", "tui", "node_modules", "@opentui", "solid", "scripts"), { recursive: true }),
+    mkdir(join(checkout, "packages", "simulation"), { recursive: true }),
+  ])
+  await Promise.all([
+    Bun.write(
+      join(checkout, "packages", "cli", "src", "index.ts"),
+      `await Bun.write(${JSON.stringify(marker)}, JSON.stringify({ argv: process.argv.slice(2) }))
+process.argv.push("no-llm-request")
+await import(${JSON.stringify(fixture("fake-opencode.ts"))})
+`,
+    ),
+    Bun.write(join(checkout, "packages", "cli", "src", "services", "standalone.ts"), ""),
+    Bun.write(join(checkout, "packages", "tui", "node_modules", "@opentui", "solid", "package.json"), "{}"),
+    Bun.write(join(checkout, "packages", "tui", "node_modules", "@opentui", "solid", "scripts", "preload.js"), ""),
+    Bun.write(join(checkout, "packages", "simulation", "package.json"), "{}"),
+  ])
+  return { checkout, marker }
+}
+
+async function disableDefaultOpencode(root: string) {
+  const shim = join(root, "bin", "opencode2")
+  await Bun.write(shim, "#!/bin/sh\necho unexpected default opencode2 >&2\nexit 1\n")
+  await chmod(shim, 0o755)
+}
+
+function spawnIn(
+  root: string,
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>> = {},
+) {
+  return Bun.spawn([process.execPath, resolve("src/cli/index.ts"), ...args], {
+    cwd: root,
+    env: { ...baseEnv(root), ...env },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+}
 
 function baseEnv(root: string) {
   return {

@@ -58,6 +58,27 @@ export interface Options {
 
 export type StepPatch = Partial<Step>
 
+/**
+ * Replay schemas use `Schema.optionalKey`, which rejects an explicit
+ * `undefined`. Drop undefined object properties (and array holes) recursively
+ * so producers can pass optional fields directly.
+ */
+function stripUndefined<T>(value: T): T
+function stripUndefined(value: unknown): unknown {
+  if (Array.isArray(value))
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefined(item))
+  if (value !== null && typeof value === "object") {
+    const result: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      if (item !== undefined) result[key] = stripUndefined(item)
+    }
+    return result
+  }
+  return value
+}
+
 export interface Store {
   readonly directory: string
   /** Writes a terminal frame JSON to `frames/<sha>.json` and returns the relative path. */
@@ -72,6 +93,8 @@ export interface Store {
   appendStep(step: Step): Effect.Effect<number>
   updateStep(index: number, patch: StepPatch): Effect.Effect<Step, ReplayStoreError>
   setOutcome(outcome: Outcome): Effect.Effect<void>
+  /** Registers a host, replacing an existing host with the same id. */
+  upsertHost(host: Host): Effect.Effect<void>
   /** Atomically writes `replay.json` and returns its absolute path. */
   finalize(): Effect.Effect<string, ReplayStoreError>
 }
@@ -84,7 +107,7 @@ export const make = Effect.fn("ReplayStore.make")(function* (
   yield* attempt("replay.init", () => mkdir(root, { recursive: true }))
   const lock = yield* Semaphore.make(1)
   const written = new Set<string>()
-  const hosts = [...options.hosts]
+  const hosts: Host[] = options.hosts.map((host) => stripUndefined(host))
   const source = options.source
   const id = options.id
   let boot: Boot = { observe: {} }
@@ -163,14 +186,14 @@ export const make = Effect.fn("ReplayStore.make")(function* (
   const setBoot = (next: Boot) =>
     lock.withPermit(
       Effect.sync(() => {
-        boot = next
+        boot = stripUndefined(next)
       }),
     )
 
   const appendStep = (step: Step) =>
     lock.withPermit(
       Effect.sync(() => {
-        steps.push(step)
+        steps.push(stripUndefined(step))
         return steps.length - 1
       }),
     )
@@ -186,7 +209,7 @@ export const make = Effect.fn("ReplayStore.make")(function* (
         const changes = Object.fromEntries(
           Object.entries(patch).filter(([, value]) => value !== undefined),
         )
-        const next = Object.assign({}, current, changes) as Step
+        const next = stripUndefined(Object.assign({}, current, changes)) as Step
         steps[index] = next
         return next
       }),
@@ -195,22 +218,32 @@ export const make = Effect.fn("ReplayStore.make")(function* (
   const setOutcome = (next: Outcome) =>
     lock.withPermit(
       Effect.sync(() => {
-        outcome = next
+        outcome = stripUndefined(next)
+      }),
+    )
+
+  const upsertHost = (host: Host) =>
+    lock.withPermit(
+      Effect.sync(() => {
+        const next = stripUndefined(host)
+        const index = hosts.findIndex((existing) => existing.id === next.id)
+        if (index === -1) hosts.push(next)
+        else hosts[index] = next
       }),
     )
 
   const finalize = () =>
     lock.withPermit(
       Effect.gen(function* () {
-        const replay: Replay = {
+        const replay: Replay = stripUndefined({
           format: "replay-v1",
           id,
           source,
-          hosts,
+          hosts: [...hosts],
           boot,
           steps: [...steps],
           outcome,
-        }
+        })
         const encoded = yield* encodeReplay(replay).pipe(
           Effect.mapError((cause) => error("replay.finalize", cause)),
         )
@@ -230,6 +263,7 @@ export const make = Effect.fn("ReplayStore.make")(function* (
     appendStep,
     updateStep,
     setOutcome,
+    upsertHost,
     finalize,
   } satisfies Store
 })

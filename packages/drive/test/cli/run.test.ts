@@ -89,6 +89,8 @@ describe("opencode-drive run", () => {
   test.each([
     [["run", "program.ts", "--command.ui.state"], "command flags"],
     [["run", "program.ts", "--", "argument"], "arguments after --"],
+    [["run", "--dev", "x", "program.ts"], "Unrecognized flag: --dev"],
+    [["run", "--gui", "x", "program.ts"], "Unrecognized flag: --gui"],
   ] as const)("rejects unsupported invocation %#", async (args, message) => {
     const child = spawn(args)
     const [status, stderr] = await Promise.all([
@@ -100,20 +102,11 @@ describe("opencode-drive run", () => {
   })
 })
 
-describe("OpenCode target precedence", () => {
-  test("prefers CLI dev over script options over ambient environment", () => {
-    const cli = resolveTarget(
-      { dev: "/script", command: ["custom"] },
-      {
-        OPENCODE_DRIVE_DEV: "/cli",
-        OPENCODE_DRIVE_DEV_FORCE: "1",
-      },
-    )
-    expect(cli).toEqual({ dev: "/cli", command: undefined })
-    expect(resolveTarget({ dev: "/script" }, { OPENCODE_DRIVE_DEV: "/ambient" })).toEqual({ dev: "/script" })
-    expect(resolveTarget({ command: ["custom"] }, { OPENCODE_DRIVE_DEV: "/ambient" })).toEqual({ command: ["custom"] })
-    expect(resolveTarget({}, { OPENCODE_DRIVE_DEV: "/ambient" })).toEqual({ dev: "/ambient" })
-    expect(resolveTarget({}, {})).toEqual({})
+describe("OpenCode target resolution", () => {
+  test("uses only explicit script options", () => {
+    expect(resolveTarget({ dev: "/script" })).toEqual({ dev: "/script" })
+    expect(resolveTarget({ command: ["custom"] })).toEqual({ command: ["custom"] })
+    expect(resolveTarget({})).toEqual({})
   })
 })
 

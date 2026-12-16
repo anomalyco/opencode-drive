@@ -38,9 +38,15 @@ export type TuiOps = {
     readonly args: { readonly direction: Frontend.ArrowParams["direction"] }
     readonly reply: void
   }
-  readonly focus: { readonly args: { readonly target: number }; readonly reply: void }
+  readonly focus: {
+    readonly args: { readonly target: number | Frontend.Element }
+    readonly reply: void
+  }
   readonly click: {
-    readonly args: { readonly target: number; readonly position?: OpenCodeUi.Position }
+    readonly args: {
+      readonly target: number | Frontend.Element | Frontend.SemanticNode
+      readonly position?: OpenCodeUi.Position
+    }
     readonly reply: void
   }
   readonly mouse: { readonly args: Frontend.MouseParams; readonly reply: void }
@@ -63,9 +69,9 @@ export interface TuiHelpers {
   press(key: string, modifiers?: Frontend.KeyModifiers): Effect.Effect<void, TuiError | HostError>
   enter(): Effect.Effect<void, TuiError | HostError>
   arrow(direction: Frontend.ArrowParams["direction"]): Effect.Effect<void, TuiError | HostError>
-  focus(target: number): Effect.Effect<void, TuiError | HostError>
+  focus(target: number | Frontend.Element): Effect.Effect<void, TuiError | HostError>
   click(
-    target: number,
+    target: number | Frontend.Element | Frontend.SemanticNode,
     position?: OpenCodeUi.Position,
   ): Effect.Effect<void, TuiError | HostError>
   mouse(params: Frontend.MouseParams): Effect.Effect<void, TuiError | HostError>
@@ -140,6 +146,26 @@ function describeTarget(target: unknown): string {
   return typeof target === "string" ? target : typeof target === "number" ? String(target) : "query"
 }
 
+function resolveElement(
+  i: TuiInstance,
+  operation: "focus" | "click",
+  target: number,
+): Effect.Effect<Frontend.Element, OpenCodeUi.OperationError | OpenCodeUi.UiWaitTimeoutError> {
+  return Effect.gen(function* () {
+    const state = yield* i.ui.state()
+    const element = state.elements.find((candidate) => candidate.num === target)
+    if (element === undefined)
+      return yield* Effect.fail(
+        new OpenCodeUi.UiWaitTimeoutError({
+          operation,
+          milliseconds: 0,
+          message: `ui.${operation} target ${target} is not in the current UI state`,
+        }),
+      )
+    return element
+  })
+}
+
 export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O> {
   const launchOptions: OpenCodeTui.TuiOptions = {
     ...(options?.recording === undefined ? {} : { recording: options.recording }),
@@ -164,23 +190,31 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
         return i.ui.enter().pipe(Effect.asVoid)
       case "arrow":
         return i.ui.arrow((args as TuiOps["arrow"]["args"]).direction).pipe(Effect.asVoid)
-      case "focus":
-        return i.ui.focus((args as TuiOps["focus"]["args"]).target).pipe(Effect.asVoid)
-      case "click":
-        return Effect.gen(function* () {
-          const clickArgs = args as TuiOps["click"]["args"]
-          const state = yield* i.ui.state()
-          const element = state.elements.find((candidate) => candidate.num === clickArgs.target)
-          if (element === undefined)
-            return yield* Effect.fail(
-              new OpenCodeUi.UiWaitTimeoutError({
-                operation: "click",
-                milliseconds: 0,
-                message: `ui.click target ${clickArgs.target} is not in the current UI state`,
-              }),
-            )
-          yield* i.ui.click(element, clickArgs.position)
-        }).pipe(Effect.asVoid)
+      case "focus": {
+        const target = (args as TuiOps["focus"]["args"]).target
+        return (typeof target === "number"
+          ? resolveElement(i, "focus", target)
+          : Effect.succeed(target)
+        ).pipe(
+          Effect.flatMap((element) => i.ui.focus(element)),
+          Effect.asVoid,
+        )
+      }
+      case "click": {
+        const clickArgs = args as TuiOps["click"]["args"]
+        const target = clickArgs.target
+        const resolved: Effect.Effect<
+          Frontend.Element | Frontend.SemanticNode,
+          OpenCodeUi.OperationError | OpenCodeUi.UiWaitTimeoutError
+        > =
+          typeof target === "number"
+            ? resolveElement(i, "click", target)
+            : Effect.succeed(target)
+        return resolved.pipe(
+          Effect.flatMap((element) => i.ui.click(element, clickArgs.position)),
+          Effect.asVoid,
+        )
+      }
       case "mouse":
         return i.ui.mouse(args as Frontend.MouseParams).pipe(Effect.asVoid)
       case "resize":
@@ -269,16 +303,12 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
       Effect.gen(function* () {
         const frame = yield* i.ui.capture()
         return { kind: "terminal", frame } as const
-      }).pipe(Effect.orDie),
+      }),
     stop: (i) =>
       Effect.gen(function* () {
         yield* i.beginStop()
-        if (i.recording !== undefined)
-          yield* i.recording.finish().pipe(
-            Effect.catchCause((cause) =>
-              Effect.logError("OpenCode TUI recording finalization failed", cause),
-            ),
-          )
+        // Closing the scope flushes the timeline before the socket and process;
+        // settlement exports the MP4 outside the foreground act lock.
         yield* i.close()
       }),
     queries: (i: TuiInstance, ctx: QueryContext) => {
