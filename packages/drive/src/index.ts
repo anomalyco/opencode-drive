@@ -5,7 +5,7 @@ export * as OpenCodeDriver from "./driver/index.js"
 export * as Errors from "./script/errors.js"
 export * as Tool from "./tool/index.js"
 export { Frontend, Image, Terminal } from "./client/protocol.js"
-export { HostError, gui, llm, noopRecorder, tui } from "./host/index.js"
+export { HostError, gui, llm, noopRecorder, tool, tui } from "./host/index.js"
 export { LlmCallError } from "./driver/llm-controller.js"
 export type {
   Act,
@@ -61,6 +61,28 @@ export type {
   TuiOps,
   TuiQueries,
   TuiRecording,
+  BoundToolHosts,
+  DynamicToolError,
+  DynamicToolHandleContext,
+  DynamicToolHandler,
+  DynamicToolHost,
+  DynamicToolHostOptions,
+  DynamicToolInput,
+  DynamicToolOps,
+  DynamicToolSpec,
+  StaticToolError,
+  StaticToolHost,
+  StaticToolHostOptions,
+  StaticToolInput,
+  StaticToolName,
+  StaticToolOps,
+  StaticToolResult,
+  ToolCall,
+  ToolCallSummary,
+  ToolHelpers,
+  ToolHostCoordinator,
+  ToolInstance,
+  ToolQueries,
 } from "./host/index.js"
 export type {
   OpenCode,

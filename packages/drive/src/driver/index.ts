@@ -37,6 +37,7 @@ import type * as Tool from "../tool/index.js"
 import { guardTimeout, makeAct } from "../host/act.js"
 import { makeEnvironment } from "../host/env.js"
 import { isLlmHost, llmOptionsOf } from "../host/llm.js"
+import { bindToolHosts } from "../host/tool.js"
 import {
   noopRecorder,
   type Host,
@@ -65,7 +66,7 @@ export interface Options {
   readonly keepArtifacts?: boolean
 }
 
-export interface HostsOptions<HS extends Hosts, Net extends boolean = false> extends Omit<Options, "tui" | "network"> {
+export interface HostsOptions<HS extends Hosts, Net extends boolean = false> extends Omit<Options, "tui" | "tools" | "network"> {
   readonly hosts: HS & NoReservedHostKeys<HS>
   /** Enables the chaos network controls and exposes `ctx.network`. */
   readonly network?: Net
@@ -178,10 +179,10 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
           ),
         )
     }
-    const entries = Object.entries(options.hosts) as Array<
+    const declaredEntries = Object.entries(options.hosts) as Array<
       [string, Host<any, any, any, any, any, any>]
     >
-    const llmHosts = entries.filter(([, host]) => isLlmHost(host))
+    const llmHosts = declaredEntries.filter(([, host]) => isLlmHost(host))
     if (llmHosts.length > 1)
       return yield* Effect.fail(
         error("hosts", "only one llm() host may be declared per run"),
@@ -194,12 +195,14 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
             ...options.llm,
             ...(llmHost === undefined ? {} : llmOptionsOf(llmHost[1])),
           }
-    const toolController = yield* ToolController.make(options.tools)
+    const bound = yield* bindToolHosts(declaredEntries)
+    const entries = bound.entries
+    const toolHosts = bound.coordinator
     const project = yield* OpenCodeProject.make({
       project: options.project,
       config: options.config,
       tui: options.tuiConfig,
-      setup: ToolController.composeSetup(toolController, options.setup),
+      setup: ToolController.composeSetup(toolHosts.controller, options.setup),
       keepArtifacts: options.keepArtifacts,
       prepare: entries.flatMap(([hostId, host]) =>
         host.prepare === undefined
@@ -217,7 +220,7 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
       env: target.env,
       network: options.network,
       visible: target.visible,
-    }, toolController).pipe(
+    }, toolHosts.controller).pipe(
       Effect.mapError((cause) => error("server.prepare", cause)),
     )
     const prepared = yield* PreparedDriver.makeWithServices(instance, {
@@ -261,7 +264,9 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
           ),
         ).pipe(Effect.asVoid),
     })
+    yield* toolHosts.bindControls(prepared.tools)
     const opencode = (yield* controller.startServer()) as OpenCodeSdk.OpenCode
+    yield* toolHosts.attachDynamic()
     yield* controller.startAuto()
     const actRuntime = yield* makeAct({
       slots: controller.slots,
@@ -306,12 +311,19 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
         const baseExit = yield* Effect.exit(prepared.settle())
         const stopExit = yield* Effect.exit(controller.stopAll())
         const recordingsExit = yield* Effect.exit(controller.settleRecordings())
-        const settled = Exit.asVoidAll([baseExit, stopExit, recordingsExit])
+        const toolsExit = yield* Effect.exit(toolHosts.settle())
+        const settled = Exit.asVoidAll([
+          baseExit,
+          stopExit,
+          recordingsExit,
+          toolsExit,
+        ])
         if (Exit.isFailure(settled)) return yield* Effect.failCause(settled.cause)
         if (
           Exit.isFailure(baseExit) ||
           Exit.isFailure(stopExit) ||
-          Exit.isFailure(recordingsExit)
+          Exit.isFailure(recordingsExit) ||
+          Exit.isFailure(toolsExit)
         )
           return yield* Effect.die(new Error("unreachable settlement result"))
         const base = baseExit.value

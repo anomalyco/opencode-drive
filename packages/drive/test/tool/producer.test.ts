@@ -1435,3 +1435,58 @@ it.live("rejects dynamic names that collide with static adapters", () =>
     }),
   ),
 )
+
+it.live("rejects already-claimed across tool names while a named waiter is pending", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const controller = yield* ToolProducer.make(new Set())
+      const wrong = yield* controller.controls
+        .takeFor("other", "call_lookup")
+        .pipe(Effect.forkScoped)
+      yield* Effect.yieldNow
+      expect(
+        yield* controller.controls
+          .takeFor("lookup", "call_lookup")
+          .pipe(Effect.flip),
+      ).toMatchObject({
+        operation: "take",
+        reason: "already-claimed",
+        callID: "call_lookup",
+      })
+      yield* Fiber.interrupt(wrong)
+      yield* controller.settle
+    }),
+  ),
+)
+
+it.live("delivers to a named takeFor waiter before an earlier generic take", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const peer = startTransportPeer(({ request, socket }) =>
+        sendResult(socket, request, request.method === "tool.attach" ? { attached: true } : { ok: true }),
+      )
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url, {
+        attach: false,
+      })
+      const controller = yield* ToolProducer.make(new Set())
+      yield* controller.connect(backend)
+      yield* controller.controls.attach({ tools: [registration] })
+      const generic = yield* controller.controls.take().pipe(Effect.forkScoped)
+      yield* Effect.yieldNow
+      const named = yield* controller.controls
+        .takeFor("lookup")
+        .pipe(Effect.forkScoped)
+      yield* Effect.yieldNow
+      const socket = peer.received[0].socket
+      notify(socket, "tool.invocation", invocation)
+      const call = yield* Fiber.join(named)
+      expect(call.context.id).toBe("call_lookup")
+      yield* Effect.yieldNow
+      expect(generic.pollUnsafe()).toBeUndefined()
+      yield* call.finish({ structured: { answer: 42 }, content: [] })
+      yield* Fiber.interrupt(generic)
+      yield* controller.settle
+    }),
+  ),
+)
