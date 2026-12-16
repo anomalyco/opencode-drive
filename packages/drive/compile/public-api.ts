@@ -2,7 +2,6 @@ import * as Effect from "effect/Effect"
 import { OpenCodeDriver, Tool } from "../src/index.js"
 import type {
   Frontend,
-  Gui,
   Project,
   Tui,
   ImageUi,
@@ -11,7 +10,6 @@ import type {
   Ui,
 } from "../src/index.js"
 import type {
-  GuiScriptContext,
   ManualScriptContext,
   RuneScriptContext,
   ScriptContext,
@@ -37,9 +35,6 @@ export type ScriptTuiIsCanonical = Assert<
   Equal<ScriptContext["tui"], Tui>
 >
 export type ScriptGuiIsAbsent = Assert<Equal<ScriptContext["gui"], undefined>>
-export type GuiScriptTuiIsAbsent = Assert<Equal<GuiScriptContext["tui"], undefined>>
-export type GuiScriptUiIsAbsent = Assert<Equal<GuiScriptContext["ui"], undefined>>
-export type GuiScriptGuiIsPage = Assert<Equal<GuiScriptContext["gui"], Gui>>
 export type ManualScriptUiIsNull = Assert<Equal<ManualScriptContext["ui"], null>>
 export type ScriptTuisAreCanonical = Assert<
   Equal<ScriptContext["tuis"], Tuis>
