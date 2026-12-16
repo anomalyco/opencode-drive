@@ -97,32 +97,32 @@ export const questionLifecycleFlow = defineExecutableFlow(
       step: { title: "Question is denied" },
     })
 
-    return program([inputStreaming, awaiting, review, succeeded, denied], ({ driver, checkpoint }) =>
+    return program([inputStreaming, awaiting, review, succeeded, denied], ({ hosts, checkpoint }) =>
       Effect.gen(function* () {
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.toolCall(
             { index: 0, id: "call_catalog_question", name: "question", input: { questions } },
             { delay: 100, chunkSize: 7 },
           ),
           Llm.finish("tool-calls"),
         )
-        yield* driver.llm.queue(Llm.text("The catalog answers were submitted."))
-        yield* driver.ui.submit("Ask me which runtime and validation mode to use.")
+        yield* hosts.llm.queue(Llm.text("The catalog answers were submitted."))
+        yield* hosts.tui.submit("Ask me which runtime and validation mode to use.")
         yield* Effect.sleep(450)
         yield* checkpoint(inputStreaming)
-        yield* driver.ui.waitFor("Permission required", { timeout: 15_000 })
-        yield* driver.ui.enter()
-        yield* driver.ui.waitFor("Which runtime should", { timeout: 15_000 })
+        yield* hosts.tui.waitFor("Permission required", { timeout: 15_000 })
+        yield* hosts.tui.enter()
+        yield* hosts.tui.waitFor("Which runtime should", { timeout: 15_000 })
         yield* checkpoint(awaiting)
-        yield* driver.ui.enter()
-        yield* driver.ui.enter()
-        yield* driver.ui.waitFor("Validation: Focused", { timeout: 5_000 })
+        yield* hosts.tui.enter()
+        yield* hosts.tui.enter()
+        yield* hosts.tui.waitFor("Validation: Focused", { timeout: 5_000 })
         yield* checkpoint(review)
-        yield* driver.ui.enter()
-        yield* driver.ui.waitFor("The catalog answers were submitted.", { timeout: 15_000 })
+        yield* hosts.tui.enter()
+        yield* hosts.tui.waitFor("The catalog answers were submitted.", { timeout: 15_000 })
         yield* checkpoint(succeeded)
 
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.toolCall({
             index: 0,
             id: "call_catalog_question_denied",
@@ -131,11 +131,11 @@ export const questionLifecycleFlow = defineExecutableFlow(
           }),
           Llm.finish("tool-calls"),
         )
-        yield* driver.ui.submit("Ask one more runtime question that I will dismiss.")
-        yield* driver.ui.waitFor("Permission required", { timeout: 15_000 })
-        yield* driver.ui.enter()
-        yield* driver.ui.waitFor("Which runtime should", { timeout: 15_000 })
-        yield* driver.ui.press("escape")
+        yield* hosts.tui.submit("Ask one more runtime question that I will dismiss.")
+        yield* hosts.tui.waitFor("Permission required", { timeout: 15_000 })
+        yield* hosts.tui.enter()
+        yield* hosts.tui.waitFor("Which runtime should", { timeout: 15_000 })
+        yield* hosts.tui.press("escape")
         yield* Effect.sleep(500)
         yield* checkpoint(denied)
       }),

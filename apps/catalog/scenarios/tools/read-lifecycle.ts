@@ -40,42 +40,42 @@ export const readLifecycleFlow = defineExecutableFlow(
     })
     const denied = state("read-denied", { screen: screen("Read denied", "error"), step: { title: "Read is denied" } })
 
-    return program([input, permission, succeeded, denied], ({ driver, checkpoint }) =>
+    return program([input, permission, succeeded, denied], ({ hosts, checkpoint }) =>
       Effect.gen(function* () {
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.toolCall(
             { index: 0, id: "call_read_success", name: "read", input: { path: "fixture.txt" } },
             { delay: 100, chunkSize: 4 },
           ),
           Llm.finish("tool-calls"),
         )
-        yield* driver.llm.queue(Llm.text("The fixture read succeeded."))
-        yield* driver.ui.submit("Read the fixture file.")
+        yield* hosts.llm.queue(Llm.text("The fixture read succeeded."))
+        yield* hosts.tui.submit("Read the fixture file.")
         yield* Effect.sleep(350)
         yield* checkpoint(input)
-        yield* driver.ui.waitFor("Permission required", { timeout: 15_000 })
+        yield* hosts.tui.waitFor("Permission required", { timeout: 15_000 })
         yield* checkpoint(permission)
-        yield* driver.ui.enter()
-        yield* driver.ui.waitFor("The fixture read succeeded.", { timeout: 15_000 })
+        yield* hosts.tui.enter()
+        yield* hosts.tui.waitFor("The fixture read succeeded.", { timeout: 15_000 })
         yield* checkpoint(succeeded)
 
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.toolCall({ index: 0, id: "call_read_failure", name: "read", input: { path: "missing-fixture.txt" } }),
           Llm.finish("tool-calls"),
         )
-        yield* driver.llm.queue(Llm.text("The missing-file read failed as expected."))
-        yield* driver.ui.submit("Now try to read a missing file.")
-        yield* driver.ui.waitFor("Permission required", { timeout: 15_000 })
-        yield* driver.ui.enter()
-        yield* driver.ui.waitFor("The missing-file read failed as expected.", { timeout: 15_000 })
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(Llm.text("The missing-file read failed as expected."))
+        yield* hosts.tui.submit("Now try to read a missing file.")
+        yield* hosts.tui.waitFor("Permission required", { timeout: 15_000 })
+        yield* hosts.tui.enter()
+        yield* hosts.tui.waitFor("The missing-file read failed as expected.", { timeout: 15_000 })
+        yield* hosts.llm.queue(
           Llm.toolCall({ index: 0, id: "call_read_denied", name: "read", input: { path: "src/ledger.ts" } }),
           Llm.finish("tool-calls"),
         )
-        yield* driver.ui.submit("Now read the ledger file.")
-        yield* driver.ui.waitFor("Permission required", { timeout: 15_000 })
-        yield* driver.ui.press("escape")
-        yield* driver.ui.waitFor("src/ledger.ts", { timeout: 15_000 })
+        yield* hosts.tui.submit("Now read the ledger file.")
+        yield* hosts.tui.waitFor("Permission required", { timeout: 15_000 })
+        yield* hosts.tui.press("escape")
+        yield* hosts.tui.waitFor("src/ledger.ts", { timeout: 15_000 })
         yield* checkpoint(denied)
       }),
     )

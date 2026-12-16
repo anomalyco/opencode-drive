@@ -44,9 +44,9 @@ export const patchFileChangesFlow = defineExecutableFlow(
       step: { title: "Patch fails verification" },
     })
 
-    return program([created, updated, deleted, failed], ({ driver, checkpoint }) =>
+    return program([created, updated, deleted, failed], ({ hosts, checkpoint }) =>
       Effect.gen(function* () {
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.toolCall({
             index: 0,
             id: "call_patch_create",
@@ -55,7 +55,7 @@ export const patchFileChangesFlow = defineExecutableFlow(
           }),
           Llm.finish("tool-calls"),
         )
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.pause(800),
           Llm.toolCall({
             index: 0,
@@ -65,7 +65,7 @@ export const patchFileChangesFlow = defineExecutableFlow(
           }),
           Llm.finish("tool-calls"),
         )
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.pause(800),
           Llm.toolCall({
             index: 0,
@@ -75,7 +75,7 @@ export const patchFileChangesFlow = defineExecutableFlow(
           }),
           Llm.finish("tool-calls"),
         )
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.pause(800),
           Llm.toolCall({
             index: 0,
@@ -85,21 +85,21 @@ export const patchFileChangesFlow = defineExecutableFlow(
           }),
           Llm.finish("tool-calls"),
         )
-        yield* driver.llm.queue(Llm.text("The patch file-change lifecycle is complete."))
+        yield* hosts.llm.queue(Llm.text("The patch file-change lifecycle is complete."))
 
-        yield* driver.ui.submit(
+        yield* hosts.tui.submit(
           "Create a file, update the fixture, delete the created file, then attempt an invalid patch.",
         )
-        yield* driver.ui.getNode("session.permission.action.once").pipe(Effect.flatMap(driver.ui.click))
+        yield* hosts.tui.getNode("session.permission.action.once").pipe(Effect.flatMap(hosts.tui.click))
         yield* Effect.sleep(300)
         yield* checkpoint(created)
-        yield* driver.ui.getNode("session.permission.action.once").pipe(Effect.flatMap(driver.ui.click))
+        yield* hosts.tui.getNode("session.permission.action.once").pipe(Effect.flatMap(hosts.tui.click))
         yield* Effect.sleep(300)
         yield* checkpoint(updated)
-        yield* driver.ui.getNode("session.permission.action.once").pipe(Effect.flatMap(driver.ui.click))
+        yield* hosts.tui.getNode("session.permission.action.once").pipe(Effect.flatMap(hosts.tui.click))
         yield* Effect.sleep(300)
         yield* checkpoint(deleted)
-        yield* driver.ui.waitFor("The patch file-change lifecycle is complete.", { timeout: 15_000 })
+        yield* hosts.tui.waitFor("The patch file-change lifecycle is complete.", { timeout: 15_000 })
         yield* checkpoint(failed)
       }),
     )
