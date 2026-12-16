@@ -641,6 +641,7 @@ describe("hosts core runtime", () => {
   it.live("caches host query objects and clears them across host stops", () =>
     Effect.gen(function* () {
       let queriesCalls = 0
+      const sharedInstance = { open: true }
       const queryHost: Host<
         { readonly open: boolean },
         EmptyOps,
@@ -651,7 +652,7 @@ describe("hosts core runtime", () => {
         kind: "service",
         open: "manual",
         lifecycle: true,
-        start: () => Effect.succeed({ open: true }),
+        start: () => Effect.succeed(sharedInstance),
         act: () => Effect.die(new Error("query host has no ops")),
         stop: () => Effect.void,
         queries: () => {
