@@ -11,6 +11,15 @@ type Color = Span["fg"]
 // chrome (checkboxes, block bars, borders), so masking them would collapse
 // distinct screens.
 const SPINNER_GLYPHS = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏▪▫⋯]/gu
+// Block activity bars animate by changing how many cells are filled.
+const BLOCK_SPINNER = /[■⬝]{2,}/g
+// The composer rotates a random example prompt after "Ask anything…".
+const ASK_SUGGESTION = /Ask anything… "[^"]*"?/g
+const COMMAND_SUGGESTION = /Run a command… "[^"]*"?/g
+// Devtools runtime status reflects event-loop delay, not screen content.
+const RUNTIME_STATUS = /[○⦿●](?= UI)/g
+// The startup overlay appears only when startup crosses a timer threshold.
+const STARTUP_OVERLAY = /^\s*⠿?\s*(?:Finishing startup…|Loading plugins…)$/gu
 
 const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T[\d:.]+Z?/g
 const COMPOUND_DURATION = /\b\d+m \d+s\b/g
@@ -27,6 +36,11 @@ const MASK_RULES: ReadonlyArray<{
   readonly replacement: string
 }> = [
   { pattern: SPINNER_GLYPHS, replacement: SPINNER_PLACEHOLDER },
+  { pattern: BLOCK_SPINNER, replacement: SPINNER_PLACEHOLDER },
+  { pattern: ASK_SUGGESTION, replacement: "Ask anything… \"<suggestion>\"" },
+  { pattern: COMMAND_SUGGESTION, replacement: "Run a command… \"<command>\"" },
+  { pattern: RUNTIME_STATUS, replacement: "○" },
+  { pattern: STARTUP_OVERLAY, replacement: "" },
   { pattern: ISO_TIMESTAMP, replacement: "<timestamp>" },
   { pattern: COMPOUND_DURATION, replacement: "<duration>" },
   { pattern: DURATION, replacement: "<duration>" },

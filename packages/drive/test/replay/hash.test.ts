@@ -76,6 +76,36 @@ describe("screenHash", () => {
     }),
   )
 
+  it.effect("masks animated block bars and rotating prompt suggestions", () =>
+    Effect.sync(() => {
+      expect(screenHash(frame("■■■⬝⬝⬝⬝⬝ esc interrupt"))).toBe(
+        screenHash(frame("■⬝⬝⬝⬝⬝⬝⬝ esc interrupt")),
+      )
+      expect(screenHash(frame('Ask anything… "Fix broken tests"'))).toBe(
+        screenHash(frame('Ask anything… "What is the tech stack of this project?"')),
+      )
+      expect(screenHash(frame('Run a command… "ls -la"'))).toBe(
+        screenHash(frame('Run a command… "git status"')),
+      )
+      expect(screenHash(frame("Ask anything…"))).not.toBe(
+        screenHash(frame("Ask anything… \"x\"")),
+      )
+      expect(screenHash(frame("■ loading"))).not.toBe(screenHash(frame("□ loading")))
+      expect(screenHash(frame("✓ Server  ○ UI  Theme"))).toBe(
+        screenHash(frame("✓ Server  ⦿ UI  Theme")),
+      )
+      expect(screenHash(frame("✓ Server  ○ UI  Theme"))).toBe(
+        screenHash(frame("✓ Server  ● UI  Theme")),
+      )
+      expect(screenHash(frame("                   ⠋ Finishing startup…"))).toBe(
+        screenHash(frame("")),
+      )
+      expect(screenHash(frame("                   ⠋ Loading plugins…"))).toBe(
+        screenHash(frame("")),
+      )
+    }),
+  )
+
   it.effect("masks default one-cell spinner glyphs but not UI chrome", () =>
     Effect.sync(() => {
       expect(screenHash(frame("▪ loading"))).toBe(screenHash(frame("▫ loading")))
