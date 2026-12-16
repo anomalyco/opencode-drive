@@ -1,13 +1,30 @@
 import { Effect } from "effect"
-import { Tool, llm, tool, tui } from "opencode-drive"
+import { Tool, llm, tool, tui, type StaticToolHost, type TuiHost } from "opencode-drive"
 import type { HostsContext, HostsOptions } from "opencode-drive/driver"
 
 export const catalogViewport = { cols: 118, rows: 34 } as const
 
-export function catalogHosts() {
+export type CatalogTuiHost<Manual extends boolean = false> = TuiHost<
+  Manual extends true
+    ? { readonly viewport: typeof catalogViewport; readonly open: "manual" }
+    : { readonly viewport: typeof catalogViewport }
+>
+
+export type CatalogHosts<Manual extends boolean = false> = {
+  readonly tui: CatalogTuiHost<Manual>
+  readonly llm: ReturnType<typeof llm>
+  readonly shell: StaticToolHost<"shell">
+  readonly websearch: StaticToolHost<"websearch">
+}
+
+export function catalogHosts<const Manual extends boolean = false>(options?: {
+  readonly manualTui?: Manual
+}): CatalogHosts<Manual> {
+  const host = (options?.manualTui === true
+    ? tui({ viewport: catalogViewport, open: "manual" })
+    : tui({ viewport: catalogViewport })) as CatalogTuiHost<Manual>
   return {
-    tui: tui({ viewport: catalogViewport }),
-    client: tui({ viewport: catalogViewport, open: "manual" }),
+    tui: host,
     llm: llm(),
     shell: tool("shell", {
       handle: ({ input, progress }) =>
@@ -26,16 +43,29 @@ export function catalogHosts() {
   }
 }
 
-export type CatalogHosts = ReturnType<typeof catalogHosts>
-export type CatalogHostApis = HostsContext<CatalogHosts>["hosts"]
-export type CatalogContext = HostsContext<CatalogHosts>
+export type CatalogHostsDefault = CatalogHosts<false>
+export type CatalogHostApis = HostsContext<CatalogHostsDefault>["hosts"]
+export type CatalogContext<Manual extends boolean = false> = HostsContext<CatalogHosts<Manual>>
 export type CatalogTui = CatalogHostApis["tui"]
 
 export function catalogScenarioRuntime(options: {
   readonly opencode: string
   readonly theme?: string
   readonly git?: boolean
-}): HostsOptions<CatalogHosts> {
+  readonly manualTui: true
+}): HostsOptions<CatalogHosts<true>>
+export function catalogScenarioRuntime(options: {
+  readonly opencode: string
+  readonly theme?: string
+  readonly git?: boolean
+  readonly manualTui?: false
+}): HostsOptions<CatalogHostsDefault>
+export function catalogScenarioRuntime(options: {
+  readonly opencode: string
+  readonly theme?: string
+  readonly git?: boolean
+  readonly manualTui?: boolean
+}): HostsOptions<CatalogHosts<true>> | HostsOptions<CatalogHostsDefault> {
   return {
     project: {
       git: options.git,
@@ -61,11 +91,13 @@ export function catalogScenarioRuntime(options: {
         researcher: { description: "Explores fixture source code", mode: "subagent" },
       },
     },
-    hosts: catalogHosts(),
+    hosts: options.manualTui === true
+      ? catalogHosts({ manualTui: true })
+      : catalogHosts(),
     // Catalog captures persist canonical terminal frames; replay-v1 metadata in
     // the media directory is unused and only adds recording overhead.
     replay: false,
     tuiConfig: options.theme === undefined ? undefined : { theme: { name: options.theme } },
     opencode: { dev: options.opencode },
-  }
+  } as HostsOptions<CatalogHosts<true>> | HostsOptions<CatalogHostsDefault>
 }

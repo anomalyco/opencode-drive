@@ -79,15 +79,19 @@ function captureScenarioProcess(
   preview = false,
   baseline = false,
 ) {
-  return OpenCodeDriver.use(
-    catalogScenarioRuntime({
-      opencode: variant.path,
-      theme: variant.theme,
-      git: scenarios.some((scenario) => scenario.id === "diff-viewer-lifecycle"),
-    }),
-    (context) =>
+  const runtimeOptions = {
+    opencode: variant.path,
+    theme: variant.theme,
+    git: scenarios.some((scenario) => scenario.id === "diff-viewer-lifecycle"),
+  }
+  if (baseline) {
+    return OpenCodeDriver.use(catalogScenarioRuntime(runtimeOptions), (context) =>
+      captureBaseline(context, variant),
+    )
+  }
+  return OpenCodeDriver.use(catalogScenarioRuntime({ ...runtimeOptions, manualTui: true }), (context) =>
     Effect.gen(function* () {
-      const captures = baseline ? [...(yield* captureBaseline(context, variant))] : []
+      const captures: Array<Capture> = []
       const shared = scenarios.filter((scenario) => scenario.clientIsolation === "shared")
       if (shared.length > 0) {
         captures.push(...(yield* captureScenarioClient(context, variant, shared, preview)))
@@ -101,34 +105,30 @@ function captureScenarioProcess(
 }
 
 function captureScenarioClient(
-  context: CatalogContext,
+  context: CatalogContext<true>,
   variant: Variant,
   scenarios: ReadonlyArray<ExecutableScenario>,
   preview: boolean,
 ) {
   return Effect.gen(function* () {
-    yield* context.act({ host: "env", op: "start", args: { host: "client" } })
+    yield* context.act({ host: "env", op: "start", args: { host: "tui" } })
     return yield* Effect.gen(function* () {
       const captures: Array<Capture> = []
       for (const scenario of scenarios) {
-        yield* openNewSession(context.hosts.client)
+        yield* openNewSession(context.hosts.tui)
         yield* resetProjectFiles(context)
         const startedAt = performance.now()
         console.error(`Capturing ${scenario.id}`)
-        captures.push(...(yield* captureScenario(withActiveTui(context, "client"), variant, scenario, preview)))
+        captures.push(...(yield* captureScenario(context, variant, scenario, preview)))
         metric(`capture_scenario_${scenario.id}_ms`, startedAt)
       }
       return captures
     }).pipe(
       Effect.ensuring(
-        context.act({ host: "env", op: "stop", args: { host: "client" } }).pipe(Effect.orDie),
+        context.act({ host: "env", op: "stop", args: { host: "tui" } }).pipe(Effect.orDie),
       ),
     )
   })
-}
-
-function withActiveTui(context: CatalogContext, host: "tui" | "client"): CatalogContext {
-  return { ...context, hosts: { ...context.hosts, tui: context.hosts[host] } }
 }
 
 const openNewSession = Effect.fn("Catalog.openNewSession")(function* (ui: CatalogTui) {
@@ -281,7 +281,7 @@ const captureBaseline = (context: CatalogContext, variant: Variant) =>
   })
 
 function captureScenario(
-  context: CatalogContext,
+  context: CatalogContext<boolean>,
   variant: Variant,
   scenario: ExecutableScenario,
   preview = false,
@@ -293,7 +293,7 @@ function captureScenario(
       : join(stagingRoot, variant.id)
     yield* Effect.promise(() => mkdir(outputDirectory, { recursive: true }))
     yield* scenario.run({
-      context,
+      context: context as CatalogContext,
       capture: (state) =>
         Effect.gen(function* () {
           if (!isCaptureId(state.id)) {
@@ -308,7 +308,7 @@ function captureScenario(
 }
 
 const captureFrame = Effect.fn("Catalog.captureFrame")(function* (
-  context: CatalogContext,
+  context: CatalogContext<boolean>,
   variant: Variant,
   id: CaptureId,
   outputDirectory: string,
@@ -331,7 +331,7 @@ const captureFrame = Effect.fn("Catalog.captureFrame")(function* (
   } satisfies Capture
 })
 
-const resetProjectFiles = Effect.fn("Catalog.resetProjectFiles")(function* (context: CatalogContext) {
+const resetProjectFiles = Effect.fn("Catalog.resetProjectFiles")(function* (context: CatalogContext<boolean>) {
   const files = join(context.artifacts, "files")
   yield* Effect.promise(() =>
     Promise.all([Bun.write(join(files, "fixture.txt"), "before\n"), rm(join(files, "patched.txt"), { force: true })]),
