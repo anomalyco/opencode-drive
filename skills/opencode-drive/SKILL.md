@@ -256,7 +256,8 @@ Order: project files are seeded (`project.name` defaults to `files`, shown as
 `~/<name>`; read the path from `directory`); fixture `.opencode/opencode.jsonc`
 and `.opencode/cli.json` are read; declared `config`/`tuiConfig` deep-merge
 over them (arrays/scalars replace); host `prepare` hooks mutate the config;
-`setup` runs and wins; normalized JSON is written; with `project.git: true`
+`setup` runs; static `tool()` hosts append their plugin configuration to
+`config.plugins` after `setup`; normalized JSON is written; with `project.git: true`
 Drive creates and commits the baseline with fixed identity and timestamps.
 `project.git: true` refuses existing Git metadata. `fs.writeFile` stays inside
 the project and rejects absolute paths, `..`, symlinks, directories, and

@@ -564,8 +564,10 @@ it.effect("controls a background shell after its launch response", () =>
           },
         },
       ])
+      expect(controller.pending()).toEqual([])
 
       const shell = yield* shells.take("call_controlled_background")
+      expect(controller.pending()).toEqual([])
       yield* shell.progress("compiling\n")
       const completion = fetch(
         `${injected.options.endpoint}/background/call_controlled_background`,

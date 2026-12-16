@@ -514,13 +514,14 @@ export default OpenCodeDriver.use(
 ```
 
 All `tool()` hosts are coordinated through one controller and one dynamic
-attachment batch. Static adapters change OpenCode's project configuration
-before the project is written (through each host's `prepare` hook), and
+attachment batch. Static adapters append their OpenCode plugin configuration
+to `config.plugins` after `setup` runs (before the project is written), and
 undeclared tools keep their real OpenCode implementations. Each call may emit
 progress and then succeed or fail exactly once. Handle callbacks are recorded
 as background `progress`/`succeed`/`fail` steps; raw acts and helpers are
-foreground steps. Settlement fails if a static tool call remains unsettled, and
-clears dynamic registrations on the server.
+foreground steps. Settlement fails if a foreground static tool call remains
+unsettled; detached background shells are excluded and interrupted at
+shutdown. Settlement also clears dynamic registrations on the server.
 
 Dynamic tools use the current V2 protocol: pass `Tool.Progress` metadata
 directly (not a `{ structured, content }` wrapper), and settle with
@@ -710,11 +711,13 @@ The isolated project and configuration are applied in a fixed order:
 2. `.opencode/opencode.jsonc` and `.opencode/cli.json` fixture values are read.
    Declared `config` and `tuiConfig` are deeply merged over them: objects merge
    recursively, arrays and scalar values replace.
-3. Host `prepare` hooks run and may mutate the merged config (for example tool
-   hosts install their plugin configuration).
+3. Host `prepare` hooks run and may mutate the merged config.
 4. `setup` runs and may write project files or mutate `config` and
-   `tuiConfig`; its mutations take final precedence.
-5. Drive writes both configs as stable formatted JSON. With `project.git: true`,
+   `tuiConfig`.
+5. Static `tool()` hosts append their plugin configuration to
+   `config.plugins` after `setup` completes, so `setup`'s plugin changes come
+   first and Drive's tool plugin is appended last.
+6. Drive writes both configs as stable formatted JSON. With `project.git: true`,
    it creates a repository and commits the complete pre-launch state with fixed
    Git identity and timestamps. Existing Git metadata is never replaced.
 
