@@ -239,7 +239,8 @@ an after-only demo:
 1. Write one deterministic Drive script and fixture. A temporary script is
    fine; do not fork separate before and after scripts.
 2. Create an immutable worktree for the PR base and run the script against it
-   with `--dev`, then run the same script against the change worktree. Keep the
+   with `opencode: { dev }` (or a script per checkout), then run the same script
+   against the change worktree. Keep the
    viewport, project files, config, simulated LLM output, and interactions
    identical. Parameterize only the annotation label when needed.
 3. Use state-based waits to reach the comparison checkpoint. After transient

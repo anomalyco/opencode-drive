@@ -50,12 +50,14 @@ export const runScript = Effect.fn("DriveCli.runScript")(function* (
   onScreenshot?: (path: string) => void,
   onRecording?: (path: string) => void,
   onReady?: () => void,
+  compatibility?: OpenCodeServer.Target["compatibility"],
 ) {
   const prepared = yield* PreparedDriver.make(instance, {
     visible: instance.visible,
     launch: "launch" in script ? "manual" : "automatic",
     tuiName: "default",
     tui: script.tui,
+    ...(compatibility === undefined ? {} : { compatibility }),
     ...(script.llm === undefined ? {} : { llm: script.llm }),
   })
   const protectGit = yield* Effect.promise(() =>
@@ -225,8 +227,6 @@ const runModuleFileEffect = Effect.fn("DriveCli.runModuleFile")(function* (
     catch: (cause) => cause,
   })
   if (isProvidedEffect(value)) {
-    if (process.env.OPENCODE_DRIVE_GUI_FORCE === "1" && process.env.OPENCODE_DRIVE_GUI !== undefined)
-      return yield* Effect.fail(new Error('--gui requires a script with launch: "gui-rune"'))
     yield* value
     return undefined
   }
@@ -248,23 +248,16 @@ export const runModuleFile = (file: string) =>
 const runScriptValue = Effect.fn("DriveCli.runScriptValue")(function* (
   script: ScriptDefinition,
 ) {
-  const rune = isRuneScript(script)
-  const guiFlag = process.env.OPENCODE_DRIVE_GUI_FORCE === "1"
-    ? process.env.OPENCODE_DRIVE_GUI
-    : undefined
-  if (guiFlag !== undefined && guiFlag !== "" && !rune)
-    return yield* Effect.fail(new Error('--gui requires a script with launch: "gui-rune"'))
   const artifacts = yield* Effect.tryPromise({
     try: () => initializeInstance(),
     catch: (cause) => cause,
   })
   configureLogFile(artifacts)
   logSuccess(`using artifacts ${artifacts}`)
-  const target = OpenCodeServer.resolveTarget({}, process.env)
-  const dev = target.dev
-  const withRune: ScriptDefinition = rune ? applyRuneEnvironment(script, guiFlag) : script
-  const desktop = "launch" in withRune && withRune.launch === "gui" && dev === undefined
-    ? OpenCodeGui.packagedApp(withRune.gui)
+  const target = OpenCodeServer.resolveTarget(script.opencode)
+  const desktop = "launch" in script && script.launch === "gui" &&
+      target.dev === undefined && target.command === undefined
+    ? OpenCodeGui.packagedApp(script.gui)
     : undefined
   logSuccess("launching instance")
   const screenshots: string[] = []
@@ -274,25 +267,28 @@ const runScriptValue = Effect.fn("DriveCli.runScriptValue")(function* (
         const instance = yield* OpenCodeInstance.make({
           artifacts,
           name: `script-${crypto.randomUUID().slice(0, 12)}`,
-          command: desktop ? [OpenCodeGui.bundledCli(desktop)] : undefined,
-          dev,
-          network: withRune.network,
-          visible: false,
-          viewport: withRune.tui?.viewport,
-          project: withRune.project,
-          config: withRune.config,
-          tui: withRune.tuiConfig,
-          setup: withRune.setup,
-          tools: withRune.tools,
+          command: desktop ? [OpenCodeGui.bundledCli(desktop)] : target.command,
+          dev: target.dev,
+          env: target.env,
+          network: script.network,
+          visible: target.visible ?? false,
+          viewport: script.tui?.viewport,
+          project: script.project,
+          config: script.config,
+          tui: script.tuiConfig,
+          setup: script.setup,
+          tools: script.tools,
           log: logSuccess,
         })
         yield* runScript(
-          withRune,
+          script,
           instance,
           (path) => {
             screenshots.push(path)
           },
           (path) => logSuccess(`recording ${path}`),
+          undefined,
+          target.compatibility,
         )
       }),
     ),
@@ -301,7 +297,9 @@ const runScriptValue = Effect.fn("DriveCli.runScriptValue")(function* (
     if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.failCause(result.cause)
     const failure = Cause.squash(result.cause)
     logError(formatFailure(failure))
-    return yield* Effect.fail(failure)
+    // Exit directly so a script's leaked handles (e.g. a stray server) cannot
+    // keep the runner alive; the scoped cleanup above has already finished.
+    process.exit(1)
   }
   for (const screenshot of screenshots) console.log(screenshot)
   if (process.env.OPENCODE_DRIVE_KEEP_ARTIFACTS !== "1")
@@ -317,26 +315,6 @@ const runScriptValue = Effect.fn("DriveCli.runScriptValue")(function* (
 
 function isProvidedEffect(value: unknown): value is Effect.Effect<unknown, unknown> {
   return Effect.isEffect(value)
-}
-
-type RuneScript = RuneScriptDefinition & { readonly kind: "opencode-drive/script" }
-
-function isRuneScript(script: ScriptDefinition): script is RuneScript {
-  return "launch" in script && script.launch === "gui-rune"
-}
-
-function applyRuneEnvironment(
-  script: RuneScript,
-  guiFlag: string | undefined,
-): RuneScript {
-  const options = script.rune ?? {}
-  if (guiFlag !== undefined && guiFlag !== "")
-    return { ...script, rune: { ...options, binary: undefined, dev: guiFlag } }
-  if (options.binary !== undefined || options.dev !== undefined) return script
-  const gui = process.env.OPENCODE_DRIVE_GUI
-  if (gui !== undefined && gui !== "")
-    return { ...script, rune: { ...options, binary: undefined, dev: gui } }
-  return script
 }
 
 function formatFailure(failure: unknown): string {
@@ -371,12 +349,26 @@ function isScriptDefinition(value: unknown): value is ScriptDefinition {
     (value.tuiConfig === undefined || isJsonObject(value.tuiConfig)) &&
     (value.setup === undefined || typeof value.setup === "function") &&
     (value.tools === undefined || isToolConfiguration(value.tools)) &&
+    (value.opencode === undefined || isOpenCodeTarget(value.opencode)) &&
     (value.network === undefined || typeof value.network === "boolean") &&
     (value.llm === undefined || isLlmOptions(value.llm)) &&
     (value.tui === undefined || isTuiOptions(value.tui)) &&
     (value.gui === undefined || isGuiOptions(value.gui)) &&
     (value.rune === undefined || isRuneOptions(value.rune)) &&
     (!("launch" in value) || value.launch === "manual" || value.launch === "gui" || value.launch === "gui-rune")
+  )
+}
+
+function isOpenCodeTarget(value: unknown) {
+  return (
+    isRecord(value) &&
+    (value.command === undefined ||
+      (Array.isArray(value.command) && value.command.every((item) => typeof item === "string"))) &&
+    (value.dev === undefined || typeof value.dev === "string") &&
+    (value.env === undefined ||
+      (isRecord(value.env) && Object.values(value.env).every((item) => typeof item === "string"))) &&
+    (value.visible === undefined || typeof value.visible === "boolean") &&
+    (value.compatibility === undefined || value.compatibility === "preferred" || value.compatibility === "required")
   )
 }
 
@@ -395,7 +387,10 @@ function isRuneOptions(value: unknown) {
   const positive = (item: unknown) => typeof item === "number" && Number.isFinite(item) && item > 0
   return (
     (value.binary === undefined || typeof value.binary === "string") &&
+    (value.checkout === undefined || typeof value.checkout === "string") &&
     (value.dev === undefined || typeof value.dev === "string") &&
+    (value.id === undefined || typeof value.id === "string") &&
+    (value.compatibility === undefined || value.compatibility === "preferred" || value.compatibility === "required") &&
     (value.viewport === undefined ||
       (isRecord(value.viewport) && Number.isInteger(value.viewport.width) && positive(value.viewport.width) &&
         Number.isInteger(value.viewport.height) && positive(value.viewport.height))) &&

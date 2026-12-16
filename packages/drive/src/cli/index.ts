@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Effect, Option } from "effect"
-import { Argument, Command, Flag } from "effect/cli"
+import { Effect } from "effect"
+import { Argument, Command } from "effect/cli"
 import packageJson from "../../package.json" with { type: "json" }
 import { check } from "./check.js"
 import { runProgram } from "./run.js"
@@ -47,46 +47,14 @@ const scriptCommand = Command.make("script").pipe(
 
 const runCommand = Command.make(
   "run",
-  {
-    module: Argument.String("module"),
-    dev: Flag.String("dev").pipe(
-      Flag.optional,
-      Flag.withDescription("Path to an OpenCode development checkout"),
-    ),
-    gui: Flag.String("gui").pipe(
-      Flag.optional,
-      Flag.withDescription("For a gui-rune script: an opencode-desktop executable, or a rune-desktop checkout to build"),
-    ),
-  },
-  (config) =>
-    executeEffect(
-      Effect.try({
-        try: () => config.module,
-        catch: (error) => error,
-      }).pipe(
-        Effect.flatMap((module) =>
-          runProgram(module, {
-            dev: Option.getOrUndefined(config.dev),
-            gui: Option.getOrUndefined(config.gui),
-          }),
-        ),
-        Effect.asVoid,
-      ),
-    ),
+  { module: Argument.String("module") },
+  (config) => executeEffect(runProgram(config.module)),
 ).pipe(
   Command.withDescription("Type-check and run an OpenCode Drive script"),
   Command.withExamples([
     {
       command: "opencode-drive run ./drive.ts",
       description: "Run a script",
-    },
-    {
-      command: "opencode-drive run --dev ~/projects/opencode ./drive.ts",
-      description: "Run a script against an OpenCode development checkout",
-    },
-    {
-      command: "opencode-drive run --gui ~/projects/rune-desktop ./desktop.ts",
-      description: "Run a gui-rune script against a Rune checkout",
     },
   ]),
 )

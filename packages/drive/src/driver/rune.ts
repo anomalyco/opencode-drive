@@ -20,8 +20,7 @@ export interface RuneOptions {
   readonly binary?: string
   /**
    * A `rune-desktop` checkout: Drive builds `opencode-desktop` there (`cargo build`, niced)
-   * and runs that build. Ignored when `binary` is set. Defaults to `$OPENCODE_DRIVE_GUI`
-   * (a binary or a checkout).
+   * and runs that build. Ignored when `binary` is set.
    */
   readonly checkout?: string
   /** Alias for `checkout`, kept for existing script launches. */
@@ -62,12 +61,14 @@ export interface LaunchedRune {
   readonly stop: Effect.Effect<void>
 }
 
-/** The executable `launch` runs: `binary`, else `checkout` (or `dev`), else `$OPENCODE_DRIVE_GUI`; a directory is a checkout to build. */
+/**
+ * The executable `launch` runs: `binary`, else `checkout` (or `dev`); a
+ * directory is a checkout to build. Targets come only from script options.
+ */
 export const resolveTarget = (
   options: Pick<RuneOptions, "binary" | "checkout" | "dev">,
-  env: Readonly<Record<string, string | undefined>> = process.env,
 ): { readonly _tag: "Checkout"; readonly path: string } | { readonly _tag: "Binary"; readonly path: string } | undefined => {
-  const target = options.binary ?? options.checkout ?? options.dev ?? env.OPENCODE_DRIVE_GUI
+  const target = options.binary ?? options.checkout ?? options.dev
   if (target === undefined) return undefined
   return options.binary === undefined && isDirectory(target)
     ? { _tag: "Checkout", path: resolve(target) }
@@ -180,7 +181,7 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
   if (target === undefined)
     return yield* new RuneLaunchError({
       operation: "command",
-      message: "gui-rune needs rune.binary, rune.checkout, rune.dev, --gui, or OPENCODE_DRIVE_GUI",
+      message: "gui-rune needs rune.binary, rune.checkout, or rune.dev",
     })
   const timeout = options.timeout ?? (target._tag === "Checkout" ? 900_000 : 120_000)
   const deadline = Date.now() + timeout

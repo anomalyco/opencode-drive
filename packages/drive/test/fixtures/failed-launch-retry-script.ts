@@ -15,9 +15,11 @@ export default defineScript({
       const secondPid = yield* servicePid(artifacts)
       yield* waitUntilStopped(secondPid)
 
-      if (first.operation !== "opencode.connect" || second.operation !== "opencode.connect")
+      const firstOperation = "_tag" in first && first._tag === "OpenCodeDriverError" ? first.operation : first._tag
+      const secondOperation = "_tag" in second && second._tag === "OpenCodeDriverError" ? second.operation : second._tag
+      if (firstOperation !== "opencode.connect" || secondOperation !== "opencode.connect")
         return yield* Effect.fail(
-          new Error(`unexpected launch failures: ${first.operation}, ${second.operation}`),
+          new Error(`unexpected launch failures: ${firstOperation}, ${secondOperation}`),
         )
       if (firstPid === secondPid)
         return yield* Effect.fail(new Error("failed launch did not start a fresh server process"))

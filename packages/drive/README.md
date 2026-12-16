@@ -17,7 +17,7 @@ The exact `@opencode/client` version is pinned in
 schema packages. Install the exact `effect@4.0.1` peer so its types match the bundled V2 client.
 
 Drive does not download or pin an OpenCode executable: it runs `opencode2` from
-`PATH` unless `--dev` or an explicit command selects another target. New mouse
+`PATH` unless the script's `opencode` option (`dev` or `command`) selects another target. New mouse
 controls require a target advertising `ui.mouse` and `ui.recording.pointer`;
 upgrading Drive's SDK dependency alone does not upgrade that executable.
 
@@ -583,7 +583,7 @@ or an Effect.
 
 Set `launch: "gui"` to drive OpenCode Desktop instead of a TUI. Drive starts
 the shared server, launches Desktop against it, and passes the Desktop window
-as `gui`, a Playwright `Page`; `tui` and `ui` are undefined. With `--dev`, Drive runs
+as `gui`, a Playwright `Page`; `tui` and `ui` are undefined. With `opencode: { dev }`, Drive runs
 `bun run dev:desktop` from that checkout. Otherwise it launches a packaged app,
 `/Applications/OpenCode.app` by default on macOS, and serves with that app's
 bundled CLI:
@@ -658,12 +658,13 @@ export default defineScript({
 })
 ```
 
-Pick the app with `--gui <path>` (an `opencode-desktop` executable, or a
-rune-desktop checkout that Drive builds with `cargo build -p opencode-desktop`),
-`rune.binary`, `rune.dev`, or `OPENCODE_DRIVE_GUI`:
+Pick the app with `rune.binary` (an `opencode-desktop` executable) or
+`rune.checkout` (a rune-desktop checkout that Drive builds with
+`cargo build -p opencode-desktop`; `rune.dev` is an alias):
 
 ```sh
-opencode-drive run --gui ~/rune-desktop ./rune.ts
+# In the script: rune: { binary: "..." } or rune: { checkout: "..." }
+opencode-drive run ./rune.ts
 ```
 
 Rune connects with the server's credential, runs in folders of its own under the

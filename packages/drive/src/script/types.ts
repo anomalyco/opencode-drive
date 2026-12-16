@@ -95,6 +95,8 @@ export interface AutomaticScriptDefinition {
   readonly setup?: Setup
   /** Declares runtime-controlled tool names or fixed replacements before OpenCode starts. */
   readonly tools?: Tool.Configuration
+  /** Selects the OpenCode checkout or command to launch. */
+  readonly opencode?: OpenCodeServer.Target
   /** Routes every launched TUI through a controllable chaos network proxy. */
   readonly network?: boolean
   /** Simulated LLM timeouts, e.g. a longer settlementTimeout for hang scenarios. */
@@ -118,6 +120,8 @@ export interface ManualScriptDefinition {
   readonly setup?: Setup
   /** Declares runtime-controlled tool names or fixed replacements before OpenCode starts. */
   readonly tools?: Tool.Configuration
+  /** Selects the OpenCode checkout or command to launch. */
+  readonly opencode?: OpenCodeServer.Target
   /** Routes every launched TUI through a controllable chaos network proxy. */
   readonly network?: boolean
   /** Simulated LLM timeouts, e.g. a longer settlementTimeout for hang scenarios. */

@@ -193,23 +193,24 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
           : [{ hostId, prepare: host.prepare }],
       ),
     })
+    const target = OpenCodeServer.resolveTarget(options.opencode)
     const instance = yield* OpenCodeInstance.make({
       artifacts: project.artifacts,
       directory: project.directory,
       name: `library-${crypto.randomUUID().slice(0, 12)}`,
-      command: options.opencode?.command,
-      dev: options.opencode?.dev,
-      env: options.opencode?.env,
+      command: target.command,
+      dev: target.dev,
+      env: target.env,
       network: options.network,
-      visible: options.opencode?.visible,
+      visible: target.visible,
     }, toolController).pipe(
       Effect.mapError((cause) => error("server.prepare", cause)),
     )
     const prepared = yield* PreparedDriver.makeWithServices(instance, {
-      visible: options.opencode?.visible,
+      visible: target.visible,
       launch: "manual",
       artifactsRetained: options.keepArtifacts ?? false,
-      compatibility: options.opencode?.compatibility,
+      compatibility: target.compatibility,
       ...(options.llm === undefined ? {} : { llm: options.llm }),
     })
     const recorder = options.recorder ?? noopRecorder
@@ -228,7 +229,7 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
       instance,
       parentScope,
       artifacts: instance.artifacts,
-      compatibility: options.opencode?.compatibility ?? "preferred",
+      compatibility: target.compatibility ?? "preferred",
       llm: prepared.llmController,
       recorder,
       server: {

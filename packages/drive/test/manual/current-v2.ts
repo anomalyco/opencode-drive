@@ -2,9 +2,9 @@ import assert from "node:assert/strict"
 import { Effect, Option, Queue, Stream } from "effect"
 import { Llm, OpenCodeDriver } from "opencode-drive"
 
-// Run through `drive run` with OPENCODE_DRIVE_DEV pointing to an installed V2 checkout.
-const dev = process.env.OPENCODE_DRIVE_DEV
-if (dev === undefined) throw new Error("OPENCODE_DRIVE_DEV must point to an isolated V2 checkout")
+// Run through `drive run` with OPENCODE_DEV pointing to an installed V2 checkout.
+const dev = process.env.OPENCODE_DEV
+if (dev === undefined) throw new Error("OPENCODE_DEV must point to an isolated V2 checkout")
 
 export default OpenCodeDriver.useReport(
   {
