@@ -11,6 +11,7 @@ import { makeTransport } from "./transport.js"
 
 interface RegisteredTool {
   readonly name: string
+  readonly options?: { readonly codemode?: boolean }
   readonly execute: (
     input: unknown,
     context: {
@@ -1053,4 +1054,31 @@ it.live("uses native V2 tool progress, result metadata, and failure tags", () =>
     })
     expect(updates).toEqual([{ output: "working" }, { output: "working" }])
   }),
+)
+
+it.effect("registers static tool adapters with codemode enabled", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const controller = yield* ToolController.make(["shell", "webfetch", "websearch", "write"])
+      const config: OpenCodeConfig = {}
+      controller.configure(config)
+      const injected = Schema.decodeUnknownSync(
+        Schema.Array(Schema.Struct({ options: Schema.Unknown })),
+      )(config.plugins)[0]
+      const registered: RegisteredTool[] = []
+      yield* plugin.effect({
+        options: injected?.options,
+        tool: {
+          transform: (register: (tools: { add: (tool: RegisteredTool) => void }) => void) =>
+            Effect.sync(() => register({ add: (tool) => registered.push(tool) })),
+        },
+      })
+      expect(registered.map((tool) => [tool.name, tool.options])).toEqual([
+        ["shell", { codemode: true }],
+        ["webfetch", { codemode: true }],
+        ["websearch", { codemode: true }],
+        ["write", { codemode: true }],
+      ])
+    }),
+  ),
 )

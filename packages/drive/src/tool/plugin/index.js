@@ -163,7 +163,7 @@ export default {
             name,
             description: descriptions[name],
             input: ctx.options.schemas[name],
-            options: { codemode: false },
+            options: { codemode: true },
             execute: (input, context) => execute(ctx, scope, ctx.options, name, input, context),
           })
         }
