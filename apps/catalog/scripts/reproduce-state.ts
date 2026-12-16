@@ -16,10 +16,10 @@ if (!selected) {
 }
 
 await Effect.runPromise(
-  OpenCodeDriver.use(catalogScenarioRuntime({ opencode: options.opencode, theme: options.theme }), (driver) =>
-    selected.run(driver, () =>
+  OpenCodeDriver.use(catalogScenarioRuntime({ opencode: options.opencode, theme: options.theme }), (context) =>
+    selected.run(context, () =>
       Effect.gen(function* () {
-        const frame = yield* driver.ui.capture()
+        const frame = yield* context.hosts.tui.capture()
         yield* Effect.promise(() => mkdir(dirname(options.output), { recursive: true }))
         yield* Effect.promise(() =>
           Bun.write(options.output, `${JSON.stringify({ format: "opencode-terminal-frame-v1", ...frame })}\n`),

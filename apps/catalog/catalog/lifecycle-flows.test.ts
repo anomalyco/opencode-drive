@@ -76,15 +76,21 @@ describe("catalog lifecycle scenarios", () => {
     ])
   })
 
-  test("builds the shared capture and reproduce driver runtime", () => {
+  test("builds the shared capture and reproduce host runtime", () => {
     const runtime = catalogScenarioRuntime({ opencode: "/tmp/opencode", theme: "rosepine" })
     expect(runtime.opencode).toEqual({ dev: "/tmp/opencode" })
-    expect(runtime.tui?.viewport).toEqual(catalogViewport)
+    expect(runtime.replay).toBe(false)
+    expect(Object.keys(runtime.hosts).sort()).toEqual(["client", "llm", "shell", "tui", "websearch"])
+    expect(runtime.hosts.tui.open).toBe("auto")
+    expect(runtime.hosts.tui.meta).toMatchObject({ viewport: catalogViewport })
+    expect(runtime.hosts.client.open).toBe("manual")
+    expect(runtime.hosts.llm.kind).toBe("service")
+    expect(runtime.hosts.shell.kind).toBe("tool")
+    expect(runtime.hosts.websearch.kind).toBe("tool")
     expect(runtime.project?.files).toMatchObject({
       "fixture.txt": "before\n",
       "src/ledger.ts": expect.stringContaining("total"),
     })
-    expect(runtime.tools).toBeFunction()
     expect(runtime.tuiConfig).toEqual({ theme: { name: "rosepine" } })
     expect(catalogScenarioRuntime({ opencode: "/tmp/opencode", git: true }).project).toMatchObject({
       git: true,
