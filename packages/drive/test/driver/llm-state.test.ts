@@ -118,4 +118,33 @@ describe("LlmState", () => {
     expect(second[1].isFirst).toBe(false)
     expect(second[1].failure).toBe(first[1].failure)
   })
+  it("assigns call ids on arrival in order", () => {
+    const first = LlmState.pushRequest(LlmState.initial, request("r1"))
+    const second = LlmState.pushRequest(first, request("r2"))
+    expect(second.requests.map((pending) => pending.call)).toEqual([
+      "llm#1",
+      "llm#2",
+    ])
+    expect(second.requestIndex).toBe(0)
+    expect(LlmState.callState(second, "llm#1")).toBe("pending")
+    expect(LlmState.callState(second, "llm#3")).toBe("future")
+    expect(LlmState.callState(second, "nope")).toBe("invalid")
+  })
+
+  it("fails settlement on any unanswered normal request without a mode set", () => {
+    const unset = LlmState.pushRequest(LlmState.initial, request("r1"))
+    expect(LlmState.inspectSettlement(unset)).toMatchObject({
+      _tag: "Fail",
+      error: { _tag: "LlmSettlementError", unexpectedRequests: 1 },
+    })
+    const served = LlmState.pushRequest(
+      LlmState.serve(LlmState.initial, handler),
+      request("r2"),
+    )
+    expect(LlmState.inspectSettlement(served)).toMatchObject({
+      _tag: "Fail",
+      error: { _tag: "LlmSettlementError", unexpectedRequests: 1 },
+    })
+  })
+
 })

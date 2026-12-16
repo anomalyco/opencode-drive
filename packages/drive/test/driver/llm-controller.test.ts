@@ -570,4 +570,480 @@ describe("LlmController", () => {
       })
     })
   })
+  it.live("assigns call ids on arrival, lists pending calls, and responds by id", () => {
+    const titleRequest = {
+      ...request,
+      id: "title-1",
+      body: {
+        messages: [
+          {
+            role: "system",
+            content: "You are a title generator. Generate a title.",
+          },
+        ],
+      },
+    }
+    const secondRequest = { ...request, id: "exchange-2" }
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach")
+        return sendResult(socket, frame, { attached: true })
+      sendResult(socket, frame, { ok: true })
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      const attached = peer.received[0]
+      if (attached === undefined)
+        return yield* Effect.dieMessage("llm.attach was not received")
+      for (const params of [titleRequest, request, secondRequest])
+        attached.socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params,
+          }),
+        )
+
+      const first = yield* llm.take("llm#1")
+      const second = yield* llm.take("llm#2")
+      expect(first).toEqual({
+        call: "llm#1",
+        requestId: "exchange-1",
+        request,
+      })
+      expect(second).toEqual({
+        call: "llm#2",
+        requestId: "exchange-2",
+        request: secondRequest,
+      })
+      expect(yield* llm.calls()).toEqual([first, second])
+
+      const unknown = yield* llm
+        .respond("llm#9", [Llm.text("nobody", { delay: 0 })])
+        .pipe(Effect.flip)
+      expect(unknown).toMatchObject({
+        _tag: "LlmCallError",
+        call: "llm#9",
+        reason: "unknown",
+      })
+
+      yield* llm.respond("llm#1", [
+        Llm.text("one", { delay: 0, chunkSize: 100 }),
+      ])
+      const repeated = yield* llm
+        .respond("llm#1", [Llm.text("again", { delay: 0 })])
+        .pipe(Effect.flip)
+      expect(repeated).toMatchObject({
+        _tag: "LlmCallError",
+        call: "llm#1",
+        reason: "answered",
+      })
+      yield* llm.respond(
+        "llm#2",
+        LlmController.response(Llm.text("two", { delay: 0, chunkSize: 100 })),
+      )
+      yield* llm.settle()
+
+      const chunks = peer.received
+        .map(({ request: frame }) => frame)
+        .filter((frame) => frame.method === "llm.chunk")
+      expect(chunks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            params: {
+              id: "exchange-1",
+              items: [{ type: "textDelta", text: "one" }],
+            },
+          }),
+          expect.objectContaining({
+            params: {
+              id: "exchange-2",
+              items: [{ type: "textDelta", text: "two" }],
+            },
+          }),
+        ]),
+      )
+    })
+  })
+
+  it.live("take waits for the next or a named pending call", () => {
+    const secondRequest = { ...request, id: "exchange-2" }
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      sendResult(
+        socket,
+        frame,
+        frame.method === "llm.attach" ? { attached: true } : { ok: true },
+      )
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      const attached = peer.received[0]
+      if (attached === undefined)
+        return yield* Effect.dieMessage("llm.attach was not received")
+
+      const next = yield* Effect.forkChild(llm.take())
+      const named = yield* Effect.forkChild(llm.take("llm#2"))
+      yield* Effect.yieldNow
+      attached.socket.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "llm.request",
+          params: request,
+        }),
+      )
+      const first = yield* Fiber.join(next)
+      expect(first.call).toBe("llm#1")
+
+      attached.socket.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "llm.request",
+          params: secondRequest,
+        }),
+      )
+      const second = yield* Fiber.join(named)
+      expect(second).toMatchObject({
+        call: "llm#2",
+        requestId: "exchange-2",
+      })
+      expect(yield* llm.calls()).toEqual([
+        first,
+        { call: "llm#2", requestId: "exchange-2", request: secondRequest },
+      ])
+
+      yield* llm.respond("llm#1", [Llm.text("a", { delay: 0, chunkSize: 100 })])
+      yield* llm.respond("llm#2", [Llm.text("b", { delay: 0, chunkSize: 100 })])
+      yield* llm.settle()
+    })
+  })
+
+  it.live("listens for started and finished answers with outputs including synthetic finish", () => {
+    const titleRequest = {
+      ...request,
+      id: "title-1",
+      body: {
+        messages: [
+          {
+            role: "system",
+            content: "You are a title generator. Generate a title.",
+          },
+        ],
+      },
+    }
+    const secondRequest = { ...request, id: "exchange-2" }
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        for (const params of [titleRequest, request, secondRequest])
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "llm.request",
+              params,
+            }),
+          )
+      }
+      sendResult(
+        socket,
+        frame,
+        frame.method === "llm.attach" ? { attached: true } : { ok: true },
+      )
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      const startedA: Array<{ call: string; requestId: string }> = []
+      const finishedA: Array<{
+        call: { call: string; requestId: string }
+        result: { outputs: ReadonlyArray<Llm.Output>; status: string }
+      }> = []
+      const startedB: Array<{ call: string; requestId: string }> = []
+      const finishedB: Array<{
+        call: { call: string; requestId: string }
+        result: { outputs: ReadonlyArray<Llm.Output>; status: string }
+      }> = []
+      const started = (
+        target: Array<{ call: string; requestId: string }>,
+      ) => (call: { call: string; requestId: string }) =>
+        Effect.gen(function* () {
+          target.push(call)
+          yield* llm.calls()
+          yield* llm.listen({
+            started: () => Effect.void,
+            finished: () => Effect.void,
+          })
+        })
+      yield* llm.listen({
+        started: started(startedA),
+        finished: (call, result) =>
+          Effect.sync(() => {
+            finishedA.push({ call, result })
+          }),
+      })
+      yield* llm.listen({
+        started: started(startedB),
+        finished: (call, result) =>
+          Effect.sync(() => {
+            finishedB.push({ call, result })
+          }),
+      })
+
+      yield* llm.take("llm#2")
+      yield* llm.queue(Llm.text("queued", { delay: 0, chunkSize: 100 }))
+      yield* llm.respond("llm#2", [
+        Llm.text("direct", { delay: 0, chunkSize: 100 }),
+      ])
+      yield* llm.settle()
+
+      expect(startedA).toEqual(
+        expect.arrayContaining([
+          { call: "llm#1", requestId: "exchange-1" },
+          { call: "llm#2", requestId: "exchange-2" },
+        ]),
+      )
+      expect(startedA).toHaveLength(2)
+      expect(startedB).toHaveLength(2)
+      expect(finishedA).toHaveLength(2)
+      expect(finishedB).toHaveLength(2)
+      expect(
+        finishedA.find((event) => event.call.call === "llm#1")?.result,
+      ).toEqual({
+        outputs: [
+          Llm.text("queued", { delay: 0, chunkSize: 100 }),
+          Llm.finish("stop"),
+        ],
+        status: "completed",
+      })
+      expect(
+        finishedA.find((event) => event.call.call === "llm#2")?.result,
+      ).toEqual({
+        outputs: [
+          Llm.text("direct", { delay: 0, chunkSize: 100 }),
+          Llm.finish("stop"),
+        ],
+        status: "completed",
+      })
+    })
+  })
+
+  it.live("listens for served answers", () => {
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach")
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+      sendResult(
+        socket,
+        frame,
+        frame.method === "llm.attach" ? { attached: true } : { ok: true },
+      )
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      const started: Array<{ call: string; requestId: string }> = []
+      const finished: Array<{
+        call: { call: string; requestId: string }
+        result: { outputs: ReadonlyArray<Llm.Output>; status: string }
+      }> = []
+      yield* llm.listen({
+        started: (call) =>
+          Effect.sync(() => {
+            started.push(call)
+          }),
+        finished: (call, result) =>
+          Effect.sync(() => {
+            finished.push({ call, result })
+          }),
+      })
+      yield* llm.serve(() =>
+        LlmController.response(
+          Llm.text("served", { delay: 0, chunkSize: 100 }),
+        ),
+      )
+      yield* llm.settle()
+
+      expect(started).toEqual([{ call: "llm#1", requestId: "exchange-1" }])
+      expect(finished).toEqual([
+        {
+          call: { call: "llm#1", requestId: "exchange-1" },
+          result: {
+            outputs: [
+              Llm.text("served", { delay: 0, chunkSize: 100 }),
+              Llm.finish("stop"),
+            ],
+            status: "completed",
+          },
+        },
+      ])
+    })
+  })
+
+  it.live("reports interrupted answers when OpenCode cancels the invocation", () => {
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+        return sendResult(socket, frame, { attached: true })
+      }
+      if (frame.method === "llm.chunk")
+        return sendError(
+          socket,
+          frame,
+          "Simulated provider invocation not found or already finished: exchange-1",
+        )
+      if (frame.method === "llm.pending")
+        return sendResult(socket, frame, { invocations: [] })
+      sendResult(socket, frame, { ok: true })
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      const finished: Array<{
+        call: { call: string; requestId: string }
+        result: { outputs: ReadonlyArray<Llm.Output>; status: string }
+      }> = []
+      yield* llm.listen({
+        started: () => Effect.void,
+        finished: (call, result) =>
+          Effect.sync(() => {
+            finished.push({ call, result })
+          }),
+      })
+      yield* llm.queue(Llm.text("cancelled", { delay: 0, chunkSize: 100 }))
+      yield* llm.settle()
+
+      expect(finished).toEqual([
+        {
+          call: { call: "llm#1", requestId: "exchange-1" },
+          result: { outputs: [], status: "interrupted" },
+        },
+      ])
+      expect(
+        peer.received.some(({ request: frame }) => frame.method === "llm.finish"),
+      ).toBe(false)
+    })
+  })
+
+  it.live("reports abandoned answers when the backend detaches mid-stream", () => {
+    const firstChunk = Promise.withResolvers<void>()
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+        return sendResult(socket, frame, { attached: true })
+      }
+      if (frame.method === "llm.chunk") {
+        sendResult(socket, frame, { ok: true })
+        firstChunk.resolve()
+        return
+      }
+      if (frame.method === "llm.pending")
+        return sendResult(socket, frame, { invocations: [] })
+      sendResult(socket, frame, { ok: true })
+    })
+    let stopped = false
+    const stopPeer = () => {
+      if (stopped) return
+      stopped = true
+      peer.stop()
+    }
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.sync(() => stopPeer()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make()
+      const attachment = yield* llm.attach(backend)
+      const finished: Array<{
+        call: { call: string; requestId: string }
+        result: { outputs: ReadonlyArray<Llm.Output>; status: string }
+      }> = []
+      yield* llm.listen({
+        started: () => Effect.void,
+        finished: (call, result) =>
+          Effect.sync(() => {
+            finished.push({ call, result })
+          }),
+      })
+      yield* llm.queue(
+        Llm.text("first", { delay: 0, chunkSize: 100 }),
+        Llm.pause(10_000),
+        Llm.text("never", { delay: 0, chunkSize: 100 }),
+      )
+      yield* Effect.promise(() => firstChunk.promise)
+      yield* attachment.detach()
+      stopPeer()
+      yield* llm.settle()
+
+      expect(finished).toEqual([
+        {
+          call: { call: "llm#1", requestId: "exchange-1" },
+          result: {
+            outputs: [Llm.text("first", { delay: 0, chunkSize: 100 })],
+            status: "abandoned",
+          },
+        },
+      ])
+      expect(
+        peer.received.some(({ request: frame }) => frame.method === "llm.finish"),
+      ).toBe(false)
+    })
+  })
+
+  it.live("fails settlement on an unanswered request with no mode set", () => {
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach")
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+      sendResult(
+        socket,
+        frame,
+        frame.method === "llm.attach" ? { attached: true } : { ok: true },
+      )
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      const pending = yield* llm.take()
+      expect(pending.call).toBe("llm#1")
+      const error = yield* llm.settle().pipe(Effect.flip)
+      expect(error).toBeInstanceOf(LlmController.LlmSettlementError)
+      expect(error).toMatchObject({
+        unusedResponses: 0,
+        unexpectedRequests: 1,
+      })
+    })
+  })
+
 })
