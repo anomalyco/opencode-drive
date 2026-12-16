@@ -93,15 +93,13 @@ describe("OpenCodeRune", () => {
       const root = yield* temporary
       const binary = join(root, "opencode-desktop")
       yield* Effect.promise(() => writeFile(binary, ""))
-      expect(OpenCodeRune.resolveTarget({ binary }, {})).toEqual({ _tag: "Binary", path: binary })
-      expect(OpenCodeRune.resolveTarget({ checkout: root }, {})).toEqual({ _tag: "Checkout", path: root })
-      expect(OpenCodeRune.resolveTarget({ dev: root }, {})).toEqual({ _tag: "Checkout", path: root })
-      expect(OpenCodeRune.resolveTarget({ checkout: root, dev: binary }, {})).toEqual({ _tag: "Checkout", path: root })
+      expect(OpenCodeRune.resolveTarget({ binary })).toEqual({ _tag: "Binary", path: binary })
+      expect(OpenCodeRune.resolveTarget({ checkout: root })).toEqual({ _tag: "Checkout", path: root })
+      expect(OpenCodeRune.resolveTarget({ dev: root })).toEqual({ _tag: "Checkout", path: root })
+      expect(OpenCodeRune.resolveTarget({ checkout: root, dev: binary })).toEqual({ _tag: "Checkout", path: root })
       // A directory given as the binary is run as given, not built.
-      expect(OpenCodeRune.resolveTarget({ binary: root, dev: root }, {})).toEqual({ _tag: "Binary", path: root })
-      expect(OpenCodeRune.resolveTarget({}, { OPENCODE_DRIVE_GUI: root })).toEqual({ _tag: "Checkout", path: root })
-      expect(OpenCodeRune.resolveTarget({}, { OPENCODE_DRIVE_GUI: binary })).toEqual({ _tag: "Binary", path: binary })
-      expect(OpenCodeRune.resolveTarget({}, {})).toBeUndefined()
+      expect(OpenCodeRune.resolveTarget({ binary: root, dev: root })).toEqual({ _tag: "Binary", path: root })
+      expect(OpenCodeRune.resolveTarget({})).toBeUndefined()
     })))
 
   it.effect("returns the executable a checkout's build reports", () =>

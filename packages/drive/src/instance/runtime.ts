@@ -67,7 +67,7 @@ export interface TuiProcess {
 
 export interface Instance {
   readonly artifacts: string
-  /** OpenCode source checkout selected with `--dev`. */
+  /** OpenCode source checkout selected with `opencode.dev`. */
   readonly dev?: string
   /** The isolated project directory OpenCode runs in. */
   readonly directory: string
@@ -178,7 +178,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     ...isolation,
     OPENCODE_DRIVE_SCRIPTED: "1",
     OPENCODE_DRIVE_RENDERER: options.visible ? "visible" : "headless",
-    OPENCODE_DRIVE_DEV: options.dev,
     OPENCODE_LOG_LEVEL: !options.visible ? "DEBUG" : process.env.OPENCODE_LOG_LEVEL,
   })
   const command = dev !== undefined

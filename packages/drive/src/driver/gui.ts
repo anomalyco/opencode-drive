@@ -13,7 +13,7 @@ export type Gui = Page
 export interface GuiOptions {
   /**
    * Packaged Desktop app: a macOS `.app` bundle or the Desktop executable.
-   * Defaults to the `--dev` checkout, or `/Applications/OpenCode.app` on macOS.
+   * Defaults to the `opencode.dev` checkout, or `/Applications/OpenCode.app` on macOS.
    */
   readonly app?: string
   /** Additional environment variables for Desktop. */
@@ -68,7 +68,7 @@ export const launch = Effect.fn("OpenCodeGui.launch")(function* (
   )
   const app = instance.dev === undefined ? packagedApp(options) : undefined
   if (instance.dev === undefined && app === undefined)
-    return yield* new GuiLaunchError({ operation: "command", message: "GUI launch requires --dev or gui.app" })
+    return yield* new GuiLaunchError({ operation: "command", message: "GUI launch requires an opencode.dev checkout or gui.app" })
   const command = app === undefined
     ? ["bun", "run", "dev:desktop"]
     : [yield* executable(app), `--remote-debugging-port=${port}`]

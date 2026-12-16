@@ -6,7 +6,7 @@ import * as Stream from "effect/Stream"
 export default defineScript({
   tools: ["shell"],
   run: ({ tools, artifacts, llm }) =>
-    Effect.gen(function* () {
+    Effect.scoped(Effect.gen(function* () {
       yield* llm.serve(() => Stream.make(Llm.finish("stop")))
       const shells = yield* tools.control("shell")
       const options = yield* Effect.tryPromise(async () => {
@@ -55,5 +55,5 @@ export default defineScript({
       yield* Effect.promise(() =>
         Bun.write(`${artifacts}/tool-control-events.jsonl`, events),
       )
-    }),
+    })),
 })
