@@ -212,6 +212,15 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   let bootReady = options.deferBoot !== true
   let lastIndex: number | undefined
   let lastForegroundIndex: number | undefined
+  let nextStartSeq = 0
+  const startSeqByIndex = new Map<number, number>()
+  let nextWaitSeq = 0
+  let nextActivitySeq = 0
+  const foregroundIndices = new Set<number>()
+  const completedSteps = new Set<number>()
+  const completedActivity = new Map<number, number>()
+  const settledSteps = new Set<number>()
+  const settledWaitSeq = new Map<number, number>()
   let activeForeground: { events: Event[] } | undefined
   let lastFailed: number | undefined
   let finalized: string | undefined
@@ -249,6 +258,34 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
       }
       return { observe, frames }
     })
+
+  const mergeObservations = (
+    previous: Record<string, ReplayObservation> | undefined,
+    next: Record<string, ReplayObservation>,
+  ): Record<string, ReplayObservation> => {
+    const merged = { ...(previous ?? {}) }
+    for (const [hostId, observation] of Object.entries(next)) {
+      merged[hostId] = observation
+    }
+    return merged
+  }
+
+  const mergeFrames = (
+    previous: Map<string, Terminal.CapturedFrame> | undefined,
+    next: Map<string, Terminal.CapturedFrame>,
+  ) => {
+    const merged = new Map(previous ?? [])
+    for (const [hostId, frame] of next) merged.set(hostId, frame)
+    return merged
+  }
+
+  const hasObservableHosts = () =>
+    [...registered.values()].some((entry) => entry.observe !== undefined)
+
+  const markCompleted = (index: number) => {
+    completedSteps.add(index)
+    completedActivity.set(index, nextActivitySeq++)
+  }
 
   const flushPendingUnlocked = Effect.gen(function* () {
     for (const [index, frames] of [...pendingFrames.entries()]) {
@@ -329,19 +366,45 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     action: RecordedAction,
     apply: Effect.Effect<A, E>,
   ): Effect.Effect<A, E | ReplayStoreError> =>
-    Effect.suspend(() =>
-      Effect.gen(function* () {
-        yield* lock.withPermit(
-          Effect.gen(function* () {
-            yield* flushPendingUnlocked
-            yield* ensureBootUnlocked()
-          }),
+    Effect.suspend(() => {
+      // Allocate the start sequence synchronously, before any lock waits, so
+      // ordering is causal even when another step is flushing pending frames.
+      const startSeq = nextStartSeq++
+      const tStartNs = nowNs()
+      const recordedAction = cleanAction(action)
+      return Effect.gen(function* () {
+        // Reserve the foreground slot in the store before apply runs, like
+        // reserve() does for background steps, so replay.steps stays in start
+        // order even when apply triggers background steps and even if the run
+        // aborts mid-apply.
+        const slotExit = yield* Effect.exit(
+          lock.withPermit(
+            Effect.gen(function* () {
+              yield* flushPendingUnlocked
+              yield* ensureBootUnlocked()
+              const index = yield* store.appendStep({
+                action: recordedAction,
+                observe: {},
+                tStartNs,
+              })
+              actions.set(index, recordedAction)
+              observations.set(index, {})
+              startSeqByIndex.set(index, startSeq)
+              foregroundIndices.add(index)
+              lastIndex = index
+              lastForegroundIndex = index
+              return index
+            }),
+          ),
         )
-        const tStartNs = nowNs()
+        if (Exit.isFailure(slotExit))
+          return yield* Effect.failCause(slotExit.cause)
+        const index = slotExit.value
         const active = { events: [] as Event[] }
         activeForeground = active
         return yield* Effect.gen(function* () {
           const exit = yield* Effect.exit(apply)
+          markCompleted(index)
           const tEndNs = nowNs()
           const recordExit = yield* Effect.exit(
             lock.withPermit(
@@ -349,38 +412,35 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
                 let replayError: Cause.Cause<ReplayStoreError> | undefined
                 const flushExit = yield* Effect.exit(flushPendingUnlocked)
                 if (Exit.isFailure(flushExit)) replayError = flushExit.cause
-                let observe: Record<string, ReplayObservation> = {}
-                let frames = new Map<string, Terminal.CapturedFrame>()
+                let observe = observations.get(index) ?? {}
+                let frames = pendingFrames.get(index)
                 if (replayError === undefined) {
                   const observed = yield* Effect.exit(
-                    observeAllUnlocked(false),
+                    observeAllUnlocked(settledSteps.has(index)),
                   )
                   if (Exit.isSuccess(observed)) {
-                    observe = observed.value.observe
-                    frames = observed.value.frames
+                    observe = mergeObservations(observe, observed.value.observe)
+                    frames = mergeFrames(frames, observed.value.frames)
                   } else {
                     replayError = observed.cause
                   }
                 }
-                const recordedAction = cleanAction(action)
                 const events = active.events
-                const next: Step = {
-                  action: recordedAction,
+                const patch: StepPatch = {
                   observe,
-                  tStartNs,
                   tEndNs,
-                  ...(events.length === 0 ? {} : { events: [...events] }),
+                  ...(events.length === 0
+                    ? {}
+                    : { events: [...events] }),
                   ...(Exit.isFailure(exit)
                     ? { failures: [toJson(exitFailure(exit.cause))] }
                     : {}),
                 }
-                const index = yield* store.appendStep(next)
-                actions.set(index, recordedAction)
+                yield* store.updateStep(index, patch)
                 observations.set(index, observe)
                 if (events.length > 0) eventsByStep.set(index, [...events])
-                if (frames.size > 0) pendingFrames.set(index, frames)
-                lastIndex = index
-                lastForegroundIndex = index
+                if (frames !== undefined && frames.size > 0)
+                  pendingFrames.set(index, frames)
                 if (Exit.isFailure(exit)) {
                   stepFailures.set(index, exitFailure(exit.cause))
                   lastFailed = index
@@ -407,26 +467,31 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
             }),
           ),
         )
-      }),
-    )
+      })
+    })
 
   const reserve = (action: RecordedAction) =>
-    lock.withPermit(
-      Effect.gen(function* () {
-        yield* flushPendingUnlocked
-        yield* ensureBootUnlocked()
-        const recordedAction = cleanAction(action)
-        const index = yield* store.appendStep({
-          action: recordedAction,
-          observe: {},
-          tStartNs: nowNs(),
-        })
-        actions.set(index, recordedAction)
-        observations.set(index, {})
-        lastIndex = index
-        return { index } satisfies StepHandle
-      }),
-    )
+    Effect.suspend(() => {
+      // Synchronous start sequence before any lock waits (see step()).
+      const startSeq = nextStartSeq++
+      const recordedAction = cleanAction(action)
+      return lock.withPermit(
+        Effect.gen(function* () {
+          yield* flushPendingUnlocked
+          yield* ensureBootUnlocked()
+          const index = yield* store.appendStep({
+            action: recordedAction,
+            observe: {},
+            tStartNs: nowNs(),
+          })
+          actions.set(index, recordedAction)
+          observations.set(index, {})
+          startSeqByIndex.set(index, startSeq)
+          lastIndex = index
+          return { index } satisfies StepHandle
+        }),
+      )
+    })
 
   const complete = (
     handle: StepHandle,
@@ -435,8 +500,15 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
       readonly status?: string
       readonly error?: unknown
     },
-  ) =>
-    lock.withPermit(
+  ) => {
+    // Rule for a step that a wait settled while it was still in flight:
+    // complete() re-observes and re-settles it (settled: true) so the step
+    // keeps its final observation. If a wait that began after this complete()
+    // call already settled the step before complete() got the lock, that
+    // wait's observation wins and complete() only fills in metadata.
+    const completedAfterWait = nextWaitSeq
+    markCompleted(handle.index)
+    return lock.withPermit(
       Effect.gen(function* () {
         const existing = actions.get(handle.index) ?? { host: "", op: "" }
         const action =
@@ -444,14 +516,25 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
             ? existing
             : { ...existing, args: toJson(update.args) }
         let replayError: Cause.Cause<ReplayStoreError> | undefined
-        const observed = yield* Effect.exit(observeAllUnlocked(false))
+        const wasSettled = settledSteps.has(handle.index)
+        const settledByWait = settledWaitSeq.get(handle.index)
+        const keepSettledObservation =
+          wasSettled &&
+          settledByWait !== undefined &&
+          settledByWait >= completedAfterWait
         let observe = observations.get(handle.index) ?? {}
-        let frames = new Map<string, Terminal.CapturedFrame>()
-        if (Exit.isSuccess(observed)) {
-          observe = observed.value.observe
-          frames = observed.value.frames
-        } else {
-          replayError = observed.cause
+        let frames =
+          pendingFrames.get(handle.index) ??
+          new Map<string, Terminal.CapturedFrame>()
+        if (!keepSettledObservation) {
+          // Re-settling an in-flight-settled step keeps settled: true.
+          const observed = yield* Effect.exit(observeAllUnlocked(wasSettled))
+          if (Exit.isSuccess(observed)) {
+            observe = mergeObservations(observe, observed.value.observe)
+            frames = mergeFrames(frames, observed.value.frames)
+          } else {
+            replayError = observed.cause
+          }
         }
         let nextMeta: Json | undefined = metas.get(handle.index)
         if (update.status !== undefined) {
@@ -472,7 +555,8 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         yield* store.updateStep(handle.index, patch)
         actions.set(handle.index, action)
         observations.set(handle.index, observe)
-        if (frames.size > 0) pendingFrames.set(handle.index, frames)
+        if (!keepSettledObservation && frames.size > 0)
+          pendingFrames.set(handle.index, frames)
         if (update.error !== undefined) {
           stepFailures.set(handle.index, update.error)
           lastFailed = handle.index
@@ -481,15 +565,90 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
           return yield* Effect.failCause(replayError)
       }),
     )
+  }
 
-  const settled = (description: string) =>
-    lock.withPermit(
+  const settled = (description: string) => {
+    // Capture the wait-start cutoff and wait order synchronously when the wait
+    // begins, before acquiring the lock. Foreground steps that start at or
+    // after this point are never eligible to be settled by this wait.
+    const cutoff = nextStartSeq
+    const waitSeq = nextWaitSeq++
+    return lock.withPermit(
       Effect.gen(function* () {
-        const index = lastForegroundIndex
+        let lastForeground: number | undefined
+        let lastForegroundSeq = -Infinity
+        for (const candidate of foregroundIndices) {
+          const seq = startSeqByIndex.get(candidate)
+          if (seq === undefined || seq >= cutoff) continue
+          if (seq > lastForegroundSeq) {
+            lastForegroundSeq = seq
+            lastForeground = candidate
+          }
+        }
+        // Eligible scope: background steps started since the latest eligible
+        // foreground step (older steps are superseded by it), or the
+        // foreground step itself when nothing newer started. With no eligible
+        // foreground step, only background steps remain. Background steps stay
+        // eligible even when they start during the wait they serve (for
+        // example an llm.respond triggered by submit), because their start is
+        // still causally part of the wait's answer.
+        const scope: number[] = []
+        if (lastForeground !== undefined) {
+          for (const [candidate, seq] of startSeqByIndex) {
+            if (!foregroundIndices.has(candidate) && seq > lastForegroundSeq)
+              scope.push(candidate)
+          }
+          if (scope.length === 0) scope.push(lastForeground)
+        } else {
+          for (const candidate of startSeqByIndex.keys()) {
+            if (!foregroundIndices.has(candidate)) scope.push(candidate)
+          }
+        }
+        let index: number | undefined
+        // Prefer unsettled completed steps, newest completion first.
+        let bestActivity = -Infinity
+        for (const candidate of scope) {
+          if (settledSteps.has(candidate) || !completedSteps.has(candidate))
+            continue
+          const activity = completedActivity.get(candidate) ?? -Infinity
+          if (activity > bestActivity) {
+            bestActivity = activity
+            index = candidate
+          }
+        }
         if (index === undefined) {
-          yield* ensureBootUnlocked()
-          const { observe } = yield* observeAllUnlocked(true)
-          bootObserve = observe
+          // Then unsettled in-flight steps, latest started first (streaming).
+          let bestSeq = -Infinity
+          for (const candidate of scope) {
+            if (settledSteps.has(candidate)) continue
+            const seq = startSeqByIndex.get(candidate) ?? -Infinity
+            if (seq > bestSeq) {
+              bestSeq = seq
+              index = candidate
+            }
+          }
+        }
+        if (index === undefined && scope.length > 0) {
+          // Re-settle the latest step in scope only when no unsettled step
+          // remains (repeated waits with no new step since).
+          let bestSeq = -Infinity
+          for (const candidate of scope) {
+            const seq = startSeqByIndex.get(candidate) ?? -Infinity
+            if (seq > bestSeq) {
+              bestSeq = seq
+              index = candidate
+            }
+          }
+        }
+        if (index === undefined) {
+          if (!bootCaptured && bootReady) {
+            const { observe } = yield* observeAllUnlocked(true)
+            bootObserve = observe
+            bootCaptured = true
+          } else if (bootCaptured) {
+            const { observe } = yield* observeAllUnlocked(true)
+            bootObserve = mergeObservations(bootObserve, observe)
+          }
           const base = isRecord(bootMeta) ? { ...bootMeta } : {}
           const waits = Array.isArray(base.waits) ? [...base.waits] : []
           waits.push(description)
@@ -497,7 +656,12 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
           if (bootCaptured) yield* writeBootUnlocked
           return
         }
-        const { observe, frames } = yield* observeAllUnlocked(true)
+        const previousObserve = observations.get(index) ?? {}
+        const previousFrames = pendingFrames.get(index)
+        const { observe: fresh, frames: freshFrames } =
+          yield* observeAllUnlocked(true)
+        const observe = mergeObservations(previousObserve, fresh)
+        const frames = mergeFrames(previousFrames, freshFrames)
         const previous = metas.get(index)
         const base = isRecord(previous) ? { ...previous } : {}
         const waits = Array.isArray(base.waits) ? [...base.waits] : []
@@ -505,10 +669,16 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         const nextMeta = toJson({ ...base, waits })
         metas.set(index, nextMeta)
         observations.set(index, observe)
-        pendingFrames.set(index, frames)
+        const capturedAny = Object.keys(fresh).length > 0
+        if (capturedAny || !hasObservableHosts()) {
+          settledSteps.add(index)
+          settledWaitSeq.set(index, waitSeq)
+        }
+        if (frames.size > 0) pendingFrames.set(index, frames)
         yield* store.updateStep(index, { observe, meta: nextMeta })
       }),
     )
+  }
 
   const event = (entry: {
     readonly host: string

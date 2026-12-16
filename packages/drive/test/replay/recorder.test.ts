@@ -2,17 +2,23 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import * as Cause from "effect/Cause"
+import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Fiber from "effect/Fiber"
 import { describe, expect, it } from "@effect/vitest"
-import type { Terminal } from "../../src/client/protocol.js"
+import type { Frontend, Terminal } from "../../src/client/protocol.js"
+import type { GuiInstance } from "../../src/host/gui.js"
+import type { TuiInstance } from "../../src/host/tui.js"
 import {
+  gui,
   HostError,
   OpenCodeDriver,
   tui,
   type Host,
 } from "../../src/index.js"
 import { runMediaDirectory } from "../../src/instance/media.js"
+import { screenHash } from "../../src/replay/hash.js"
 import {
   decodeReplay,
   ReplayRecorder,
@@ -564,7 +570,7 @@ describe("ReplayRecorder", () => {
     }),
   )
 
-  it.effect("settled targets the last foreground step across reserve and complete", () =>
+  it.effect("settled targets the latest started background step, not the last foreground step", () =>
     Effect.gen(function* () {
       const { recorder } = yield* makeUnitRecorder()
       let current = frame("boot")
@@ -573,24 +579,19 @@ describe("ReplayRecorder", () => {
         { kind: "opencode-tui", surface: "terminal" },
         terminalObserve(() => current),
       )
-      let foregroundHash = ""
       yield* recorder.step(
         { host: "tui", op: "submit", args: { text: "hi" } },
         Effect.sync(() => {
           current = frame("submitted")
         }),
       )
-      const background = yield* recorder.reserve({
+      yield* recorder.reserve({
         host: "llm",
         op: "respond",
         args: { call: "llm#1" },
       })
+      current = frame("answered")
       yield* recorder.settled("waitFor hi")
-      current = frame("completed")
-      yield* recorder.complete(background, {
-        args: { call: "llm#1", outputs: [{ type: "text", text: "hi" }] },
-        status: "completed",
-      })
       const path = yield* recorder.finalize({ status: "pass" })
       const replay = yield* readReplayAt(path)
       expect(replay.steps).toHaveLength(2)
@@ -601,18 +602,53 @@ describe("ReplayRecorder", () => {
         op: "submit",
         args: { text: "hi" },
       })
-      expect(foreground.observe.tui?.settled).toBe(true)
-      expect(foreground.meta).toMatchObject({ waits: ["waitFor hi"] })
-      expect(foreground.observe.tui?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
-      foregroundHash = foreground.observe.tui!.screenHash!
-      expect(bg.action).toEqual({
+      expect(foreground.observe.tui?.settled).toBe(false)
+      expect(foreground.observe.tui?.screenHash).toBe(screenHash(frame("submitted")))
+      expect(foreground.meta).toBeUndefined()
+      expect(bg.action).toMatchObject({ host: "llm", op: "respond" })
+      expect(bg.observe.tui?.settled).toBe(true)
+      expect(bg.observe.tui?.screenHash).toBe(screenHash(frame("answered")))
+      expect(bg.meta).toMatchObject({ waits: ["waitFor hi"] })
+    }),
+  )
+
+  it.effect("complete re-settles a step that was settled while it was still in flight", () =>
+    Effect.gen(function* () {
+      const { recorder } = yield* makeUnitRecorder()
+      let current = frame("boot")
+      yield* recorder.register(
+        "tui",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => current),
+      )
+      const background = yield* recorder.reserve({
+        host: "llm",
+        op: "respond",
+        args: { call: "llm#1" },
+      })
+      current = frame("mid-stream")
+      yield* recorder.settled("waitFor answer")
+      current = frame("final answer")
+      yield* recorder.complete(background, {
+        args: { call: "llm#1", outputs: [{ type: "text", text: "hi" }] },
+        status: "completed",
+      })
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      expect(replay.steps).toHaveLength(1)
+      const step = replay.steps[0]!
+      expect(step.action).toEqual({
         host: "llm",
         op: "respond",
         args: { call: "llm#1", outputs: [{ type: "text", text: "hi" }] },
       })
-      expect(bg.meta).toMatchObject({ status: "completed" })
-      expect(bg.observe.tui?.settled).toBe(false)
-      expect(foregroundHash).not.toBe(bg.observe.tui?.screenHash)
+      expect(step.meta).toMatchObject({
+        status: "completed",
+        waits: ["waitFor answer"],
+      })
+      expect(step.observe.tui?.settled).toBe(true)
+      expect(step.observe.tui?.screenHash).toBe(screenHash(frame("final answer")))
+      expect(step.observe.tui?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
     }),
   )
 
@@ -786,6 +822,435 @@ describe("ReplayRecorder", () => {
         message: "apply boom",
       })
       expect(replay.outcome.failedStep).toBe(1)
+    }),
+  )
+
+  it.effect("reserve blocked flushing frames still settles its own step, not the foreground step", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      const baseStore = yield* ReplayStore.make(dir, {
+        id: "unit-f1",
+        source: { tool: "drive", version: "3.0.0" },
+        hosts: [],
+      })
+      const renderStarted = yield* Deferred.make<void>()
+      const releaseRender = yield* Deferred.make<void>()
+      const store: ReplayStoreService = {
+        ...baseStore,
+        renderShot: (captured) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(renderStarted, undefined)
+            yield* Deferred.await(releaseRender)
+            return yield* baseStore.renderShot(captured)
+          }),
+      }
+      const recorder = yield* ReplayRecorder.make(store)
+      let current = frame("boot")
+      yield* recorder.register(
+        "tui",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => current),
+      )
+      yield* recorder.step(
+        { host: "tui", op: "submit", args: { text: "hi" } },
+        Effect.sync(() => {
+          current = frame("submitted")
+        }),
+      )
+      current = frame("answered")
+      const reserving = yield* recorder
+        .reserve({
+          host: "llm",
+          op: "respond",
+          args: { call: "llm#1" },
+        })
+        .pipe(Effect.forkChild)
+      yield* Deferred.await(renderStarted)
+      const settling = yield* recorder
+        .settled("waitFor answer")
+        .pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      yield* Effect.yieldNow
+      yield* Deferred.succeed(releaseRender, undefined)
+      yield* Fiber.join(reserving)
+      yield* Fiber.join(settling)
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      expect(replay.steps.map((step) => step.action)).toEqual([
+        { host: "tui", op: "submit", args: { text: "hi" } },
+        { host: "llm", op: "respond", args: { call: "llm#1" } },
+      ])
+      expect(replay.steps[0]!.observe.tui?.settled).toBe(false)
+      expect(replay.steps[1]!.observe.tui?.settled).toBe(true)
+      expect(replay.steps[1]!.observe.tui?.screenHash).toBe(
+        screenHash(frame("answered")),
+      )
+      expect(replay.steps[1]!.meta).toMatchObject({
+        waits: ["waitFor answer"],
+      })
+    }),
+  )
+
+  it.effect("settles overlapping background steps without re-settling one that already settled", () =>
+    Effect.gen(function* () {
+      const { recorder } = yield* makeUnitRecorder()
+      let current = frame("boot")
+      yield* recorder.register(
+        "tui",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => current),
+      )
+      const first = yield* recorder.reserve({
+        host: "llm",
+        op: "respond",
+        args: { call: "llm#1" },
+      })
+      const second = yield* recorder.reserve({
+        host: "llm",
+        op: "respond",
+        args: { call: "llm#2" },
+      })
+      current = frame("answer 2")
+      yield* recorder.complete(second, { status: "completed" })
+      current = frame("settled 2")
+      yield* recorder.settled("waitFor answer 2")
+      current = frame("answer 1")
+      yield* recorder.complete(first, { status: "completed" })
+      current = frame("settled 1")
+      yield* recorder.settled("waitFor answer 1")
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      expect(replay.steps.map((step) => step.action.args)).toEqual([
+        { call: "llm#1" },
+        { call: "llm#2" },
+      ])
+      const one = replay.steps[0]!
+      const two = replay.steps[1]!
+      expect(one.observe.tui?.settled).toBe(true)
+      expect(one.observe.tui?.screenHash).toBe(screenHash(frame("settled 1")))
+      expect(one.meta).toMatchObject({ waits: ["waitFor answer 1"] })
+      expect(two.observe.tui?.settled).toBe(true)
+      expect(two.observe.tui?.screenHash).toBe(screenHash(frame("settled 2")))
+      expect(two.meta).toMatchObject({ waits: ["waitFor answer 2"] })
+    }),
+  )
+
+  it.effect("settled prefers a completed background step over a newer in-flight one", () =>
+    Effect.gen(function* () {
+      const { recorder } = yield* makeUnitRecorder()
+      let current = frame("boot")
+      yield* recorder.register(
+        "tui",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => current),
+      )
+      yield* recorder.step(
+        { host: "tui", op: "submit", args: { text: "hi" } },
+        Effect.sync(() => {
+          current = frame("submitted")
+        }),
+      )
+      current = frame("answer 1")
+      const first = yield* recorder.reserve({
+        host: "llm",
+        op: "respond",
+        args: { call: "llm#1" },
+      })
+      yield* recorder.complete(first, {
+        args: { call: "llm#1", outputs: [{ type: "text", text: "hi" }] },
+        status: "completed",
+      })
+      yield* recorder.reserve({
+        host: "llm",
+        op: "respond",
+        args: { call: "llm#2" },
+      })
+      current = frame("streaming 2")
+      yield* recorder.settled("waitFor hi")
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      expect(replay.steps.map((step) => step.action.op)).toEqual([
+        "submit",
+        "respond",
+        "respond",
+      ])
+      expect(replay.steps[0]!.observe.tui?.settled).toBe(false)
+      const completed = replay.steps[1]!
+      expect(completed.observe.tui?.settled).toBe(true)
+      expect(completed.observe.tui?.screenHash).toBe(
+        screenHash(frame("streaming 2")),
+      )
+      expect(completed.meta).toMatchObject({
+        status: "completed",
+        waits: ["waitFor hi"],
+      })
+      const inFlight = replay.steps[2]!
+      expect(inFlight.observe.tui).toBeUndefined()
+      expect(inFlight.meta).toBeUndefined()
+    }),
+  )
+
+  it.effect("appends foreground steps before apply so replay steps stay in start order", () =>
+    Effect.gen(function* () {
+      const { recorder } = yield* makeUnitRecorder()
+      let current = frame("boot")
+      yield* recorder.register(
+        "tui",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => current),
+      )
+      yield* recorder.step(
+        { host: "tui", op: "submit", args: { text: "hi" } },
+        Effect.gen(function* () {
+          current = frame("submitted")
+          const background = yield* recorder.reserve({
+            host: "llm",
+            op: "respond",
+            args: { call: "llm#1" },
+          })
+          yield* recorder.complete(background, {
+            args: { call: "llm#1", outputs: [{ type: "text", text: "hi" }] },
+            status: "completed",
+          })
+        }),
+      )
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      expect(replay.steps.map((step) => step.action.op)).toEqual([
+        "submit",
+        "respond",
+      ])
+      expect(replay.steps[0]!.action).toEqual({
+        host: "tui",
+        op: "submit",
+        args: { text: "hi" },
+      })
+      expect(replay.steps[0]!.observe.tui?.screenHash).toBe(
+        screenHash(frame("submitted")),
+      )
+      expect(replay.steps[1]!.action).toEqual({
+        host: "llm",
+        op: "respond",
+        args: { call: "llm#1", outputs: [{ type: "text", text: "hi" }] },
+      })
+    }),
+  )
+
+  it.effect("settled merges per-host observations when one host capture fails", () =>
+    Effect.gen(function* () {
+      const { recorder } = yield* makeUnitRecorder()
+      let currentAlice = frame("alice boot")
+      let currentBob = frame("bob boot")
+      let bobFails = false
+      yield* recorder.register(
+        "alice",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => currentAlice),
+      )
+      yield* recorder.register(
+        "bob",
+        { kind: "opencode-tui", surface: "terminal" },
+        Effect.sync(() => {
+          if (bobFails) throw new Error("bob capture failed")
+          return { kind: "terminal" as const, frame: currentBob }
+        }),
+      )
+      yield* recorder.captureBoot()
+      yield* recorder.step(
+        { host: "alice", op: "submit", args: { text: "hi" } },
+        Effect.sync(() => {
+          currentAlice = frame("alice submitted")
+          currentBob = frame("bob submitted")
+        }),
+      )
+      bobFails = true
+      currentAlice = frame("alice settled")
+      yield* recorder.settled("waitFor ready")
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      const step = replay.steps[0]!
+      expect(step.observe.alice?.settled).toBe(true)
+      expect(step.observe.alice?.screenHash).toBe(
+        screenHash(frame("alice settled")),
+      )
+      expect(step.observe.bob?.screenHash).toBe(
+        screenHash(frame("bob submitted")),
+      )
+      expect(step.observe.bob?.settled).toBe(false)
+      expect(step.meta).toMatchObject({ waits: ["waitFor ready"] })
+    }),
+  )
+
+  it.effect("settled does not mark a step settled when every capture fails", () =>
+    Effect.gen(function* () {
+      const { recorder } = yield* makeUnitRecorder()
+      let current = frame("boot")
+      let fails = false
+      yield* recorder.register(
+        "tui",
+        { kind: "opencode-tui", surface: "terminal" },
+        Effect.sync(() => {
+          if (fails) throw new Error("capture failed")
+          return { kind: "terminal" as const, frame: current }
+        }),
+      )
+      yield* recorder.captureBoot()
+      const background = yield* recorder.reserve({
+        host: "llm",
+        op: "respond",
+        args: { call: "llm#1" },
+      })
+      fails = true
+      current = frame("answered")
+      yield* recorder.settled("waitFor answered")
+      fails = false
+      yield* recorder.complete(background, {
+        args: { call: "llm#1", outputs: [{ type: "text", text: "answered" }] },
+        status: "completed",
+      })
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      const step = replay.steps[0]!
+      expect(step.observe.tui?.screenHash).toBe(
+        screenHash(frame("answered")),
+      )
+      expect(step.observe.tui?.settled).toBe(false)
+      expect(step.meta).toMatchObject({
+        status: "completed",
+        waits: ["waitFor answered"],
+      })
+    }),
+  )
+
+  it.effect("settled before the first step captures boot once", () =>
+    Effect.gen(function* () {
+      const { recorder } = yield* makeUnitRecorder()
+      let captures = 0
+      yield* recorder.register(
+        "tui",
+        { kind: "opencode-tui", surface: "terminal" },
+        Effect.sync(() => {
+          captures += 1
+          return { kind: "terminal" as const, frame: frame("boot") }
+        }),
+      )
+      yield* recorder.settled("waitFor greeting")
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      expect(captures).toBe(1)
+      expect(replay.steps).toEqual([])
+      expect(replay.boot.meta).toMatchObject({ waits: ["waitFor greeting"] })
+      expect(replay.boot.observe.tui?.settled).toBe(true)
+    }),
+  )
+
+  it.effect("tui waitFor captures its cutoff when the wait begins", () =>
+    Effect.gen(function* () {
+      const { recorder } = yield* makeUnitRecorder()
+      let current = frame("boot")
+      yield* recorder.register(
+        "alice",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => current),
+      )
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const fakeUi = {
+        waitFor: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(started, undefined)
+            yield* Deferred.await(release)
+            return {} as Frontend.State
+          }),
+      } as unknown as TuiInstance["ui"]
+      const instance = {
+        hostId: "alice",
+        ui: fakeUi,
+      } as unknown as TuiInstance
+      const queries = tui().queries(instance, {
+        settled: (description) => recorder.settled(description),
+      })
+      yield* recorder.step(
+        { host: "alice", op: "submit", args: { text: "hi" } },
+        Effect.sync(() => {
+          current = frame("submitted")
+        }),
+      )
+      const waiting = yield* queries.waitFor("ready").pipe(Effect.forkChild)
+      yield* Deferred.await(started)
+      yield* recorder.step(
+        { host: "bob", op: "press", args: { key: "escape" } },
+        Effect.sync(() => {
+          current = frame("pressed")
+        }),
+      )
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(waiting)
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      expect(replay.steps.map((step) => step.action.op)).toEqual([
+        "submit",
+        "press",
+      ])
+      expect(replay.steps[0]!.observe.alice?.settled).toBe(true)
+      expect(replay.steps[0]!.meta).toMatchObject({ waits: ["waitFor ready"] })
+      expect(replay.steps[1]!.observe.alice?.settled).toBe(false)
+      expect(replay.steps[1]!.meta).toBeUndefined()
+    }),
+  )
+
+  it.effect("gui waitFor captures its cutoff when the wait begins", () =>
+    Effect.gen(function* () {
+      const { recorder } = yield* makeUnitRecorder()
+      let current = frame("boot")
+      yield* recorder.register(
+        "alice",
+        { kind: "opencode-desktop", surface: "image" },
+        terminalObserve(() => current),
+      )
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const fakeUi = {
+        waitFor: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(started, undefined)
+            yield* Deferred.await(release)
+            return {} as Frontend.State
+          }),
+      } as unknown as GuiInstance["ui"]
+      const instance = {
+        hostId: "alice",
+        ui: fakeUi,
+      } as unknown as GuiInstance
+      const queries = gui().queries(instance, {
+        settled: (description) => recorder.settled(description),
+      })
+      yield* recorder.step(
+        { host: "alice", op: "submit", args: { text: "hi" } },
+        Effect.sync(() => {
+          current = frame("submitted")
+        }),
+      )
+      const waiting = yield* queries.waitFor("ready").pipe(Effect.forkChild)
+      yield* Deferred.await(started)
+      yield* recorder.step(
+        { host: "bob", op: "press", args: { key: "escape" } },
+        Effect.sync(() => {
+          current = frame("pressed")
+        }),
+      )
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(waiting)
+      const path = yield* recorder.finalize({ status: "pass" })
+      const replay = yield* readReplayAt(path)
+      expect(replay.steps.map((step) => step.action.op)).toEqual([
+        "submit",
+        "press",
+      ])
+      expect(replay.steps[0]!.observe.alice?.settled).toBe(true)
+      expect(replay.steps[0]!.meta).toMatchObject({ waits: ["waitFor ready"] })
+      expect(replay.steps[1]!.observe.alice?.settled).toBe(false)
+      expect(replay.steps[1]!.meta).toBeUndefined()
     }),
   )
 })
