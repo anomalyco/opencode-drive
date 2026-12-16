@@ -1,3 +1,4 @@
+import { basename, join } from "node:path"
 import * as Effect from "effect/Effect"
 import * as Cause from "effect/Cause"
 import * as Deferred from "effect/Deferred"
@@ -18,6 +19,9 @@ import type {
 } from "../project.js"
 import * as OpenCodeTui from "./client.js"
 import type * as OpenCodeSdk from "./opencode.js"
+import packageJson from "../../package.json" with { type: "json" }
+import * as ReplayRecorder from "../replay/recorder.js"
+import * as ReplayStore from "../replay/store.js"
 import { error, type OpenCodeDriverError } from "./error.js"
 import type * as LlmController from "./llm-controller.js"
 import type {
@@ -36,6 +40,8 @@ import * as ToolController from "../tool/controller.js"
 import type * as Tool from "../tool/index.js"
 import { guardTimeout, makeAct } from "../host/act.js"
 import { makeEnvironment } from "../host/env.js"
+import { isLlmHost, llmOptionsOf } from "../host/llm.js"
+import { bindToolHosts } from "../host/tool.js"
 import {
   noopRecorder,
   type Host,
@@ -64,12 +70,14 @@ export interface Options {
   readonly keepArtifacts?: boolean
 }
 
-export interface HostsOptions<HS extends Hosts, Net extends boolean = false> extends Omit<Options, "tui" | "network"> {
+export interface HostsOptions<HS extends Hosts, Net extends boolean = false> extends Omit<Options, "tui" | "tools" | "network"> {
   readonly hosts: HS & NoReservedHostKeys<HS>
   /** Enables the chaos network controls and exposes `ctx.network`. */
   readonly network?: Net
-  /** Step recorder for host actions and observations. Defaults to a no-op recorder. */
+  /** Step recorder for host actions and observations. Defaults to a replay recorder. */
   readonly recorder?: StepRecorder
+  /** Records replay-v1 to the instance media directory. Defaults to true. */
+  readonly replay?: boolean
 }
 
 export interface Driver {
@@ -177,15 +185,30 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
           ),
         )
     }
-    const entries = Object.entries(options.hosts) as Array<
+    const declaredEntries = Object.entries(options.hosts) as Array<
       [string, Host<any, any, any, any, any, any>]
     >
-    const toolController = yield* ToolController.make(options.tools)
+    const llmHosts = declaredEntries.filter(([, host]) => isLlmHost(host))
+    if (llmHosts.length > 1)
+      return yield* Effect.fail(
+        error("hosts", "only one llm() host may be declared per run"),
+      )
+    const llmHost = llmHosts[0]
+    const llmOptions =
+      options.llm === undefined && llmHost === undefined
+        ? undefined
+        : {
+            ...options.llm,
+            ...(llmHost === undefined ? {} : llmOptionsOf(llmHost[1])),
+          }
+    const bound = yield* bindToolHosts(declaredEntries)
+    const entries = bound.entries
+    const toolHosts = bound.coordinator
     const project = yield* OpenCodeProject.make({
       project: options.project,
       config: options.config,
       tui: options.tuiConfig,
-      setup: ToolController.composeSetup(toolController, options.setup),
+      setup: ToolController.composeSetup(toolHosts.controller, options.setup),
       keepArtifacts: options.keepArtifacts,
       prepare: entries.flatMap(([hostId, host]) =>
         host.prepare === undefined
@@ -203,7 +226,7 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
       env: target.env,
       network: options.network,
       visible: target.visible,
-    }, toolController).pipe(
+    }, toolHosts.controller).pipe(
       Effect.mapError((cause) => error("server.prepare", cause)),
     )
     const prepared = yield* PreparedDriver.makeWithServices(instance, {
@@ -211,9 +234,57 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
       launch: "manual",
       artifactsRetained: options.keepArtifacts ?? false,
       compatibility: target.compatibility,
-      ...(options.llm === undefined ? {} : { llm: options.llm }),
+      ...(llmOptions === undefined ? {} : { llm: llmOptions }),
     })
-    const recorder = options.recorder ?? noopRecorder
+    let recorder: StepRecorder = options.recorder ?? noopRecorder
+    let replayRecorder: ReplayRecorder.ReplayRecorder | undefined
+    if (options.recorder === undefined && options.replay !== false) {
+      const media = yield* instance.media
+      const store = yield* ReplayStore.make(join(media, "replay"), {
+        id: basename(instance.artifacts),
+        source: { tool: "drive", version: packageJson.version },
+        hosts: [],
+      }).pipe(Effect.mapError((cause) => error("replay.init", cause)))
+      const created = yield* ReplayRecorder.make(store, { deferBoot: true })
+      replayRecorder = created
+      recorder = created as unknown as StepRecorder
+    }
+    const activeReplayRecorder = replayRecorder
+    const finalizeReplay = (
+      input?: ReplayRecorder.FinalizeInput,
+    ): Effect.Effect<string | undefined, OpenCodeDriverError> =>
+      activeReplayRecorder === undefined
+        ? Effect.succeed<string | undefined>(undefined)
+        : activeReplayRecorder.finalize(input).pipe(
+            Effect.mapError((cause) => error("replay.finalize", cause)),
+            Effect.map((path) => path as string),
+          )
+    const withReplay = (
+      report: RunReport,
+      replay: string | undefined,
+    ): Effect.Effect<RunReport, OpenCodeDriverError> =>
+      replay === undefined
+        ? Effect.succeed(report)
+        : decodeRunReport({ ...report, replay }).pipe(
+            Effect.mapError((cause) => error("report.make", cause)),
+          )
+    if (activeReplayRecorder !== undefined)
+      yield* Effect.addFinalizer((exit) =>
+        activeReplayRecorder
+          .finalize(
+            Exit.isFailure(exit)
+              ? {
+                  status: "fail",
+                  failure: ReplayRecorder.exitFailure(exit.cause),
+                  cause: exit.cause,
+                }
+              : {
+                  status: "fail",
+                  failure: { message: "run ended before settlement" },
+                },
+          )
+          .pipe(Effect.ignore, Effect.asVoid),
+      )
     const operationFailure = yield* Deferred.make<
       never,
       OpenCodeUi.UiTimeoutError
@@ -247,8 +318,14 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
           ),
         ).pipe(Effect.asVoid),
     })
+    yield* toolHosts.bindControls(prepared.tools)
     const opencode = (yield* controller.startServer()) as OpenCodeSdk.OpenCode
+    yield* toolHosts.attachDynamic()
     yield* controller.startAuto()
+    if (activeReplayRecorder !== undefined)
+      yield* activeReplayRecorder
+        .captureBoot()
+        .pipe(Effect.mapError((cause) => error("replay.boot", cause)))
     const actRuntime = yield* makeAct({
       slots: controller.slots,
       environment: { act: (op, args) => controller.act(op, args) },
@@ -287,17 +364,24 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
       artifacts: instance.artifacts,
       fs,
     } as HostsContext<HS, Net>
-    const settleReport = yield* SharedEffect.make(
+    const settleBase = yield* SharedEffect.make(
       Effect.gen(function* () {
         const baseExit = yield* Effect.exit(prepared.settle())
         const stopExit = yield* Effect.exit(controller.stopAll())
         const recordingsExit = yield* Effect.exit(controller.settleRecordings())
-        const settled = Exit.asVoidAll([baseExit, stopExit, recordingsExit])
+        const toolsExit = yield* Effect.exit(toolHosts.settle())
+        const settled = Exit.asVoidAll([
+          baseExit,
+          stopExit,
+          recordingsExit,
+          toolsExit,
+        ])
         if (Exit.isFailure(settled)) return yield* Effect.failCause(settled.cause)
         if (
           Exit.isFailure(baseExit) ||
           Exit.isFailure(stopExit) ||
-          Exit.isFailure(recordingsExit)
+          Exit.isFailure(recordingsExit) ||
+          Exit.isFailure(toolsExit)
         )
           return yield* Effect.die(new Error("unreachable settlement result"))
         const base = baseExit.value
@@ -317,22 +401,48 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
         }).pipe(Effect.mapError((cause) => error("report.make", cause)))
       }),
     )
+    const settleWithFailure = () =>
+      Effect.gen(function* () {
+        const settlement = yield* Effect.exit(settleBase)
+        if (yield* Deferred.isDone(operationFailure))
+          return yield* Effect.fail(yield* Deferred.await(operationFailure))
+        if (yield* Deferred.isDone(hostExitFailure))
+          return yield* Effect.fail(yield* Deferred.await(hostExitFailure))
+        if (Exit.isFailure(settlement))
+          return yield* Effect.failCause(settlement.cause)
+        return settlement.value
+      }) as Effect.Effect<RunReport, HostsSettleError>
+    const settle = () =>
+      Effect.gen(function* () {
+        const settled = yield* Effect.exit(settleWithFailure())
+        const finalizeExit = yield* Effect.exit(
+          finalizeReplay(
+            Exit.isFailure(settled)
+              ? {
+                  status: "fail",
+                  failure: ReplayRecorder.exitFailure(settled.cause),
+                  cause: settled.cause,
+                }
+              : { status: "pass" },
+          ),
+        )
+        if (Exit.isFailure(settled) && Exit.isFailure(finalizeExit))
+          return yield* Effect.failCause(
+            Cause.combine(settled.cause, finalizeExit.cause),
+          )
+        if (Exit.isFailure(settled)) return yield* Effect.failCause(settled.cause)
+        if (Exit.isFailure(finalizeExit))
+          return yield* Effect.failCause(finalizeExit.cause)
+        return yield* withReplay(settled.value, finalizeExit.value)
+      }) as Effect.Effect<RunReport, HostsSettleError>
     return {
       context,
       failure: Effect.raceFirst(prepared.failure, Deferred.await(hostExitFailure)),
       operationFailure,
-      settle: () =>
-        Effect.gen(function* () {
-          const settlement = yield* Effect.exit(settleReport)
-          if (yield* Deferred.isDone(operationFailure))
-            return yield* Effect.fail(yield* Deferred.await(operationFailure))
-          if (yield* Deferred.isDone(hostExitFailure))
-            return yield* Effect.fail(yield* Deferred.await(hostExitFailure))
-          if (Exit.isFailure(settlement))
-            return yield* Effect.failCause(settlement.cause)
-          return settlement.value
-        }) as Effect.Effect<RunReport, HostsSettleError>,
-      settleReport: () => settleReport,
+      settleBase: () => settleBase,
+      finalizeReplay,
+      withReplay,
+      settle,
     }
   })
 
@@ -415,7 +525,36 @@ const runHostsReport = <const HS extends Hosts, A, E, R, Net extends boolean = f
             ),
           ),
         )
-        const settlement = yield* Effect.exit(runtime.settleReport())
+        const settlement = yield* Effect.exit(
+          Effect.gen(function* () {
+            const settledExit = yield* Effect.exit(runtime.settleBase())
+            const failedExit = Exit.isFailure(useExit)
+              ? useExit
+              : Exit.isFailure(settledExit)
+                ? settledExit
+                : undefined
+            const finalizeExit = yield* Effect.exit(
+              runtime.finalizeReplay(
+                failedExit === undefined
+                  ? { status: "pass" }
+                  : {
+                      status: "fail",
+                      failure: ReplayRecorder.exitFailure(failedExit.cause),
+                      cause: failedExit.cause,
+                    },
+              ),
+            )
+            if (Exit.isFailure(settledExit) && Exit.isFailure(finalizeExit))
+              return yield* Effect.failCause(
+                Cause.combine(settledExit.cause, finalizeExit.cause),
+              )
+            if (Exit.isFailure(settledExit))
+              return yield* Effect.failCause(settledExit.cause)
+            if (Exit.isFailure(finalizeExit))
+              return yield* Effect.failCause(finalizeExit.cause)
+            return yield* runtime.withReplay(settledExit.value, finalizeExit.value)
+          }),
+        )
         if (Exit.isFailure(useExit) && Exit.isFailure(settlement))
           return yield* Effect.failCause(
             Cause.combine(useExit.cause, settlement.cause),
@@ -513,7 +652,6 @@ export function use(
 }
 
 export { OpenCodeDriverError } from "./error.js"
-export { GuiLaunchError } from "./gui.js"
 export { RuneLaunchError } from "./rune.js"
 export {
   LlmCallError,
@@ -563,7 +701,6 @@ export type { Network, NetworkConditions } from "./network.js"
 export type { Target as OpenCodeTarget } from "./server.js"
 export type { OpenCode } from "./opencode.js"
 export type { ImageUi, ScreenshotError, TerminalUi, Ui } from "./ui.js"
-export type { Gui, GuiOptions } from "./gui.js"
 export type { RuneOptions } from "./rune.js"
 export type {
   Project,

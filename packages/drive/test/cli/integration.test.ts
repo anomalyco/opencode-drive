@@ -224,7 +224,7 @@ export default defineScript({
       'import { defineScript, Effect } from "opencode-drive"\nexport default defineScript({ launch: "gui", gui: { app: "OpenCode.app" }, run: ({ gui }) => Effect.promise(() => gui.bringToFront()) })\n',
     )
     const gui = spawn(["check", join(directory, "gui.ts")], root)
-    expect(await gui.exited).toBe(0)
+    expect(await gui.exited).toBe(1)
 
     await Bun.write(
       join(directory, "gui-rune.ts"),

@@ -151,9 +151,16 @@ export interface ControlledCall<Input, Result> {
   readonly awaitInterrupted: () => Effect.Effect<void>
 }
 
+export interface PendingCall<Input> {
+  readonly id: string
+  readonly input: Input
+}
+
 export interface ControlledCalls<Input, Result> {
   take(): Effect.Effect<ControlledCall<Input, Result>, ControlError>
   take(id: string): Effect.Effect<ControlledCall<Input, Result>, ControlError>
+  /** Claims no call; returns pending unclaimed calls in arrival order. */
+  calls(): Effect.Effect<ReadonlyArray<PendingCall<Input>>>
 }
 
 export type ControlledCallsFor<Tool extends Name> = ControlledCalls<
@@ -203,11 +210,19 @@ export interface Invocation {
   readonly awaitCancelled: () => Effect.Effect<Cancellation>
 }
 
+export interface PendingDynamicCall extends PendingCall<Backend.ToolInvocation["input"]> {
+  readonly name: string
+}
+
 export interface DynamicControls {
   /** Atomically replaces the complete provider-backed dynamic tool set. */
   readonly attach: (params: AttachParams) => Effect.Effect<void, LifecycleError>
   take(): Effect.Effect<Invocation, LifecycleError>
   take(callID: string): Effect.Effect<Invocation, LifecycleError>
+  takeFor(name: string): Effect.Effect<Invocation, LifecycleError>
+  takeFor(name: string, callID: string): Effect.Effect<Invocation, LifecycleError>
+  /** Claims no invocation; returns pending unclaimed invocations, optionally for one exposed name. */
+  calls(name?: string): Effect.Effect<ReadonlyArray<PendingDynamicCall>>
 }
 
 export interface Controls extends StaticControls, DynamicControls {}

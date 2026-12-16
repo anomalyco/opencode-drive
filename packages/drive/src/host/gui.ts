@@ -1,0 +1,285 @@
+import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import * as Ref from "effect/Ref"
+import * as Scope from "effect/Scope"
+import type { Frontend, Image } from "../client/protocol.js"
+import * as OpenCodeRune from "../driver/rune.js"
+import * as OpenCodeUi from "../driver/ui.js"
+import type { EndpointCompatibility } from "../simulation/connector.js"
+import type { TuiBaseQueries, TuiError, TuiHelpers, TuiOps } from "./tui.js"
+import {
+  HostError,
+  type Host,
+  type HostContext,
+  type QueryContext,
+} from "./types.js"
+
+export interface GuiHostOptions {
+  /** A built `opencode-desktop` executable from `anomalyco/rune-desktop`. */
+  readonly binary?: string
+  /** A `rune-desktop` checkout to build and run. Ignored when `binary` is set. */
+  readonly checkout?: string
+  /** The window's size in points. Defaults to 1280 by 800. */
+  readonly viewport?: { readonly width: number; readonly height: number }
+  readonly open?: "auto" | "manual"
+  /** Additional environment variables for Rune. */
+  readonly env?: Readonly<Record<string, string>>
+  /** Startup deadline in milliseconds, including a checkout build. */
+  readonly timeout?: number
+}
+
+type OpenOf<O extends GuiHostOptions> = O extends { readonly open: "manual" }
+  ? "manual"
+  : "auto"
+
+export type GuiOps = TuiOps
+export type GuiError = TuiError
+export type GuiHelpers = TuiHelpers
+
+export type GuiQueries = Omit<TuiBaseQueries, "capture"> & {
+  readonly captureImage: () => Effect.Effect<
+    Image.CapturedFrame,
+    OpenCodeUi.OperationError | HostError
+  >
+}
+
+export interface GuiInstance {
+  readonly hostId: string
+  readonly ui: OpenCodeUi.ImageUi
+  readonly compatibility: EndpointCompatibility
+  readonly beginStop: () => Effect.Effect<void>
+  readonly close: () => Effect.Effect<void>
+}
+
+export type GuiHost<O extends GuiHostOptions = {}> = Host<
+  GuiInstance,
+  GuiOps,
+  GuiQueries,
+  GuiHelpers,
+  OpenOf<O>,
+  GuiError
+> & {
+  readonly surface: "image"
+  readonly lifecycle: true
+}
+
+function messageOf(cause: unknown): string {
+  if (cause instanceof Error) return cause.message
+  if (typeof cause === "object" && cause !== null && "message" in cause) {
+    const message = (cause as { readonly message: unknown }).message
+    if (typeof message === "string") return message
+  }
+  return String(cause)
+}
+
+function describeTarget(target: unknown): string {
+  return typeof target === "string"
+    ? target
+    : typeof target === "number"
+      ? String(target)
+      : "query"
+}
+
+const DEFAULT_VIEWPORT = { width: 1280, height: 800 } as const
+
+function exitStatus(cause: unknown): number {
+  return cause instanceof OpenCodeRune.RuneLaunchError &&
+    cause.exitCode !== undefined
+    ? cause.exitCode
+    : 1
+}
+
+export function gui<const O extends GuiHostOptions = {}>(
+  options?: O,
+): GuiHost<O> {
+  function act<K extends keyof GuiOps & string>(
+    i: GuiInstance,
+    op: K,
+    args: GuiOps[K]["args"],
+  ): Effect.Effect<void, GuiError> {
+    switch (op) {
+      case "type":
+        return i.ui
+          .type((args as GuiOps["type"]["args"]).text)
+          .pipe(Effect.asVoid)
+      case "press": {
+        const pressArgs = args as GuiOps["press"]["args"]
+        return i.ui
+          .press(pressArgs.key, pressArgs.modifiers)
+          .pipe(Effect.asVoid)
+      }
+      case "enter":
+        return i.ui.enter().pipe(Effect.asVoid)
+      case "arrow":
+        return i.ui
+          .arrow((args as GuiOps["arrow"]["args"]).direction)
+          .pipe(Effect.asVoid)
+      case "focus":
+        return i.ui
+          .focus((args as GuiOps["focus"]["args"]).target)
+          .pipe(Effect.asVoid)
+      case "click":
+        return Effect.gen(function* () {
+          const clickArgs = args as GuiOps["click"]["args"]
+          const state = yield* i.ui.state()
+          const element = state.elements.find(
+            (candidate) => candidate.num === clickArgs.target,
+          )
+          if (element === undefined)
+            return yield* Effect.fail(
+              new OpenCodeUi.UiWaitTimeoutError({
+                operation: "click",
+                milliseconds: 0,
+                message: `ui.click target ${clickArgs.target} is not in the current UI state`,
+              }),
+            )
+          yield* i.ui.click(element, clickArgs.position)
+        }).pipe(Effect.asVoid)
+      case "mouse":
+        return i.ui.mouse(args as Frontend.MouseParams).pipe(Effect.asVoid)
+      case "resize":
+        return i.ui.resize(args as Frontend.ResizeParams).pipe(Effect.asVoid)
+      case "submit":
+        return i.ui
+          .submit((args as GuiOps["submit"]["args"]).text)
+          .pipe(Effect.asVoid)
+      default:
+        return Effect.fail(
+          new HostError({
+            host: i.hostId,
+            reason: "unknown-op",
+            message: `host "${i.hostId}" does not support op "${String(op)}"`,
+          }),
+        )
+    }
+  }
+
+  return {
+    kind: "opencode-desktop",
+    surface: "image",
+    open: (options?.open === "manual" ? "manual" : "auto") as OpenOf<O>,
+    lifecycle: true,
+    meta: { viewport: options?.viewport ?? DEFAULT_VIEWPORT },
+    start: (ctx: HostContext) =>
+      Effect.gen(function* () {
+        const parentScope = yield* Scope.Scope
+        const scope = yield* Scope.fork(parentScope)
+        const launchOptions: OpenCodeRune.RuneOptions = {
+          id: ctx.hostId,
+          ...(options?.binary === undefined ? {} : { binary: options.binary }),
+          ...(options?.checkout === undefined ? {} : { checkout: options.checkout }),
+          ...(options?.viewport === undefined
+            ? {}
+            : { viewport: options.viewport }),
+          ...(options?.env === undefined ? {} : { env: options.env }),
+          ...(options?.timeout === undefined ? {} : { timeout: options.timeout }),
+          compatibility: ctx.compatibility,
+        }
+        const launched = yield* OpenCodeRune.launch(
+          ctx.instance,
+          launchOptions,
+        ).pipe(
+          Effect.provideService(Scope.Scope, scope),
+          Effect.mapError(
+            (cause) =>
+              new HostError({
+                host: ctx.hostId,
+                reason: "start-failed",
+                message: messageOf(cause),
+              }),
+          ),
+          Effect.onError(() => Scope.close(scope, Exit.void)),
+        )
+        ctx.reportCompatibility?.(launched.compatibility)
+        const stopping = yield* Ref.make(false)
+        yield* launched.failure.pipe(
+          Effect.catch((cause) =>
+            Ref.get(stopping).pipe(
+              Effect.flatMap((stopping) =>
+                stopping
+                  ? Effect.void
+                  : (ctx.reportUnexpectedExit?.(
+                      ctx.hostId,
+                      exitStatus(cause),
+                    ) ?? Effect.void),
+              ),
+            ),
+          ),
+          Effect.catchCause(() => Effect.void),
+          Effect.forkIn(scope),
+        )
+        return {
+          hostId: ctx.hostId,
+          ui: launched.ui,
+          compatibility: launched.compatibility,
+          beginStop: () => Ref.set(stopping, true),
+          close: () =>
+            Effect.gen(function* () {
+              yield* launched.stop
+              yield* Scope.close(scope, Exit.void)
+            }),
+        } satisfies GuiInstance
+      }),
+    act,
+    observe: (i) =>
+      Effect.gen(function* () {
+        const frame = yield* i.ui.captureImage()
+        const png = new Uint8Array(Buffer.from(frame.data, "base64"))
+        const snapshot = yield* i.ui.snapshot().pipe(
+          Effect.catchTag("UiCapabilityError", () =>
+            Effect.succeed(undefined as Frontend.SemanticSnapshot | undefined),
+          ),
+        )
+        return snapshot === undefined
+          ? ({ kind: "image", png } as const)
+          : ({ kind: "image", png, snapshot } as const)
+      }),
+    stop: (i) =>
+      Effect.gen(function* () {
+        yield* i.beginStop()
+        yield* i.close()
+      }),
+    queries: (i: GuiInstance, ctx: QueryContext) =>
+      ({
+        waitFor: (target, options) =>
+          i.ui.waitFor(target, options).pipe(
+            Effect.tap(() => ctx.settled(`waitFor ${describeTarget(target)}`)),
+          ),
+        getElement: (target, options) =>
+          i.ui.getElement(target, options).pipe(
+            Effect.tap(() =>
+              ctx.settled(`getElement ${describeTarget(target)}`),
+            ),
+          ),
+        getNode: (target, options) =>
+          i.ui.getNode(target, options).pipe(
+            Effect.tap(() => ctx.settled(`getNode ${describeTarget(target)}`)),
+          ),
+        state: () => i.ui.state(),
+        snapshot: () => i.ui.snapshot(),
+        matches: (text) => i.ui.matches(text),
+        captureImage: () => i.ui.captureImage(),
+        screenshot: (name) =>
+          i.ui.screenshot(name).pipe(
+            Effect.tap(() =>
+              ctx.settled(
+                name === undefined ? "screenshot" : `screenshot ${name}`,
+              ),
+            ),
+          ),
+      }) satisfies GuiQueries,
+    helpers: (bound) => ({
+      submit: (text) => bound("submit", { text }),
+      type: (text) => bound("type", { text }),
+      press: (key, modifiers) =>
+        bound("press", modifiers === undefined ? { key } : { key, modifiers }),
+      enter: () => bound("enter"),
+      arrow: (direction) => bound("arrow", { direction }),
+      focus: (target) => bound("focus", { target }),
+      click: (target, position) =>
+        bound("click", position === undefined ? { target } : { target, position }),
+      mouse: (params) => bound("mouse", params),
+      resize: (size) => bound("resize", size),
+    }),
+  } satisfies GuiHost<O>
+}

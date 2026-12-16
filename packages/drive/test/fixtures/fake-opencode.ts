@@ -201,6 +201,26 @@ const backend = role === "client" ? undefined : Bun.serve({
               },
             }),
           )
+        if (
+          request.method === "tool.attach" &&
+          process.argv.includes("dynamic-tool") &&
+          process.argv.includes("cancel-tool") &&
+          ((toolAttachments === 1 &&
+            !process.argv.includes("reconnect-tool")) ||
+            toolAttachments === 2)
+        ) {
+          const cancel = () =>
+            socket.send(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                method: "tool.cancel",
+                params: { id: "tool_1", reason: "interrupted" },
+              }),
+            )
+          if (process.argv.includes("cancel-tool-delayed"))
+            setTimeout(cancel, 100)
+          else cancel()
+        }
       if (
         request.method === "tool.attach" &&
         process.argv.includes("reject-tool-reconnect") &&
@@ -282,6 +302,18 @@ const backend = role === "client" ? undefined : Bun.serve({
               method: "llm.request",
               params: {
                 id: "ex_mock",
+                url: "https://api.openai.com/v1/chat/completions",
+                body: {},
+              },
+            }),
+          )
+        if (process.argv.includes("two-llm-requests"))
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "llm.request",
+              params: {
+                id: "ex_mock_2",
                 url: "https://api.openai.com/v1/chat/completions",
                 body: {},
               },

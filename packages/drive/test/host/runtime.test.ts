@@ -1,8 +1,8 @@
 import { readFile, rm } from "node:fs/promises"
 import { resolve } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
-import { Effect } from "effect"
-import { OpenCodeDriver, tui } from "../../src/index.js"
+import { Effect, Stream } from "effect"
+import { Llm, OpenCodeDriver, llm, tui } from "../../src/index.js"
 import type {
   Host,
   HostError,
@@ -165,12 +165,16 @@ describe("hosts core runtime", () => {
             alice: tui({ viewport: { cols: 80, rows: 24 } }),
             bob: tui({ open: "manual" }),
             recording: tui({ open: "manual", recording: true }),
+            llm: llm(),
           },
           recorder: rec.recorder,
-          opencode: { command: quietFakeOpenCode },
+          opencode: { command: fakeOpenCode },
         },
         (ctx) =>
           Effect.gen(function* () {
+            yield* ctx.hosts.llm.serve((_request, index) =>
+              Stream.make(Llm.text(`ok ${index}`, { delay: 0, chunkSize: 100 })),
+            )
             const unopenedRecording = yield* ctx.hosts.recording.recording
               .finish()
               .pipe(Effect.flip)
@@ -404,15 +408,17 @@ describe("hosts core runtime", () => {
                 }),
             }),
             idle: idleHost,
+            llm: llm(),
           },
           setup: ({ config }) =>
             Effect.sync(() => {
               setupSeen.push(config.preparedBy)
             }),
-          opencode: { command: quietFakeOpenCode },
+          opencode: { command: fakeOpenCode },
         },
         (ctx) =>
           Effect.gen(function* () {
+            yield* ctx.hosts.llm.queue(Llm.text("ok"))
             expect(setupSeen).toEqual(["probe"])
             expect(yield* ctx.hosts.probe.ping("pong")).toBe("pong")
             expect(yield* ctx.network.connections()).toBe(0)
@@ -467,7 +473,7 @@ describe("hosts core runtime", () => {
     Effect.gen(function* () {
       const failure = yield* OpenCodeDriver.use(
         {
-          hosts: { alice: tui() },
+          hosts: { alice: tui(), llm: llm() },
           opencode: {
             command: [...fakeOpenCode, "no-llm-request", "crash", "exit-on-trigger"],
           },
@@ -504,9 +510,10 @@ describe("hosts core runtime", () => {
       const failure = yield* Effect.scoped(
         Effect.gen(function* () {
           const driver = yield* OpenCodeDriver.make({
-            hosts: { timeout: timeoutHost },
-            opencode: { command: quietFakeOpenCode },
+            hosts: { timeout: timeoutHost, llm: llm() },
+            opencode: { command: fakeOpenCode },
           })
+          yield* driver.hosts.llm.queue(Llm.text("ok"))
           const caught = yield* driver
             .act({ host: "timeout", op: "state" })
             .pipe(Effect.flip)
