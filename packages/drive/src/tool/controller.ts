@@ -22,7 +22,6 @@ import {
   WebSearchResult,
   WriteInput,
   WriteResult,
-  type Configuration,
   type ControlledCall,
   type ControlledCalls,
   type ControlledCallsFor,
@@ -30,7 +29,6 @@ import {
   type Handler,
   type Name,
   type Registration,
-  type Registry,
   type ShellHandler,
   type WebFetchHandler,
   type WebSearchHandler,
@@ -129,7 +127,7 @@ function isEffect(value: unknown): value is Effect.Effect<unknown, unknown> {
   return Effect.isEffect(value)
 }
 
-export const make = Effect.fn("ToolController.make")(function* (configuration?: Configuration) {
+export const make = Effect.fn("ToolController.make")(function* (configuration?: ReadonlyArray<Name>) {
   const definitions = new Map<string, Definition>()
   const closeControls: Array<Effect.Effect<void>> = []
   let closed = false
@@ -223,9 +221,7 @@ export const make = Effect.fn("ToolController.make")(function* (configuration?: 
       }
     }
   }
-  const registry: Registry = { handle }
-  if (typeof configuration === "function") configuration(registry)
-  if (Array.isArray(configuration)) {
+  if (configuration !== undefined) {
     for (const name of configuration) {
       switch (name) {
         case "shell": {
