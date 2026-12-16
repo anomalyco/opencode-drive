@@ -117,20 +117,21 @@ async function typecheck(root: string, source: string, capture: boolean) {
     {
       cwd: root,
       stdin: "ignore",
-      stdout: capture ? "pipe" : "inherit",
-      stderr: capture ? "pipe" : "inherit",
+      stdout: "pipe",
+      stderr: "pipe",
     },
   )
   const [status, stdout, stderr] = await Promise.all([
     child.exited,
-    capture ? new Response(child.stdout).text() : "",
-    capture ? new Response(child.stderr).text() : "",
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
   ])
   if (status === 0) return
   const diagnostics = [stdout, stderr]
     .map((value) => value.trim())
     .filter(Boolean)
     .join("\n")
+  if (!capture && diagnostics) process.stdout.write(`${diagnostics}\n`)
   throw new Error(diagnostics || `program type check failed with status ${status}`)
 }
 
