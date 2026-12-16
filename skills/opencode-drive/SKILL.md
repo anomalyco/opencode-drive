@@ -151,8 +151,11 @@ Host kinds:
   `recording: true`.
 - **`gui(options?)`** — Rune desktop, image surface. Options: `binary` or
   `checkout` (one required), `viewport { width, height }` in points (default
-  1280×800), `env`, `timeout`, `open`. Same actions; queries are the same
-  minus `capture`, plus `captureImage()`. No recording.
+  1280×800), `scale` (device pixels per point, default 2), `theme`
+  (`"dark"`|`"light"`, default `"dark"`), `env`, `timeout`, `open`. Same
+  actions (including one-read numeric `focus`/`click` and `Element`/
+  `SemanticNode` targets); queries are the same minus `capture`, plus
+  `captureImage()`. No recording.
 - **`llm(options?)`** — simulated model service. Queries: `queue`, `send`,
   `serve`, `title`, `calls`, `take`; op `respond` (helper `respond`).
   Options `requestTimeout`, `settlementTimeout`.

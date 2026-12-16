@@ -11,6 +11,12 @@ OpenCode Drive v3 is script-only: `opencode-drive run <script>`, `check`, and `s
 - **Replay-v1 on by default**: every run writes `replay.json` plus content-addressed frames and screenshots under `<media>/replay/`, reporting the path on `RunReport.replay`. Pass `replay: false` to opt out.
 - **Script-only CLI**: `opencode-drive run script.ts`, `opencode-drive check script.ts`, and `opencode-drive script init file.ts`. `--dev`, `--gui`, `--command.*`, and all live-instance commands are removed. The OpenCode checkout is configured in the script with `opencode: { dev }` or `opencode: { command }`; the Rune app is configured on `gui({ binary | checkout })`.
 
+### Migration notes
+
+- **The server auto-starts.** `OpenCodeDriver.use` (and `make`) launches `"server"` before entering the program, unlike v2 `launch: "manual"`, where scripts called `server.launch()` themselves. Drop that initial launch; use `act({ host: "env", op: "stop", args: { host: "server" } })` to kill the server and `start`/`restart` to relaunch it.
+- **Ambient launch environment variables are ignored.** `OPENCODE_DRIVE_DEV`, `OPENCODE_DRIVE_DEV_FORCE`, `OPENCODE_DRIVE_GUI`, `OPENCODE_DRIVE_GUI_FORCE`, and `OPENCODE_DRIVE_RUNE` no longer select targets. Configure the OpenCode checkout with `opencode: { dev }` or `opencode: { command }` on `OpenCodeDriver.use`, and the Rune app with `gui({ binary | checkout })`.
+- **`gui()` keeps Rune display options and matches `tui()` targets.** `scale` and `theme` are accepted again (and recorded in host metadata), and `focus`/`click` accept numeric, `Element`, and `SemanticNode` targets with one `state()` read for numeric targets.
+
 ### Migration guide
 
 | v2 | v3 |
@@ -19,7 +25,7 @@ OpenCode Drive v3 is script-only: `opencode-drive run <script>`, `check`, and `s
 | `ui`, `tui`, `tuis` (primary UI and extra TUI launches) | `tui(...)` hosts; e.g. `hosts: { alice: tui(), bob: tui({ open: "manual" }) }` |
 | `llm` capability and `llm: LlmController.Options` | `llm(options?)` host declared in `hosts`, e.g. `hosts.llm.queue(...)` |
 | `tools: [...]`, `tools.control/attach/take`, callback `tools(registry)` | `tool("shell" \| "webfetch" \| "websearch" \| "write" \| spec, { handle? })` hosts |
-| `launch: "gui-rune"` with `rune: { ... }` | `gui({ binary \| checkout, viewport, env, timeout, open })` host |
+| `launch: "gui-rune"` with `rune: { ... }` | `gui({ binary \| checkout, viewport, scale, theme, env, timeout, open })` host |
 | `launch: "gui"` (Electron + Playwright `Page`) | Removed; `gui()` is the Rune desktop over the image surface |
 | `launch: "manual"` and server/TUI methods | `open: "manual"` on client hosts, `act({ host: "env", op: "start" \| "stop", args: { host } })` |
 | `server.launch()` / `server.kill()` | `act({ host: "env", op: "start" \| "stop", args: { host: "server" } })`; `restart` restarts the server |

@@ -176,7 +176,8 @@ directory under `<artifacts>/hosts/<id>/`, manifest, logs, endpoint port, and
 checkout with `cargo build -p opencode-desktop` when no binary is given,
 connects over the image surface, waits for the composer's configured model
 picker before the program starts, reports compatibility, and races unexpected
-exit like other hosts. It has no terminal recording.
+exit like other hosts. Its host metadata records `viewport`, `scale`, and
+`theme`; it has no terminal recording.
 
 ### LLM host
 

@@ -308,12 +308,17 @@ host.
 headless against the run's server. Options: `binary?: string` (a built
 `opencode-desktop` executable), `checkout?: string` (a rune-desktop checkout
 Drive builds with `cargo build -p opencode-desktop`; ignored when `binary` is
-set), `viewport?: { width, height }` (points; default 1280×800), `open?:
-"auto" | "manual"`, `env?: Record<string, string>`, and `timeout?: number`
-(startup deadline in milliseconds, including a checkout build). One of
-`binary` or `checkout` is required.
+set), `viewport?: { width, height }` (points; default 1280×800),
+`scale?: number` (device pixels per point; default 2), `theme?: "dark" | "light"`
+(system appearance; default `"dark"`), `open?: "auto" | "manual"`,
+`env?: Record<string, string>`, and `timeout?: number` (startup deadline in
+milliseconds, including a checkout build). One of `binary` or `checkout` is
+required.
 
-`gui()` accepts the same UI action helpers and raw ops as `tui()`. Its queries
+`gui()` accepts the same UI action helpers and raw ops as `tui()`, including
+`focus`/`click` targets: numeric targets resolve with one `state()` lookup and
+fail `UiWaitTimeoutError` when absent, while `Element` and `SemanticNode`
+targets are sent identity-checked. Its queries
 are the same minus `capture`, plus `captureImage()` returning Rune's PNG frame.
 `screenshot(name?)` saves that image. Coordinates and sizes (mouse, click
 positions, element bounds, resize) are logical points. On macOS the Cmd key is
@@ -625,6 +630,7 @@ import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
 export default OpenCodeDriver.use(
   {
+    network: true,
     hosts: {
       alice: tui({ recording: true }),
       bob: tui({ open: "manual" }),
@@ -634,7 +640,8 @@ export default OpenCodeDriver.use(
   ({ act, hosts }) =>
     Effect.gen(function* () {
       yield* act({ host: "env", op: "start", args: { host: "bob" } })
-      yield* hosts.llm.queue(Llm.text("Hi alice"), Llm.text("Hi bob"))
+      yield* hosts.llm.queue(Llm.text("Hi alice"))
+      yield* hosts.llm.queue(Llm.text("Hi bob"))
       yield* hosts.alice.submit("Hello from Alice")
       yield* hosts.bob.submit("Hello from Bob")
       yield* hosts.alice.waitFor("Hi alice")
@@ -901,22 +908,23 @@ with a surface looked like afterwards.
   "source": { "tool": "drive", "version": "3.0.0" },
   "hosts": [
     { "id": "alice", "kind": "opencode-tui", "surface": "terminal",
-      "meta": { "viewport": { "cols": 118, "rows": 34 } } },
-    { "id": "bob", "kind": "opencode-tui", "surface": "terminal" },
-    { "id": "llm", "kind": "service" }
+      "meta": { "viewport": { "cols": 118, "rows": 34 }, "recording": true,
+                "keypressOverlay": false, "pointerOverlay": false } },
+    { "id": "llm", "kind": "service" },
+    { "id": "bob", "kind": "opencode-tui", "surface": "terminal",
+      "meta": { "recording": false, "keypressOverlay": false, "pointerOverlay": false } }
   ],
   "boot": {
     "observe": {
-      "alice": { "screenshot": "shots/a1.png", "frame": "frames/0c.json",
-                 "screenHash": "sha256:11…", "settled": false }
+      "alice": { "frame": "frames/0c.json", "screenHash": "sha256:11…", "settled": true }
     }
   },
   "steps": [
     {
       "action": { "host": "env", "op": "start", "args": { "host": "bob" } },
       "observe": {
-        "alice": { "screenshot": "shots/b2.png", "frame": "frames/1d.json", "screenHash": "sha256:22…" },
-        "bob": { "screenshot": "shots/b3.png", "frame": "frames/1e.json", "screenHash": "sha256:33…" }
+        "alice": { "frame": "frames/1d.json", "screenHash": "sha256:22…", "settled": false },
+        "bob": { "frame": "frames/1e.json", "screenHash": "sha256:33…", "settled": false }
       },
       "tStartNs": "120000000",
       "tEndNs": "180000000"
@@ -926,12 +934,18 @@ with a surface looked like afterwards.
 }
 ```
 
+- **Boot observations**: auto surface hosts are observed before the first step
+  with `settled: true`. Terminal hosts record only `frame` and `screenHash`
+  at boot (no `screenshot` PNG is rendered for boot); image hosts record
+  `screenshot` and `screenHash` (and `snapshot` when available).
 - **Steps**: each foreground act becomes a step. After the act, the recorder
-  observes every live surface host with `settled: false`. A successful
-  `waitFor`, `getElement`, `getNode`, or `screenshot` refreshes the last
-  step's observations with `settled: true`, records the wait descriptions in
-  `meta.waits`, and writes the final PNG for that step. Frames written for
-  every observation are content-addressed, so identical frames are stored once.
+  observes every live surface host with `settled: false`, writing frames but
+  no PNG yet. A successful `waitFor`, `getElement`, `getNode`, or
+  `screenshot` refreshes the last step's observations with `settled: true`,
+  records the wait descriptions in `meta.waits`, and renders that step's
+  final PNG (the `screenshot` field) when the next step starts or at
+  finalize. Frames written for every observation are content-addressed, so
+  identical frames are stored once.
 - **LLM answers** are background steps: reserved as
   `{ host: "llm", op: "respond", args: { call: "llm#1" } }` when the answer
   starts, then completed with the actual `outputs` and `meta.status`
