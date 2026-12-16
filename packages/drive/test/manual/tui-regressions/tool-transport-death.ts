@@ -1,4 +1,6 @@
-import { Llm, OpenCodeDriver } from "opencode-drive"
+import { Llm, llm, OpenCodeDriver, tui } from "opencode-drive"
+import type { TerminalUi as Ui } from "opencode-drive"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 import assert from "node:assert/strict"
 import { Effect, Option, Queue, Stream } from "effect"
 import { makeTransport } from "../../tool/transport.js"
@@ -21,10 +23,15 @@ export default Effect.gen(function* () {
       config,
       opencode: { dev },
       keepArtifacts: true,
-      llm: { settlementTimeout: 15_000 },
+      hosts: {
+        tui: tui(),
+        llm: llm({ settlementTimeout: 15_000 }),
+      },
     },
-    ({ ui, llm, opencode, artifacts }) =>
+    ({ hosts, opencode, artifacts }) =>
       Effect.gen(function* () {
+        const ui = hosts.tui as unknown as Ui
+        const llm = hosts.llm as unknown as LlmControl
         console.error(JSON.stringify({ observed: "runtime ready", artifacts }))
         let called = false
         const markers = yield* serveMarkers(llm, {

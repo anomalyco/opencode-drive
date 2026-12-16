@@ -2,7 +2,7 @@ import { describe, expect, expectTypeOf, it } from "@effect/vitest"
 import * as Client from "../../src/client/index.js"
 import * as Driver from "../../src/driver/index.js"
 import * as Root from "../../src/index.js"
-import * as Errors from "../../src/script/errors.js"
+import * as Errors from "../../src/errors.js"
 import type {
   Host,
   HostError,
@@ -16,6 +16,8 @@ import type {
 describe("public exports", () => {
   it("exports driver errors, host helpers and legacy client ports", () => {
     expect(Driver.LlmCallError).toBe(Errors.LlmCallError)
+    expect("defineScript" in Root).toBe(false)
+    expect("defineScript" in Driver).toBe(false)
     expect(Root.LlmCallError).toBe(Driver.LlmCallError)
     expect(Driver.HostError).toBe(Root.HostError)
     expect(Driver.tui).toBe(Root.tui)

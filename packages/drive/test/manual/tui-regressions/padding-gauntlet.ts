@@ -1,6 +1,6 @@
 import { Effect, Fiber, Schedule } from "effect"
-import { defineScript } from "../../../src/index.js"
-import gauntlet from "./network-properties.js"
+import { OpenCodeDriver } from "../../../src/index.js"
+import { createHosts, runNetworkProperties } from "./network-properties.js"
 import { frameText, transcriptPaddingFindings } from "./padding-support.js"
 
 // Runs the network gauntlet while sampling raw terminal frames and flagging
@@ -11,17 +11,19 @@ import { frameText, transcriptPaddingFindings } from "./padding-support.js"
 //     bun run --cwd packages/drive drive start --name padding-gauntlet \
 //     --script test/manual/tui-regressions/padding-gauntlet.ts --dev "$OPENCODE_DEV"
 
-export default defineScript({
-  ...gauntlet,
-  config: { ...gauntlet.config, autoupdate: false },
-  tuiConfig: { ...gauntlet.tuiConfig, session: { tps: true } },
-  tui: { ...gauntlet.tui, viewport: { cols: 130, rows: 40 } },
-  run: (caps) =>
+export default OpenCodeDriver.use(
+  {
+    network: true,
+    config: { autoupdate: false },
+    tuiConfig: { session: { tps: true } },
+    hosts: createHosts({ cols: 130, rows: 40 }),
+  },
+  (caps) =>
     Effect.gen(function* () {
       const seen = new Set<string>()
       let samples = 0
       const sampler = yield* Effect.gen(function* () {
-        const frame = yield* caps.ui.capture().pipe(Effect.timeout(2_000), Effect.option)
+        const frame = yield* caps.hosts.tui.capture().pipe(Effect.timeout(2_000), Effect.option)
         if (frame._tag === "None") return
         samples += 1
         const issues = transcriptPaddingFindings(frame.value)
@@ -37,7 +39,7 @@ export default defineScript({
         yield* Effect.promise(() => Bun.write(`${out}/${name}.txt`, frame.value.lines.map(frameText).join("\n")))
         console.error(`[padding] ${name}: ${issues.join(" | ")}`)
       }).pipe(Effect.repeat(Schedule.spaced(80)), Effect.forkScoped)
-      yield* gauntlet.run(caps).pipe(Effect.ensuring(Fiber.interrupt(sampler)))
+      yield* runNetworkProperties(caps).pipe(Effect.ensuring(Fiber.interrupt(sampler)))
       console.log(JSON.stringify({ paddingSamples: samples, paddingFindings: seen.size }))
     }).pipe(Effect.scoped),
-})
+)

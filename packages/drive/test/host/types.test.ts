@@ -269,9 +269,14 @@ describe("hosts core types", () => {
     }
     const valid = () =>
       OpenCodeDriver.use({ hosts }, (ctx) => Effect.succeed(ctx.artifacts))
+    const requiresHosts = () => {
+      // @ts-expect-error hosts is required
+      return OpenCodeDriver.use({}, () => Effect.void)
+    }
     void reserved
     void reservedServer
     void valid
+    void requiresHosts
   })
 
   it("make returns a context with settle", () => {

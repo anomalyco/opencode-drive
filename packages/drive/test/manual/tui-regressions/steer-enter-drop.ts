@@ -1,4 +1,6 @@
-import { defineScript } from "../../../src/index.js"
+import { OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { TerminalUi as Ui } from "../../../src/index.js"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 import { Effect } from "effect"
 import { admissions, appeared, pacedReply, promptHistory, serveMarkers } from "./support.js"
 
@@ -14,11 +16,17 @@ import { admissions, appeared, pacedReply, promptHistory, serveMarkers } from ".
 
 const offsets = [0, 300, 700, 1_200, 1_800]
 
-export default defineScript({
-  llm: { settlementTimeout: 180_000 },
-
-  run: ({ ui, llm, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      tui: tui(),
+      llm: llm({ settlementTimeout: 180_000 }),
+    },
+  },
+  ({ hosts, opencode, artifacts }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui as unknown as Ui
+      const llm = hosts.llm as unknown as LlmControl
       const model = yield* serveMarkers(llm, {
         title: "Steer drop probe",
         reply: pacedReply,
@@ -69,4 +77,4 @@ export default defineScript({
           ),
         )
     }),
-})
+)

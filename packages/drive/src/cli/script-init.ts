@@ -2,22 +2,28 @@ import { mkdir, open, rm } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { logSuccess } from "../log.js"
 
-const template = `import { defineScript, Effect, Llm } from "opencode-drive"
+const template = `import { Effect } from "effect"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
-export default defineScript({
-  project: {
-    files: {
-      "src/example.ts": "export const value = 1\\n",
+export default OpenCodeDriver.use(
+  {
+    project: {
+      files: {
+        "src/example.ts": "export const value = 1\\n",
+      },
+    },
+    hosts: {
+      tui: tui(),
+      llm: llm(),
     },
   },
-  run: ({ ui, llm }) =>
+  ({ hosts }) =>
     Effect.gen(function* () {
-      yield* llm.queue(Llm.text("The value is 1."))
-      yield* ui.submit("Read src/example.ts")
-      yield* ui.waitFor("The value is 1.")
-      yield* ui.screenshot("result")
+      yield* hosts.llm.queue(Llm.text("The value is 1."))
+      yield* hosts.tui.submit("Read src/example.ts")
+      yield* hosts.tui.waitFor("The value is 1.")
     }),
-})
+)
 `
 
 export async function initScript(path: string) {

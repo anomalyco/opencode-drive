@@ -1,4 +1,4 @@
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tool, tui } from "../../../src/index.js"
 import { Deferred, Effect, Stream } from "effect"
 
 const shellCallID = "call_multi_shell"
@@ -7,7 +7,7 @@ const readCallID = "call_multi_read"
 const globCallID = "call_multi_glob"
 const question = "Which runtime should the multi-tool probe use?"
 
-export default defineScript({
+export default OpenCodeDriver.use({
   project: {
     files: {
       "fixture.txt": "multi-tool fixture\n",
@@ -20,10 +20,17 @@ export default defineScript({
       { action: "shell", resource: "*", effect: "allow" },
     ],
   },
-  tools: ["shell"],
-  run: ({ ui, llm, opencode, artifacts, tools }) =>
+  hosts: {
+    tui: tui(),
+    llm: llm(),
+    shell: tool("shell"),
+  },
+},
+  ({ hosts, opencode, artifacts }) =>
     Effect.scoped(Effect.gen(function* () {
-      const shells = yield* tools.control("shell")
+      const ui = hosts.tui
+      const llm = hosts.llm
+      const shells = hosts.shell
       const executionInterrupted = yield* Deferred.make<void>()
       const toolSettlements: Array<string> = []
 
@@ -81,7 +88,7 @@ export default defineScript({
 
       yield* ui.submit("Run a shell, ask a question, and read the fixture concurrently.")
       const shell = yield* shells.take(shellCallID)
-      yield* shell.progress("multi-tool shell remains active\n")
+      yield* shells.progress(shell.id, "multi-tool shell remains active\n")
       const sessionID = yield* poll(
         opencode.session.list({ limit: 1, order: "desc" }).pipe(
           Effect.map((sessions) => sessions.data[0]?.id),
@@ -171,7 +178,7 @@ export default defineScript({
         "answered question form",
       )
 
-      yield* shell.succeed({ output: "multi-tool shell completed\n", exit: 0 })
+      yield* shells.succeed(shell.id, { output: "multi-tool shell completed\n", exit: 0 })
       yield* Deferred.await(executionInterrupted)
       yield* ui.submit("Recover after the rejected concurrent tool.")
       yield* ui.waitFor("multi-tool-interleaving-complete", { timeout: 15_000 })
@@ -204,7 +211,7 @@ export default defineScript({
         )
       return undefined
     })),
-})
+)
 
 function poll<A, E, R>(effect: Effect.Effect<A | undefined, E, R>, description: string) {
   return Effect.gen(function* () {

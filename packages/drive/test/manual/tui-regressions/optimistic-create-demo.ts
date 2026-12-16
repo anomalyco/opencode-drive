@@ -1,4 +1,5 @@
-import { defineScript } from "../../../src/index.js"
+import { OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 import { Effect } from "effect"
 import { serveMarkers } from "./support.js"
 
@@ -24,13 +25,19 @@ import { serveMarkers } from "./support.js"
 //     --script test/manual/tui-regressions/optimistic-create-demo.ts \
 //     --dev "$OPENCODE_DEV"
 
-export default defineScript({
-  network: true,
-  tui: { recording: true, viewport: { cols: 100, rows: 30 } },
-  llm: { settlementTimeout: 120_000 },
-
-  run: ({ ui, llm, network, tui }) =>
+export default OpenCodeDriver.use(
+  {
+    network: true,
+    hosts: {
+      tui: tui({ recording: true, viewport: { cols: 100, rows: 30 } }),
+      llm: llm({ settlementTimeout: 120_000 }),
+    },
+  },
+  ({ act, hosts }) =>
     Effect.gen(function* () {
+      const tui = hosts.tui
+      const ui = tui
+      const llm = hosts.llm as unknown as LlmControl
       const recording = tui.recording
       if (!recording) return yield* Effect.fail(new Error("recording is not enabled"))
       const model = yield* serveMarkers(llm, { title: "Optimistic create demo" })
@@ -39,7 +46,7 @@ export default defineScript({
 
       // Let startup catalog loads finish before degrading the network.
       yield* Effect.sleep(1500)
-      yield* network.set({ latencyMs: 600 })
+      yield* act({ host: "env", op: "network", args: { latencyMs: 600 } })
 
       yield* recording.mark("typing a prompt — 600ms wire latency")
       yield* ui.type("FIRST: fix the flaky test in ci.yml")
@@ -54,7 +61,7 @@ export default defineScript({
       yield* Effect.sleep(400)
       yield* ui.enter()
       yield* Effect.sleep(600)
-      yield* network.clear()
+      yield* act({ host: "env", op: "heal" })
 
       yield* recording.mark("network healed — settling")
       const deadline = Date.now() + 30_000
@@ -69,4 +76,4 @@ export default defineScript({
       const video = yield* recording.finish()
       console.log("video:", video)
     }),
-})
+)

@@ -1,5 +1,5 @@
-import { defineScript, Llm } from "../../../src/index.js"
-import type { OpenCode } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { OpenCode, TerminalUi } from "../../../src/index.js"
 import { Deferred, Effect, Queue, Stream } from "effect"
 import { run, saveFailure } from "./state-machine.js"
 import type { Transition } from "./state-machine.js"
@@ -52,15 +52,23 @@ interface ResponseControl {
   readonly ended: Deferred.Deferred<void>
 }
 
-export default defineScript({
-  run: ({ ui, llm, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      tui: tui(),
+      llm: llm(),
+    },
+  },
+  ({ hosts, opencode, artifacts }) =>
     Effect.scoped(
       Effect.gen(function* () {
+        const ui = hosts.tui
+        const llm = hosts.llm
         const responses = yield* Queue.unbounded<ResponseControl>()
         const eventQueue = yield* Queue.unbounded<RecordedEvent>()
         const events: Array<RecordedEvent> = []
         const trace: Array<{ step: number; transition: string }> = []
-        const context = { ui, artifacts, evidence: () => Effect.succeed({ events }) }
+        const context = { ui: ui as unknown as TerminalUi, artifacts, evidence: () => Effect.succeed({ events }) }
         let activeResponse: ResponseControl | undefined
         let eventSequence = 0
 
@@ -612,7 +620,7 @@ export default defineScript({
         )
       }),
     ),
-})
+)
 
 function readInteger(name: string, fallback: number, maximum: number) {
   const value = Number(process.env[name] ?? fallback)

@@ -1,4 +1,4 @@
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui } from "../../../src/index.js"
 import { Effect, Stream } from "effect"
 
 // Demo recording for the session resize-listener fix: fill the transcript
@@ -13,12 +13,17 @@ import { Effect, Stream } from "effect"
 //     --script test/manual/tui-regressions/resize-storm.ts \
 //     --dev /Users/kit/code/open-source/opencode-tui-fixes
 
-export default defineScript({
-  tui: { recording: true, viewport: { cols: 100, rows: 32 } },
-  llm: { settlementTimeout: 120_000 },
-
-  run: ({ ui, llm }) =>
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      tui: tui({ recording: true, viewport: { cols: 100, rows: 32 } }),
+      llm: llm({ settlementTimeout: 120_000 }),
+    },
+  },
+  ({ hosts }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui
+      const llm = hosts.llm
       const markers: Array<string> = []
       yield* llm.serve((request) => {
         const body = JSON.stringify(request.body)
@@ -62,4 +67,4 @@ export default defineScript({
       yield* ui.resize({ cols: 100, rows: 32 })
       yield* Effect.sleep(1_000)
     }),
-})
+)

@@ -9,35 +9,28 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { isValidName } from "../instance/names.js"
 import * as OpenCodeInstance from "../instance/runtime.js"
 import * as SimulationConnector from "../simulation/connector.js"
-import { createScriptFileSystem } from "../script/filesystem.js"
-import { hasGitMetadata } from "../script/project.js"
+import { createScriptFileSystem } from "../instance/filesystem.js"
+import { hasGitMetadata } from "../instance/project.js"
 import type {
   OpenCodeConfig,
   OpenCodeTuiConfig,
   Project,
   Setup,
 } from "../project.js"
-import * as OpenCodeTui from "./client.js"
 import type * as OpenCodeSdk from "./opencode.js"
 import packageJson from "../../package.json" with { type: "json" }
 import * as ReplayRecorder from "../replay/recorder.js"
 import * as ReplayStore from "../replay/store.js"
 import { error, type OpenCodeDriverError } from "./error.js"
 import type * as LlmController from "./llm-controller.js"
-import type {
-  LlmControllerError,
-  LlmSettlementError,
-} from "./llm-controller.js"
-import type * as OpenCodeNetwork from "./network.js"
 import * as OpenCodeProject from "./project.js"
 import * as PreparedDriver from "./prepared.js"
 import * as SharedEffect from "./shared.js"
 import * as OpenCodeServer from "./server.js"
 import * as OpenCodeUi from "./ui.js"
-import type { Llm } from "./llm.js"
+import { logSuccess } from "../log.js"
 import { decodeRunReport, type RunReport } from "./report.js"
 import * as ToolController from "../tool/controller.js"
-import type * as Tool from "../tool/index.js"
 import { guardTimeout, makeAct } from "../host/act.js"
 import { makeEnvironment } from "../host/env.js"
 import { isLlmHost, llmOptionsOf } from "../host/llm.js"
@@ -55,123 +48,36 @@ import {
   type StepRecorder,
 } from "../host/types.js"
 
-export interface Options {
+export interface Options<HS extends Hosts, Net extends boolean = false> {
+  readonly hosts: HS & NoReservedHostKeys<HS>
   readonly project?: Project
   readonly config?: OpenCodeConfig
   readonly tuiConfig?: OpenCodeTuiConfig
   readonly setup?: Setup
-  readonly tools?: Tool.Configuration
-  readonly tui?: OpenCodeTui.TuiOptions
   readonly opencode?: OpenCodeServer.Target
-  /** Routes every launched TUI through a controllable chaos network proxy. */
-  readonly network?: boolean
   /** Simulated LLM timeouts, e.g. a longer settlementTimeout for hang scenarios. */
   readonly llm?: LlmController.Options
-  readonly keepArtifacts?: boolean
-}
-
-export interface HostsOptions<HS extends Hosts, Net extends boolean = false> extends Omit<Options, "tui" | "tools" | "network"> {
-  readonly hosts: HS & NoReservedHostKeys<HS>
   /** Enables the chaos network controls and exposes `ctx.network`. */
   readonly network?: Net
+  readonly keepArtifacts?: boolean
   /** Step recorder for host actions and observations. Defaults to a replay recorder. */
   readonly recorder?: StepRecorder
   /** Records replay-v1 to the instance media directory. Defaults to true. */
   readonly replay?: boolean
 }
 
-export interface Driver {
-  /** Generated SDK client connected to this driver's private OpenCode service. */
-  readonly opencode: OpenCodeSdk.OpenCode
-  readonly tui: OpenCodeTui.Tui
-  /** Convenience alias for the primary TUI's UI. */
-  readonly ui: OpenCodeUi.TerminalUi
-  readonly llm: Llm
-  /** Chaos network controls. Operations require the network option. */
-  readonly network: OpenCodeNetwork.Network
-  /** Runtime controls for tools declared by name in the driver options. */
-  readonly tools: Tool.Controls
-  readonly tuis: OpenCodeTui.Tuis
-  readonly artifacts: string
-  /** The isolated project directory OpenCode runs in. */
-  readonly directory: string
-  /**
-   * Variables that point another process, such as `opencode run` or an SDK
-   * client using service discovery, at this driver's isolated OpenCode.
-   * Spread them over `process.env` when spawning.
-   */
-  readonly environment: Readonly<Record<string, string>>
-  /** Validates queued LLM work, stops TUIs, and exports recordings. */
-  readonly settle: () => Effect.Effect<
-    RunReport,
-    | LlmControllerError
-    | LlmSettlementError
-    | OpenCodeDriverError
-    | OpenCodeUi.OperationError
-  >
-}
+export type HostsOptions<HS extends Hosts, Net extends boolean = false> = Options<HS, Net>
 
-const makeWithServices = Effect.fn("OpenCodeDriver.makeWithServices")(
-  function* (options: Options = {}) {
-    const target = OpenCodeServer.resolveTarget(options.opencode)
-    const toolController = yield* ToolController.make(options.tools)
-    const project = yield* OpenCodeProject.make({
-      project: options.project,
-      config: options.config,
-      tui: options.tuiConfig,
-      setup: ToolController.composeSetup(toolController, options.setup),
-      keepArtifacts: options.keepArtifacts,
-    })
-    const instance = yield* OpenCodeInstance.make({
-      artifacts: project.artifacts,
-      directory: project.directory,
-      name: `library-${crypto.randomUUID().slice(0, 12)}`,
-      command: target.command,
-      dev: target.dev,
-      env: target.env,
-      network: options.network,
-      visible: target.visible,
-    }, toolController).pipe(Effect.mapError((cause) => error("server.prepare", cause)))
-    const prepared = yield* PreparedDriver.makeWithServices(instance, {
-      visible: target.visible,
-      tui: options.tui,
-      artifactsRetained: options.keepArtifacts ?? false,
-      compatibility: target.compatibility,
-      ...(options.llm === undefined ? {} : { llm: options.llm }),
-    })
-    if (prepared.driver === undefined)
-      return yield* Effect.die(
-        new Error("automatic driver did not launch a TUI"),
-      )
-    return { driver: prepared.driver, failure: prepared.failure }
-  },
-)
-
-type MakeWithServices = ReturnType<typeof makeWithServices>
-const layer = Layer.merge(SimulationConnector.layer, NodeServices.layer)
-
-const makeManaged = (
-  options: Options = {},
-): Effect.Effect<
-  Effect.Success<MakeWithServices>,
-  Effect.Error<MakeWithServices>,
-  Scope.Scope
-> =>
-  makeWithServices(options).pipe(
-    Effect.provide(layer),
-  )
-
-const isHostsOptions = (
-  options: Options | HostsOptions<Hosts, boolean> | undefined,
-): options is HostsOptions<Hosts, boolean> =>
-  options !== undefined &&
-  "hosts" in options &&
-  (options as { readonly hosts?: unknown }).hosts !== undefined
-
-const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = false>(
-  options: HostsOptions<HS, Net>,
+const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
+  options: Options<HS, Net>,
 ) =>
   Effect.gen(function* () {
+    if (
+      options === undefined ||
+      typeof (options as { readonly hosts?: unknown }).hosts !== "object" ||
+      (options as { readonly hosts?: unknown }).hosts === null
+    )
+      return yield* Effect.fail(error("hosts", "hosts option is required"))
     for (const key of Object.keys(options.hosts)) {
       if (key === "env" || key === "server")
         return yield* Effect.fail(
@@ -225,13 +131,10 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
       dev: target.dev,
       env: target.env,
       network: options.network,
-      visible: target.visible,
     }, toolHosts.controller).pipe(
       Effect.mapError((cause) => error("server.prepare", cause)),
     )
     const prepared = yield* PreparedDriver.makeWithServices(instance, {
-      visible: target.visible,
-      launch: "manual",
       artifactsRetained: options.keepArtifacts ?? false,
       compatibility: target.compatibility,
       ...(llmOptions === undefined ? {} : { llm: llmOptions }),
@@ -393,12 +296,17 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
           ...base.compatibility,
           ...controller.compatibility(),
         ]
-        return yield* decodeRunReport({
+        const report = yield* decodeRunReport({
           artifacts: base.artifacts,
           retained: base.retained,
           recordings,
           compatibility,
         }).pipe(Effect.mapError((cause) => error("report.make", cause)))
+        yield* Effect.sync(() => {
+          for (const recording of report.recordings)
+            logSuccess(`recording ${recording}`)
+        })
+        return report
       }),
     )
     const settleWithFailure = () =>
@@ -446,64 +354,26 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
     }
   })
 
-const makeHostsManaged = <const HS extends Hosts, Net extends boolean = false>(
-  options: HostsOptions<HS, Net>,
-) =>
-  makeHostsWithServices(options).pipe(Effect.provide(layer))
+const layer = Layer.merge(SimulationConnector.layer, NodeServices.layer)
+
+const makeManaged = <const HS extends Hosts, Net extends boolean = false>(
+  options: Options<HS, Net>,
+) => makeWithServices(options).pipe(Effect.provide(layer))
 
 export function make<const HS extends Hosts, Net extends boolean = false>(
-  options: HostsOptions<HS, Net>,
-): Effect.Effect<HostsDriver<HS, Net>, HostsError, Scope.Scope>
-export function make(
-  options?: Options,
-): Effect.Effect<
-  Driver,
-  Effect.Error<ReturnType<typeof makeManaged>>,
-  Scope.Scope
->
-export function make(options?: Options | HostsOptions<Hosts, boolean>) {
-  if (isHostsOptions(options)) {
-    return makeHostsManaged(options).pipe(
-      Effect.map(({ context, settle }) => ({ ...context, settle })),
-    )
-  }
-  return makeManaged(options).pipe(Effect.map(({ driver }) => driver))
+  options: Options<HS, Net>,
+): Effect.Effect<HostsDriver<HS, Net>, HostsError, Scope.Scope> {
+  return makeManaged(options).pipe(
+    Effect.map(({ context, settle }) => ({ ...context, settle })),
+  )
 }
-
-type Program<A, E, R> = (
-  driver: Driver,
-) => Effect.Effect<A, E, R>
 
 type HostsProgram<HS extends Hosts, A, E, R, Net extends boolean = false> = (
   context: HostsContext<HS, Net>,
 ) => Effect.Effect<A, E, R>
 
-const runReport = <A, E, R>(
-  options: Options,
-  f: Program<A, E, R>,
-) =>
-  Effect.scoped(
-    Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        const { driver, failure } = yield* makeManaged(options)
-        const useExit = yield* Effect.exit(
-          restore(Effect.raceFirst(f(driver), failure)),
-        )
-        const settlement = yield* Effect.exit(driver.settle())
-        if (Exit.isFailure(useExit) && Exit.isFailure(settlement))
-          return yield* Effect.failCause(
-            Cause.combine(useExit.cause, settlement.cause),
-          )
-        if (Exit.isFailure(useExit)) return yield* Effect.failCause(useExit.cause)
-        if (Exit.isFailure(settlement))
-          return yield* Effect.failCause(settlement.cause)
-        return { value: useExit.value, report: settlement.value }
-      }),
-    ),
-  )
-
 const runHostsReport = <const HS extends Hosts, A, E, R, Net extends boolean = false>(
-  options: HostsOptions<HS, Net>,
+  options: Options<HS, Net>,
   program: HostsProgram<HS, A, E, R, Net>,
 ): Effect.Effect<
   { readonly value: A; readonly report: RunReport },
@@ -513,7 +383,7 @@ const runHostsReport = <const HS extends Hosts, A, E, R, Net extends boolean = f
   Effect.scoped(
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const runtime = yield* makeHostsManaged(options)
+        const runtime = yield* makeManaged(options)
         const useExit = yield* Effect.exit(
           restore(
             Effect.raceFirst(
@@ -568,87 +438,26 @@ const runHostsReport = <const HS extends Hosts, A, E, R, Net extends boolean = f
   )
 
 export function useReport<const HS extends Hosts, A, E, R, Net extends boolean = false>(
-  options: HostsOptions<HS, Net>,
+  options: Options<HS, Net>,
   program: HostsProgram<HS, A, E, R, Net>,
 ): Effect.Effect<
   { readonly value: A; readonly report: RunReport },
   E | HostsError | HostsSettleError,
   R
->
-export function useReport<A, E, R>(
-  f: Program<A, E, R>,
-): ReturnType<typeof runReport<A, E, R>>
-export function useReport<A, E, R>(
-  options: Options,
-  f: Program<A, E, R>,
-): ReturnType<typeof runReport<A, E, R>>
-export function useReport(
-  optionsOrProgram:
-    | Options
-    | HostsOptions<Hosts, boolean>
-    | Program<unknown, unknown, unknown>
-    | HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
-  program?: Program<unknown, unknown, unknown> | HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
-): Effect.Effect<
-  { readonly value: unknown; readonly report: RunReport },
-  unknown,
-  unknown
 > {
-  if (typeof optionsOrProgram === "function")
-    return runReport({}, optionsOrProgram as Program<unknown, unknown, unknown>)
-  if (program === undefined)
-    return Effect.die(new Error("OpenCodeDriver.useReport requires a program"))
-  if (isHostsOptions(optionsOrProgram))
-    return runHostsReport(
-      optionsOrProgram,
-      program as HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
-    )
-  return runReport(
-    optionsOrProgram,
-    program as Program<unknown, unknown, unknown>,
-  )
+  return runHostsReport(options, program)
 }
 
-const run = <A, E, R>(options: Options, program: Program<A, E, R>) =>
-  runReport(options, program).pipe(Effect.map(({ value }) => value))
-
 const runHosts = <const HS extends Hosts, A, E, R, Net extends boolean = false>(
-  options: HostsOptions<HS, Net>,
+  options: Options<HS, Net>,
   program: HostsProgram<HS, A, E, R, Net>,
 ) => runHostsReport(options, program).pipe(Effect.map(({ value }) => value))
 
 export function use<const HS extends Hosts, A, E, R, Net extends boolean = false>(
-  options: HostsOptions<HS, Net>,
+  options: Options<HS, Net>,
   program: HostsProgram<HS, A, E, R, Net>,
-): Effect.Effect<A, E | HostsError | HostsSettleError, R>
-export function use<A, E, R>(
-  f: Program<A, E, R>,
-): ReturnType<typeof run<A, E, R>>
-export function use<A, E, R>(
-  options: Options,
-  f: Program<A, E, R>,
-): ReturnType<typeof run<A, E, R>>
-export function use(
-  optionsOrProgram:
-    | Options
-    | HostsOptions<Hosts, boolean>
-    | Program<unknown, unknown, unknown>
-    | HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
-  program?: Program<unknown, unknown, unknown> | HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
-): Effect.Effect<unknown, unknown, unknown> {
-  if (typeof optionsOrProgram === "function")
-    return run({}, optionsOrProgram as Program<unknown, unknown, unknown>)
-  if (program === undefined)
-    return Effect.die(new Error("OpenCodeDriver.use requires a program"))
-  if (isHostsOptions(optionsOrProgram))
-    return runHosts(
-      optionsOrProgram,
-      program as HostsProgram<Hosts, unknown, unknown, unknown, boolean>,
-    )
-  return run(
-    optionsOrProgram,
-    program as Program<unknown, unknown, unknown>,
-  )
+): Effect.Effect<A, E | HostsError | HostsSettleError, R> {
+  return runHosts(options, program)
 }
 
 export { OpenCodeDriverError } from "./error.js"
@@ -694,10 +503,8 @@ export type {
   Tui,
   TuiLaunchError,
   TuiOptions,
-  Tuis,
 } from "./client.js"
-export type { Llm } from "./llm.js"
-export type { Network, NetworkConditions } from "./network.js"
+export type { NetworkConditions } from "./network.js"
 export type { Target as OpenCodeTarget } from "./server.js"
 export type { OpenCode } from "./opencode.js"
 export type { ImageUi, ScreenshotError, TerminalUi, Ui } from "./ui.js"

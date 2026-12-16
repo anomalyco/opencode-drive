@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { Deferred, Effect, Stream } from "effect"
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { TerminalUi as Ui } from "../../../src/index.js"
 import { latestSessionId, settled } from "./support.js"
 import { saveFailure } from "./state-machine.js"
 
@@ -16,15 +17,21 @@ const compactionSummary = [
   "- The fixture README was inspected.",
 ].join("\n")
 
-export default defineScript({
-  network: true,
-  project: { git: true, files: { "README.md": "# Admission fixture\n" } },
-  config: { autoupdate: false, username: "Drive" },
-  tui: { viewport: { cols, rows: 36 } },
-  llm: { settlementTimeout: 60_000 },
-  run: ({ ui, llm, network, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    network: true,
+    project: { git: true, files: { "README.md": "# Admission fixture\n" } },
+    config: { autoupdate: false, username: "Drive" },
+    hosts: {
+      tui: tui({ viewport: { cols, rows: 36 } }),
+      llm: llm({ settlementTimeout: 60_000 }),
+    },
+  },
+  ({ act, hosts, opencode, artifacts }) =>
     Effect.scoped(
       Effect.gen(function* () {
+        const ui = hosts.tui as unknown as Ui
+        const llm = hosts.llm
         assert(
           ["ordered", "coalesce", "consumed", "cancelled", "rollback"].includes(scenario),
           "unknown compaction case",
@@ -130,7 +137,7 @@ export default defineScript({
 
           if (scenario === "ordered" || scenario === "rollback") {
             checkpoint("blackhole-before-model-setup")
-            yield* network.set({ blackhole: true })
+            yield* act({ host: "env", op: "network", args: { blackhole: true } })
             yield* ui.submit("/compact")
             yield* ui.waitFor("Compaction queued")
             yield* ui.submit("/compact")
@@ -145,13 +152,13 @@ export default defineScript({
 
             if (scenario === "rollback") {
               checkpoint("kill-before-admission")
-              yield* network.set({ blackhole: true, refuseNew: true })
-              yield* network.killConnections()
+              yield* act({ host: "env", op: "network", args: { blackhole: true, refuseNew: true } })
+              yield* act({ host: "env", op: "cut" })
               yield* ui.waitFor("Transport", { timeout: 15_000 })
               assert.equal(yield* queuedRows, 0, "unacknowledged row survived rejection")
               assert.equal((yield* compactions).length, 0, "failed request created a compaction")
               yield* ui.screenshot("rollback-error")
-              yield* network.clear()
+              yield* act({ host: "env", op: "heal" })
               yield* ui.waitFor((state) => state.focused.editor, {
                 timeout: 30_000,
               })
@@ -171,7 +178,7 @@ export default defineScript({
                 !(yield* messages(sessionID)).some((row) => row.type === "user" && row.text.includes("CA_NEXT")),
                 "following prompt crossed the partition",
               )
-              yield* network.clear()
+              yield* act({ host: "env", op: "heal" })
               yield* ui.waitFor("CA_NEXT_DONE", { timeout: 30_000 })
               yield* converge(["completed"])
               const admissions = enqueued()
@@ -197,7 +204,7 @@ export default defineScript({
           checkpoint("hold-active-step")
           yield* ui.submit("CA_HOLD keep this step open")
           yield* ui.waitFor("CA_HOLD_WORKING", { timeout: 20_000 })
-          if (scenario === "coalesce") yield* network.set({ blackhole: true })
+          if (scenario === "coalesce") yield* act({ host: "env", op: "network", args: { blackhole: true } })
           const canonical = yield* opencode.session.compact({ sessionID })
           assert.deepEqual(
             (yield* opencode.session.inbox.list({ sessionID })).map((row) => row.id),
@@ -205,7 +212,7 @@ export default defineScript({
           )
           if (scenario !== "coalesce") {
             yield* ui.waitFor("Compaction queued")
-            yield* network.set({ blackhole: true })
+            yield* act({ host: "env", op: "network", args: { blackhole: true } })
           }
           checkpoint("submit-while-model-setup-blocked")
           yield* ui.submit("/compact")
@@ -214,7 +221,7 @@ export default defineScript({
 
           if (scenario === "coalesce") {
             checkpoint("heal-with-canonical-still-pending")
-            yield* network.clear()
+            yield* act({ host: "env", op: "heal" })
             // A following prompt is a send-chain barrier: when it reaches the
             // server, the TUI's compaction POST has settled and reconciled its ID.
             yield* ui.submit("CA_NEXT coalescing barrier")
@@ -249,7 +256,7 @@ export default defineScript({
             assert.equal((yield* opencode.session.inbox.list({ sessionID })).length, 0)
             // The TUI still knows the old queued ID. The client proposes a
             // fresh ID when that item completes or is removed during setup.
-            yield* network.clear()
+            yield* act({ host: "env", op: "heal" })
             // With no new history, the second operation is durably admitted but
             // legitimately unavailable. It must not conflict or return to queued.
             yield* converge(scenario === "consumed" ? ["completed", "failed"] : ["completed"])
@@ -269,12 +276,12 @@ export default defineScript({
           Effect.catchCause((cause) =>
             saveFailure(context, { scenario, cols, trace }).pipe(Effect.andThen(Effect.failCause(cause))),
           ),
-          Effect.ensuring(Deferred.succeed(hold, undefined).pipe(Effect.andThen(network.clear()), Effect.orDie)),
+          Effect.ensuring(Deferred.succeed(hold, undefined).pipe(Effect.andThen(act({ host: "env", op: "heal" })), Effect.orDie)),
         )
         console.log(JSON.stringify({ scenario, cols, trace, verdict: "pass" }))
       }),
     ),
-})
+)
 
 function until<A, E>(read: Effect.Effect<A, E>, predicate: (value: A) => boolean, label: string) {
   return Effect.gen(function* () {

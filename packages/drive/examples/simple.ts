@@ -1,20 +1,25 @@
 import { Effect } from "effect"
-import { defineScript, Llm } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
-export default defineScript({
-  setup: ({ fs }) => fs.writeFile(
-    "src/message.ts",
-    'export const message = "Hello from OpenCode Drive"\n',
-  ),
-
-  run: ({ llm, ui }) =>
+export default OpenCodeDriver.use(
+  {
+    setup: ({ fs }) => fs.writeFile(
+      "src/message.ts",
+      'export const message = "Hello from OpenCode Drive"\n',
+    ),
+    hosts: {
+      tui: tui(),
+      llm: llm(),
+    },
+  },
+  ({ hosts }) =>
     Effect.gen(function* () {
-      yield* ui.waitFor((state) => state.focused.editor)
-      const editor = yield* ui.getElement({ editor: true, focused: true })
-      yield* ui.focus(editor)
+      yield* hosts.tui.waitFor((state) => state.focused.editor)
+      const editor = yield* hosts.tui.getElement({ editor: true, focused: true })
+      yield* hosts.tui.focus(editor)
 
-      yield* ui.submit("What does src/message.ts export?")
-      yield* llm.send(
+      yield* hosts.tui.submit("What does src/message.ts export?")
+      yield* hosts.llm.send(
         Llm.reasoning("I should inspect the small source file first.", {
           delay: 5,
           chunkSize: 10,
@@ -28,10 +33,10 @@ export default defineScript({
           },
         ),
       )
-      yield* ui.waitFor("Hello from OpenCode Drive")
-      if (!(yield* ui.matches("OpenCode Drive")))
+      yield* hosts.tui.waitFor("Hello from OpenCode Drive")
+      if (!(yield* hosts.tui.matches("OpenCode Drive")))
         throw new Error("the expected response was not visible")
 
-      yield* ui.screenshot("simple-response")
+      yield* hosts.tui.screenshot("simple-response")
     }),
-})
+)

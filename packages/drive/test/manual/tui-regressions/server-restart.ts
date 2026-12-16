@@ -1,30 +1,36 @@
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui } from "../../../src/index.js"
 import { Config, Effect } from "effect"
 
-export default defineScript({
-  launch: "manual",
-  run: ({ server, tuis, llm, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      tui: tui({ open: "manual" }),
+      llm: llm(),
+    },
+  },
+  ({ act, hosts, artifacts }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui
+      const llm = hosts.llm
       yield* Config.String("OPENCODE_DRIVE_DB")
-      yield* server.launch()
-      const tui = yield* tuis.launch("restart-regression")
+      yield* act({ host: "env", op: "start", args: { host: "tui" } })
 
       yield* llm.queue(Llm.text("before-restart-response"))
-      yield* tui.ui.submit("before-restart-prompt")
-      yield* tui.ui.waitFor("before-restart-response", { timeout: 5_000 })
+      yield* ui.submit("before-restart-prompt")
+      yield* ui.waitFor("before-restart-response", { timeout: 5_000 })
 
-      yield* server.kill()
-      yield* server.launch()
+      yield* act({ host: "env", op: "stop", args: { host: "server" } })
+      yield* act({ host: "env", op: "start", args: { host: "server" } })
 
       yield* Effect.sleep(3_000)
-      const frame = yield* tui.ui.capture()
+      const frame = yield* ui.capture()
       yield* Effect.tryPromise(() =>
         Bun.write(`${artifacts}/after-restart.frame.json`, JSON.stringify(frame, null, 2)),
       )
 
-      yield* tui.ui.waitFor("before-restart-prompt", { timeout: 5_000 })
+      yield* ui.waitFor("before-restart-prompt", { timeout: 5_000 })
       yield* llm.queue(Llm.text("after-restart-response"))
-      yield* tui.ui.submit("after-restart-prompt")
-      yield* tui.ui.waitFor("after-restart-response", { timeout: 5_000 })
+      yield* ui.submit("after-restart-prompt")
+      yield* ui.waitFor("after-restart-response", { timeout: 5_000 })
     }),
-})
+)

@@ -1,12 +1,16 @@
-import { defineScript, Llm } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm } from "opencode-drive"
 import * as Effect from "effect/Effect"
 
-export default defineScript({
-  launch: "manual",
-  run: ({ server, llm }) =>
+export default OpenCodeDriver.use(
+  {
+    keepArtifacts: true,
+    hosts: {
+      llm: llm(),
+    },
+  },
+  ({ hosts }) =>
     Effect.gen(function* () {
-      yield* llm.title(() => Effect.succeed("Custom title"))
-      yield* server.launch()
-      yield* llm.send(Llm.text("Normal response"))
+      yield* hosts.llm.title(() => Effect.succeed("Custom title"))
+      yield* hosts.llm.send(Llm.text("Normal response"))
     }),
-})
+)

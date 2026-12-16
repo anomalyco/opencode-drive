@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { Deferred, Effect, Schedule, Stream } from "effect"
-import { defineScript, Llm, type JsonValue } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui, type JsonValue } from "../../../src/index.js"
 
 // Deterministic reduction of stale-running.ts seed 5. A background subagent
 // starts while the TUI is offline, so the TUI misses its `session.created`
@@ -17,15 +17,21 @@ import { defineScript, Llm, type JsonValue } from "../../../src/index.js"
 const SPINNER = new Set(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "⋯"])
 const label = process.env.OPENCODE_DRIVE_LABEL
 
-export default defineScript({
-  network: true,
-  llm: { settlementTimeout: 60_000 },
-  project: { git: true, files: { "README.md": "# Reconnect fixture\n" } },
-  config: { autoupdate: false, username: "Drive" },
-  tui: { viewport: { cols: 100, rows: 24 }, recording: true },
-  run: ({ ui, tui, llm, network, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    network: true,
+    project: { git: true, files: { "README.md": "# Reconnect fixture\n" } },
+    config: { autoupdate: false, username: "Drive" },
+    hosts: {
+      tui: tui({ viewport: { cols: 100, rows: 24 }, recording: true }),
+      llm: llm({ settlementTimeout: 60_000 }),
+    },
+  },
+  ({ hosts, act, opencode, artifacts }) =>
     Effect.gen(function* () {
-      const recording = tui.recording
+      const ui = hosts.tui
+      const recording = hosts.tui.recording
+      const llm = hosts.llm
       if (!recording) return yield* Effect.fail(new Error("recording is not enabled"))
       const gate = yield* Deferred.make<void>()
       yield* llm.serve((request) => {
@@ -72,8 +78,8 @@ export default defineScript({
       yield* Effect.sleep(1_500)
 
       yield* recording.mark("TUI offline: a background subagent starts")
-      yield* network.set({ refuseNew: true })
-      yield* network.killConnections()
+      yield* act({ host: "env", op: "network", args: { refuseNew: true } })
+      yield* act({ host: "env", op: "cut" })
       yield* Effect.sleep(1_000)
       yield* opencode.session.prompt({ sessionID: root.id, text: "Audit the release checklist in the background." })
       const child = yield* Effect.repeat(opencode.session.list({ parentID: root.id, limit: 10 }), {
@@ -104,7 +110,7 @@ export default defineScript({
       )
 
       yield* recording.mark("TUI reconnects")
-      yield* network.clear()
+      yield* act({ host: "env", op: "heal" })
       yield* Effect.sleep(3_000)
 
       yield* ui.press("o", { ctrl: true })
@@ -133,7 +139,7 @@ export default defineScript({
       console.log(JSON.stringify({ child: child.id, rootRowRunning: running, video }))
       assert(running, "root row must show the running background child after reconnect")
     }),
-})
+)
 
 function offeredTools(body: JsonValue) {
   if (!isJsonObject(body)) return []

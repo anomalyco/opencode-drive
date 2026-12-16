@@ -1,9 +1,10 @@
-import { rm } from "node:fs/promises"
-import { initializeInstance } from "../instance/instance.js"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { checkScript } from "../script/tooling.js"
 
 export async function check(file: string) {
-  const artifacts = await initializeInstance()
+  const artifacts = await mkdtemp(join(tmpdir(), "opencode-drive-check-"))
   try {
     try {
       await checkScript(artifacts, file)
@@ -20,7 +21,6 @@ export async function check(file: string) {
 
 export function effectScriptHint(source: string, diagnostics: string) {
   if (!/\bPromise(?:Like)?</.test(diagnostics)) return undefined
-  if (!/\bdefineScript\s*\(/.test(source)) return undefined
   const relevant = diagnosticSource(source, diagnostics)
   if (/\.waitFor\s*\(/.test(relevant))
     return `${heading}
@@ -40,18 +40,18 @@ Instead of:
 
 Use:
   setup: ({ fs }) => fs.writeFile("src/example.ts", "export {}")`
-  if (/\brun\s*:|\basync\s+run\s*\(/.test(relevant))
+  if (/\brun\s*:|\buse\s*\(|\buseReport\s*\(/.test(relevant))
     return `${heading}
 
 Instead of:
-  run: async ({ ui }) => {
-    await ui.submit("Hello")
+  async ({ hosts }) => {
+    await hosts.tui.submit("Hello")
   }
 
 Use:
-  run: ({ ui }) =>
+  ({ hosts }) =>
     Effect.gen(function* () {
-      yield* ui.submit("Hello")
+      yield* hosts.tui.submit("Hello")
     })`
   return undefined
 }

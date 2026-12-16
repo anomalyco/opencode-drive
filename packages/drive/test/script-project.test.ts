@@ -7,7 +7,7 @@ import {
   hasGitMetadata,
   initializeScriptProject,
   stripGitEnvironment,
-} from "../src/script/project.js"
+} from "../src/instance/project.js"
 
 const roots: string[] = []
 

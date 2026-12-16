@@ -1,8 +1,7 @@
-export * from "./script/index.js"
 export * as Effect from "effect/Effect"
 export * as Llm from "./llm/index.js"
 export * as OpenCodeDriver from "./driver/index.js"
-export * as Errors from "./script/errors.js"
+export * as Errors from "./errors.js"
 export * as Tool from "./tool/index.js"
 export { Frontend, Image, Terminal } from "./client/protocol.js"
 export { HostError, gui, llm, noopRecorder, tool, tui } from "./host/index.js"
@@ -91,8 +90,18 @@ export type {
   Tui,
   TuiLaunchError,
   TuiOptions,
-  Tuis,
   Ui,
   TerminalUi,
   ImageUi,
 } from "./driver/index.js"
+export type {
+  Setup,
+  SetupContext,
+  Project,
+  ProjectFileSystem,
+  OpenCodeConfig,
+  OpenCodeTuiConfig,
+  FileSystemError,
+  JsonObject,
+  JsonValue,
+} from "./project.js"

@@ -19,7 +19,7 @@ import { freePort, waitForWebSocket } from "./readiness.js"
 import { isValidName } from "./names.js"
 import { stopService } from "./service.js"
 import type { RecordingPaths } from "../recording/finalize.js"
-import { stripGitEnvironment } from "../script/project.js"
+import { stripGitEnvironment } from "./project.js"
 import * as ToolController from "../tool/controller.js"
 import type * as Tool from "../tool/index.js"
 import type { Frontend } from "../client/protocol.js"
@@ -39,7 +39,6 @@ export interface Options {
   readonly name: string
   readonly command?: ReadonlyArray<string>
   readonly dev?: string
-  readonly visible?: boolean
   readonly viewport?: Viewport
   readonly env?: Readonly<Record<string, string>>
   /**
@@ -78,7 +77,6 @@ export interface Instance {
    * over `process.env` when spawning.
    */
   readonly environment: Readonly<Record<string, string>>
-  readonly visible: boolean
   readonly endpoints: {
     readonly ui: string
     readonly backend: string
@@ -177,8 +175,8 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
       : [options.env?.BUN_OPTIONS ?? process.env.BUN_OPTIONS, ...dev.preloads].filter(Boolean).join(" "),
     ...isolation,
     OPENCODE_DRIVE_SCRIPTED: "1",
-    OPENCODE_DRIVE_RENDERER: options.visible ? "visible" : "headless",
-    OPENCODE_LOG_LEVEL: !options.visible ? "DEBUG" : process.env.OPENCODE_LOG_LEVEL,
+    OPENCODE_DRIVE_RENDERER: "headless",
+    OPENCODE_LOG_LEVEL: "DEBUG",
   })
   const command = dev !== undefined
     ? dev.command
@@ -255,7 +253,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     driveName: string,
     appCommand: ReadonlyArray<string>,
     logName: string,
-    visible: boolean,
     extraEnv?: Readonly<Record<string, string>>,
   ) {
     options.log?.(`launching ${logName}`)
@@ -267,9 +264,9 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
         OPENCODE_DRIVE: driveName,
         OPENCODE_DRIVE_MEDIA_DIR: media,
       },
-      stdin: visible ? "inherit" : "ignore",
-      stdout: visible ? "inherit" : { path: join(logs, `${logName}.stdout.log`) },
-      stderr: visible ? "inherit" : { path: join(logs, `${logName}.stderr.log`) },
+      stdin: "ignore",
+      stdout: { path: join(logs, `${logName}.stdout.log`) },
+      stderr: { path: join(logs, `${logName}.stderr.log`) },
     }).pipe(
       Effect.provideService(
         ChildProcessSpawner.ChildProcessSpawner,
@@ -302,7 +299,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
           backend: endpoints.backend,
         })
         options.log?.("launching script server")
-        const server = yield* spawn(name, serverCommand, "service", false)
+        const server = yield* spawn(name, serverCommand, "service")
         yield* Ref.update(state, (value) => ({ ...value, pendingServer: server }))
         return server
       }),
@@ -387,8 +384,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
           return yield* Effect.fail(instanceError("launch TUI", `invalid TUI name: ${name}`))
         if (current.tuis.has(name) || current.pendingTuis.has(name))
           return yield* Effect.fail(instanceError("launch TUI", `TUI "${name}" is already running`))
-        if (options.visible && current.tuis.size + current.pendingTuis.size > 0)
-          return yield* Effect.fail(instanceError("launch TUI", "multiple TUIs require headless mode"))
         const primary = current.tuis.size + current.pendingTuis.size === 0
         const tuiEndpoints = {
           ui: primary ? endpoints.ui : `ws://127.0.0.1:${yield* freePort}`,
@@ -412,7 +407,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
           driveName,
           tuiCommand,
           `tui-${name}`,
-          options.visible ?? false,
           registration.password === undefined
             ? undefined
             : { OPENCODE_PASSWORD: registration.password },
@@ -541,7 +535,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     directory: files,
     logs,
     environment: isolation,
-    visible: options.visible ?? false,
     endpoints,
     media: Effect.sync(() => media),
     network,
