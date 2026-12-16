@@ -17,6 +17,7 @@ const fakeOpenCode = [
   process.execPath,
   resolve("test", "fixtures", "fake-opencode.ts"),
 ]
+const quietFakeOpenCode = [...fakeOpenCode, "no-llm-request"]
 
 function makeTestRecorder() {
   const actions: RecordedAction[] = []

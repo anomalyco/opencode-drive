@@ -86,10 +86,21 @@ export const makeAct = Effect.fn("Hosts.makeAct")(function* (
       slot !== undefined &&
       slot.host.backgroundOps !== undefined &&
       slot.host.backgroundOps.includes(action.op)
+    // Background ops (LLM answers, tool handles) never take the foreground
+    // semaphore. Their successful steps are reserved/completed by the host;
+    // a failure before any step is reserved is recorded like a foreground step.
+    if (background)
+      return Effect.suspend(() =>
+        apply.pipe(
+          Effect.matchCauseEffect({
+            onFailure: (cause) =>
+              options.recorder.step(recorded, Effect.failCause(cause)),
+            onSuccess: Effect.succeed,
+          }),
+        ),
+      )
     return semaphore.withPermit(
-      Effect.suspend(() =>
-        background ? apply : options.recorder.step(recorded, apply),
-      ),
+      Effect.suspend(() => options.recorder.step(recorded, apply)),
     )
   }
 })

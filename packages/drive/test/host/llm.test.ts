@@ -1,9 +1,10 @@
 import { resolve } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
-import { Deferred, Effect, Option, Stream } from "effect"
+import { Deferred, Effect, Fiber, Option, Stream } from "effect"
 import * as LlmController from "../../src/driver/llm-controller.js"
 import { Llm, OpenCodeDriver, llm } from "../../src/index.js"
 import type {
+  Host,
   HostContext,
   RecordedAction,
   StepRecorder,
@@ -29,6 +30,7 @@ function makeRecorder() {
   const steps: RecordedAction[] = []
   const reserved: RecordedAction[] = []
   const completed: Completion[] = []
+  const stepErrors: unknown[] = []
   const events: Array<{ readonly host: string; readonly name: string; readonly data?: unknown }> = []
   const registered: Array<{
     readonly hostId: string
@@ -49,7 +51,13 @@ function makeRecorder() {
     step: (action, apply) => {
       steps.push(action)
       order.push(`step:${action.host}:${action.op}`)
-      return apply
+      return apply.pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            stepErrors.push(error)
+          }),
+        ),
+      )
     },
     reserve: (action) =>
       Effect.sync(() => {
@@ -69,7 +77,7 @@ function makeRecorder() {
         events.push(event)
       }),
   }
-  return { recorder, steps, reserved, completed, events, registered, order }
+  return { recorder, steps, stepErrors, reserved, completed, events, registered, order }
 }
 
 const hostContext = (
@@ -436,6 +444,287 @@ describe("llm host", () => {
           },
         },
       ])
+    }),
+  )
+
+  it.live("rejects a second title() configuration", () =>
+    Effect.gen(function* () {
+      const rec = makeRecorder()
+      yield* OpenCodeDriver.useReport(
+        {
+          hosts: { llm: llm() },
+          recorder: rec.recorder,
+          opencode: { command: [...fakeOpenCode, "keep", "100", "title-requests"] },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            yield* ctx.hosts.llm.title(() => Effect.succeed("First title"))
+            const second = yield* ctx.hosts.llm
+              .title(() => Effect.succeed("Second title"))
+              .pipe(Effect.flip)
+            expect(second).toMatchObject({
+              _tag: "LlmModeError",
+              operation: "title",
+            })
+            yield* ctx.hosts.llm.queue(Llm.text("ok", { delay: 0, chunkSize: 100 }))
+          }),
+      )
+      expect(rec.events).toContainEqual({
+        host: "llm",
+        name: "title",
+        data: { requestId: "ex_title", title: "First title" },
+      })
+      expect(rec.completed).toHaveLength(1)
+    }),
+  )
+
+  it.live("merges options.llm with llm() host options and lets host options win", () =>
+    Effect.gen(function* () {
+      const failWith = (options: {
+        readonly run?: { readonly settlementTimeout?: number }
+        readonly host?: {
+          readonly requestTimeout?: number
+          readonly settlementTimeout?: number
+        }
+      }) =>
+        OpenCodeDriver.use(
+          {
+            ...(options.run === undefined ? {} : { llm: options.run }),
+            hosts: { llm: llm(options.host) },
+            opencode: { command: [...fakeOpenCode, "no-llm-request"] },
+          },
+          (ctx) => ctx.hosts.llm.queue(Llm.text("unused")),
+        ).pipe(Effect.timeout("2 seconds"), Effect.flip)
+
+      const fromRunOptions = yield* failWith({
+        run: { settlementTimeout: 25 },
+        host: { requestTimeout: 100 },
+      })
+      expect(fromRunOptions).toMatchObject({ _tag: "LlmSettlementError" })
+      expect(fromRunOptions.message).toContain(
+        "timed out with 1 unused LLM response(s)",
+      )
+
+      const fromHostOptions = yield* failWith({
+        run: { settlementTimeout: 5_000 },
+        host: { settlementTimeout: 25 },
+      })
+      expect(fromHostOptions).toMatchObject({ _tag: "LlmSettlementError" })
+      expect(fromHostOptions.message).toContain(
+        "timed out with 1 unused LLM response(s)",
+      )
+    }),
+  )
+
+  it.live("responds to multiple pending calls out of order by call id", () =>
+    Effect.gen(function* () {
+      const rec = makeRecorder()
+      yield* OpenCodeDriver.useReport(
+        {
+          hosts: { llm: llm() },
+          recorder: rec.recorder,
+          opencode: { command: [...fakeOpenCode, "two-llm-requests"] },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            const first = yield* ctx.hosts.llm.take("llm#1")
+            const second = yield* ctx.hosts.llm.take("llm#2")
+            expect(yield* ctx.hosts.llm.calls()).toEqual([first, second])
+            yield* ctx.act({
+              host: "llm",
+              op: "respond",
+              args: {
+                call: "llm#2",
+                outputs: [Llm.text("second", { delay: 0, chunkSize: 100 })],
+              },
+            })
+            yield* ctx.act({
+              host: "llm",
+              op: "respond",
+              args: {
+                call: "llm#1",
+                outputs: [Llm.text("first", { delay: 0, chunkSize: 100 })],
+              },
+            })
+          }),
+      )
+      expect(rec.steps).toEqual([])
+      expect(rec.reserved).toEqual([
+        { host: "llm", op: "respond", args: { call: "llm#2" } },
+        { host: "llm", op: "respond", args: { call: "llm#1" } },
+      ])
+      expect(rec.completed).toHaveLength(2)
+      expect(rec.completed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            update: expect.objectContaining({
+              args: {
+                call: "llm#2",
+                outputs: [
+                  Llm.text("second", { delay: 0, chunkSize: 100 }),
+                  Llm.finish("stop"),
+                ],
+              },
+              status: "completed",
+            }),
+          }),
+          expect.objectContaining({
+            update: expect.objectContaining({
+              args: {
+                call: "llm#1",
+                outputs: [
+                  Llm.text("first", { delay: 0, chunkSize: 100 }),
+                  Llm.finish("stop"),
+                ],
+              },
+              status: "completed",
+            }),
+          }),
+        ]),
+      )
+    }),
+  )
+
+  it.live("records failed raw respond acts as steps with their errors", () =>
+    Effect.gen(function* () {
+      const rec = makeRecorder()
+      yield* OpenCodeDriver.useReport(
+        {
+          hosts: { llm: llm() },
+          recorder: rec.recorder,
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            const act = ctx.act as (
+              action: unknown,
+            ) => Effect.Effect<unknown, unknown>
+            yield* ctx.hosts.llm.take("llm#1")
+            const unknown = yield* act({
+              host: "llm",
+              op: "respond",
+              args: { call: "llm#9", outputs: [Llm.text("nobody", { delay: 0 })] },
+            }).pipe(Effect.flip)
+            expect(unknown).toMatchObject({
+              _tag: "LlmCallError",
+              call: "llm#9",
+              reason: "unknown",
+            })
+
+            const invalid = yield* act({
+              host: "llm",
+              op: "respond",
+              args: { call: "llm#1", outputs: ["nope"] },
+            }).pipe(Effect.flip)
+            expect(invalid).toMatchObject({
+              _tag: "LlmControllerError",
+              operation: "respond",
+            })
+
+            yield* ctx.act({
+              host: "llm",
+              op: "respond",
+              args: {
+                call: "llm#1",
+                outputs: [Llm.text("valid", { delay: 0, chunkSize: 100 })],
+              },
+            })
+            const answered = yield* ctx.act({
+              host: "llm",
+              op: "respond",
+              args: {
+                call: "llm#1",
+                outputs: [Llm.text("again", { delay: 0 })],
+              },
+            }).pipe(Effect.flip)
+            expect(answered).toMatchObject({
+              _tag: "LlmCallError",
+              call: "llm#1",
+              reason: "answered",
+            })
+          }),
+      )
+      expect(rec.steps).toEqual([
+        {
+          host: "llm",
+          op: "respond",
+          args: { call: "llm#9", outputs: [Llm.text("nobody", { delay: 0 })] },
+        },
+        {
+          host: "llm",
+          op: "respond",
+          args: { call: "llm#1", outputs: ["nope"] },
+        },
+        {
+          host: "llm",
+          op: "respond",
+          args: { call: "llm#1", outputs: [Llm.text("again", { delay: 0 })] },
+        },
+      ])
+      expect(rec.stepErrors).toMatchObject([
+        { _tag: "LlmCallError", reason: "unknown" },
+        { _tag: "LlmControllerError", operation: "respond" },
+        { _tag: "LlmCallError", reason: "answered" },
+      ])
+      expect(rec.completed).toHaveLength(1)
+      expect(rec.completed[0]?.update.status).toBe("completed")
+    }),
+  )
+
+  type WaitOps = {
+    readonly wait: { readonly args?: never; readonly reply: void }
+  }
+
+  it.live("background respond acts bypass the foreground act semaphore", () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const waitHost: Host<
+        undefined,
+        WaitOps,
+        Record<never, never>,
+        Record<never, never>
+      > = {
+        kind: "service",
+        open: "auto",
+        lifecycle: false,
+        start: () => Effect.succeed(undefined),
+        act: () =>
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+          ),
+        stop: () => Effect.void,
+        queries: () => ({}),
+        helpers: () => ({}),
+      }
+      yield* OpenCodeDriver.use(
+        {
+          hosts: { wait: waitHost, llm: llm() },
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            const call = yield* ctx.hosts.llm.take("llm#1")
+            const blocked = yield* Effect.forkChild(
+              ctx.act({ host: "wait", op: "wait" }),
+            )
+            yield* Deferred.await(entered)
+            const responded = yield* Effect.timeoutOption(
+              ctx.act({
+                host: "llm",
+                op: "respond",
+                args: {
+                  call: call.call,
+                  outputs: [Llm.text("fast", { delay: 0, chunkSize: 100 })],
+                },
+              }),
+              1_000,
+            )
+            expect(Option.isSome(responded)).toBe(true)
+            yield* Deferred.succeed(release, undefined)
+            yield* Fiber.join(blocked)
+          }),
+      )
     }),
   )
 })

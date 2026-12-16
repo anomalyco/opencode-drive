@@ -179,13 +179,15 @@ export function llm(options?: LlmHostOptions): LlmHost {
       serve: (handler) => i.controller.serve(handler),
       title: (handler) =>
         Effect.gen(function* () {
-          if (i.title.configured)
-            return yield* Effect.fail(
+          if (i.title.configured) {
+            yield* Effect.fail(
               new LlmModeError({
                 operation: "title",
                 message: "llm.title may only be configured once",
               }),
             )
+            return
+          }
           i.title.configured = true
           i.title.handler = handler
         }),
