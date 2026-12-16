@@ -3,9 +3,9 @@ import { devNull } from "node:os"
 import { join } from "node:path"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import * as Effect from "effect/Effect"
-import * as Process from "../instance/process.js"
+import * as Process from "./process.js"
 import { writeScriptFiles } from "./filesystem.js"
-import type { Project } from "./types.js"
+import type { Project } from "../project.js"
 
 export async function initializeScriptProject(root: string, project: Project) {
   if (project.git) await assertGitPlaceholder(root)

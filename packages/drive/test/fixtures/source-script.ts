@@ -1,6 +1,11 @@
-import { defineScript, Llm } from "../../src/index.js"
+import { Llm, OpenCodeDriver, llm } from "../../src/index.js"
 import * as Stream from "effect/Stream"
 
-export default defineScript({
-  run: ({ llm }) => llm.serve(() => Stream.make(Llm.finish("stop"))),
-})
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      llm: llm(),
+    },
+  },
+  ({ hosts }) => hosts.llm.serve(() => Stream.make(Llm.finish("stop"))),
+)

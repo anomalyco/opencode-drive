@@ -1,12 +1,32 @@
-export * from "./script/index.js"
 export * as Effect from "effect/Effect"
 export * as Llm from "./llm/index.js"
 export * as OpenCodeDriver from "./driver/index.js"
-export * as Errors from "./script/errors.js"
+export * as Errors from "./errors.js"
 export * as Tool from "./tool/index.js"
 export { Frontend, Image, Terminal } from "./client/protocol.js"
 export { HostError, gui, llm, noopRecorder, tool, tui } from "./host/index.js"
-export { LlmCallError } from "./driver/llm-controller.js"
+export {
+  FileSystemError,
+  LlmCallError,
+  LlmControllerError,
+  LlmModeError,
+  LlmSettlementError,
+  OpenCodeDriverError,
+  ReplayStoreError,
+  RuneLaunchError,
+  SimulationCompatibilityError,
+  SimulationConnectionError,
+  SimulationRequestError,
+  UiCapabilityError,
+  UiElementAmbiguousError,
+  UiNodeAmbiguousError,
+  UiPredicateError,
+  UiPressError,
+  UiScreenshotError,
+  UiTimeoutError,
+  UiWaitOptionsError,
+  UiWaitTimeoutError,
+} from "./errors.js"
 export type {
   Act,
   ArgsField,
@@ -85,14 +105,22 @@ export type {
   ToolQueries,
 } from "./host/index.js"
 export type {
+  HostsOptions,
   OpenCode,
-  RuneOptions,
+  Options,
   Recording,
-  Tui,
   TuiLaunchError,
-  TuiOptions,
-  Tuis,
   Ui,
   TerminalUi,
   ImageUi,
 } from "./driver/index.js"
+export type {
+  Setup,
+  SetupContext,
+  Project,
+  ProjectFileSystem,
+  OpenCodeConfig,
+  OpenCodeTuiConfig,
+  JsonObject,
+  JsonValue,
+} from "./project.js"

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as Effect from "effect/Effect"
 import { Errors } from "../src/index.js"
-import { createScriptFileSystem } from "../src/script/filesystem.js"
+import { createScriptFileSystem } from "../src/instance/filesystem.js"
 
 const roots: string[] = []
 

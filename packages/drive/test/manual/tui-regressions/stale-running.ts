@@ -1,6 +1,6 @@
 import { Deferred, Effect, Random, Schedule, Stream } from "effect"
-import { defineScript, Llm, type JsonValue } from "../../../src/index.js"
-import type { OpenCode } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui, type JsonValue } from "../../../src/index.js"
+import type { OpenCode, TerminalUi } from "../../../src/index.js"
 import { run, saveFailure } from "./state-machine.js"
 
 // Seeded "stale running" gauntlet. The open picker (Ctrl-O) draws a spinner in
@@ -19,9 +19,7 @@ import { run, saveFailure } from "./state-machine.js"
 // descendant is in /api/session/active", within a convergence window.
 //
 //   OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=30 \
-//     bun run --cwd packages/drive drive start --daemon --name stale-running \
-//     --script test/manual/tui-regressions/stale-running.ts \
-//     --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/stale-running.ts
 
 const seed = readInteger("OPENCODE_DRIVE_SEED", 1, Number.MAX_SAFE_INTEGER)
 const steps = readInteger("OPENCODE_DRIVE_STEPS", 30, 1_000)
@@ -48,14 +46,21 @@ interface Model {
   readonly coverage: Record<string, number>
 }
 
-export default defineScript({
-  network: true,
-  llm: { settlementTimeout: 180_000 },
-  project: { git: true, files: { "README.md": "# Stale running fixture\n" } },
-  config: { autoupdate: false, username: "Drive" },
-  tui: { viewport: { cols: 120, rows: 40 } },
-  run: ({ ui, llm, network, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    network: true,
+    project: { git: true, files: { "README.md": "# Stale running fixture\n" } },
+    config: { autoupdate: false, username: "Drive" },
+    hosts: {
+      tui: tui({ viewport: { cols: 120, rows: 40 } }),
+      llm: llm({ settlementTimeout: 180_000 }),
+    },
+  },
+  ({ hosts, act, opencode, artifacts }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui
+      const llm = hosts.llm
       const gates = new Map<number, Deferred.Deferred<void>>()
       const modes = new Map<number, Child>()
       const tokens: Array<{ token: string; kind: "dispatch" | "followup" | "child" | "plain"; n: number }> = []
@@ -208,7 +213,7 @@ export default defineScript({
 
       const verify = (model: Model, phase: string) =>
         Effect.gen(function* () {
-          yield* network.clear()
+          yield* act({ host: "env", op: "heal" })
           yield* waitServerStable(model)
           const attempts: Array<unknown> = []
           const startedAt = Date.now()
@@ -279,7 +284,7 @@ export default defineScript({
       }
 
       const final = yield* run<Model>({
-        context: { ui, artifacts, evidence },
+        context: { ui: ui as unknown as TerminalUi, artifacts, evidence },
         initial,
         seed,
         steps,
@@ -408,9 +413,13 @@ export default defineScript({
             enabled: (state) => state.conditions === "clear",
             run: (state) =>
               Effect.gen(function* () {
-                yield* network.set({
-                  latencyMs: yield* Random.nextIntBetween(100, 700),
-                  jitterMs: yield* Random.nextIntBetween(0, 300),
+                yield* act({
+                  host: "env",
+                  op: "network",
+                  args: {
+                    latencyMs: yield* Random.nextIntBetween(100, 700),
+                    jitterMs: yield* Random.nextIntBetween(0, 300),
+                  },
                 })
                 return { ...state, conditions: "latency" as const, coverage: bump(state, "latency") }
               }),
@@ -419,19 +428,21 @@ export default defineScript({
             name: "blackhole-window",
             enabled: (state) => state.conditions !== "blackhole",
             run: (state) =>
-              network
-                .set({ blackhole: true })
-                .pipe(Effect.as({ ...state, conditions: "blackhole" as const, coverage: bump(state, "blackholes") })),
+              act({ host: "env", op: "network", args: { blackhole: true } }).pipe(
+                Effect.as({ ...state, conditions: "blackhole" as const, coverage: bump(state, "blackholes") }),
+              ),
           },
           {
             name: "heal",
             enabled: (state) => state.conditions !== "clear",
-            run: (state) => network.clear().pipe(Effect.as({ ...state, conditions: "clear" as const })),
+            run: (state) =>
+              act({ host: "env", op: "heal" }).pipe(Effect.as({ ...state, conditions: "clear" as const })),
           },
           {
             name: "kill-connections",
             enabled: (state) => state.conditions === "clear" && Date.now() - state.lastTuiActionAt > 3_000,
-            run: (state) => network.killConnections().pipe(Effect.as({ ...state, coverage: bump(state, "kills") })),
+            run: (state) =>
+              act({ host: "env", op: "cut" }).pipe(Effect.as({ ...state, coverage: bump(state, "kills") })),
           },
           {
             name: "pause",
@@ -463,7 +474,7 @@ export default defineScript({
       // fully idle, and require the picker to show no running root.
       yield* Effect.gen(function* () {
         yield* Effect.forEach(gates.values(), (gate) => Deferred.succeed(gate, undefined), { discard: true })
-        yield* network.clear()
+        yield* act({ host: "env", op: "heal" })
         yield* Effect.repeat(opencode.session.active(), {
           until: (active) => Object.keys(active).length === 0,
           schedule: Schedule.spaced(500),
@@ -476,13 +487,13 @@ export default defineScript({
         if (final.roots.length > 0) yield* verify(final, "terminal")
       }).pipe(
         Effect.tapCause(() =>
-          saveFailure({ ui, artifacts, evidence }, { seed, steps, phase: "terminal-verify", state: final }),
+          saveFailure({ ui: ui as unknown as TerminalUi, artifacts, evidence }, { seed, steps, phase: "terminal-verify", state: final }),
         ),
       )
 
       console.log(JSON.stringify({ seed, steps, verdict: "pass", coverage: final.coverage }))
     }),
-})
+)
 
 class StaleRunningError extends Error {
   constructor(readonly details: Record<string, unknown>) {

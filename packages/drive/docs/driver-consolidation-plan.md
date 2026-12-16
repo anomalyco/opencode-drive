@@ -2,115 +2,163 @@
 
 ## Goal
 
-Make the Effect-native driver the single owner of OpenCode Drive lifecycle behavior. Make `defineScript` Effect-only alongside ordinary Effect programs, add deterministic OpenCode TUI configuration, return structured run evidence with validated path types, and replace protocol-skew timeouts with explicit compatibility negotiation.
+Make one Effect-native runtime the single owner of OpenCode Drive lifecycle
+behavior: script-only CLI, contiguous project configuration, structured run
+evidence, protocol negotiation, Tear-style hosts with one raw `act`, and a
+default `replay-v1` recorder. The legacy live CLI and `defineScript` are
+removed; the end state is documented in
+[OpenCode Driver API](./open-code-driver-api.md) and
+[OpenCode Driver Architecture](./open-code-driver-architecture.md).
 
 ## Status
 
-Phases 0 through 5 are complete. The consolidated Effect lifecycle, typed OpenCode SDK, structured run reports, and negotiated simulation compatibility shipped by `opencode-drive@1.0.0`; runtime tool controls and run-scoped media followed in `1.1.0` and `1.2.0`. The active work is the provider-neutral tool lifecycle and semantic UI snapshot protocol described under Follow-Ups.
+Completed:
+
+- **Consolidation (v1)**: one scoped Effect lifecycle, typed OpenCode SDK,
+  structured reports, and negotiated simulation compatibility.
+- **Tools and semantic UI (v1.x)**: provider-neutral tool lifecycle and
+  semantic UI snapshots.
+- **Script-only CLI (v3 wave 1)**: only `run`, `check`, and `script init`;
+  no live instances, daemon, control socket, global registry, or
+  `--command.*` flags. The per-run manifest and isolation environment stay.
+- **Hosts and `act` (v3 wave 2)**: `tui()`, `gui()`, `llm()`, `tool()`;
+  typed `act`; environment lifecycle and network operations; LLM call ids on
+  arrival and background answer recording; one coordinated tool controller and
+  producer batch; `gui()` host isolation for Rune.
+- **Replay recording (v3 wave 3)**: `replay-v1` schema, masked screen hash,
+  content-addressed store, and `ReplayRecorder` enabled by default for hosts
+  runs; `RunReport.replay`.
+- **Legacy API removal (v3)**: `defineScript`, the primary-TUI driver
+  capabilities, Electron Playwright desktop, live CLI, and remaining
+  stopgap options are removed. Scripts declare hosts and use `act`.
 
 ## Invariants
 
-- `OpenCodeDriver.use` is the default safe lifecycle boundary.
-- `defineScript` has no Promise API or compatibility shim: `setup` and `run` return Effects.
-- Script `fs`, `ui`, `llm`, `server`, and `tuis` operations return Effects; `llm.serve` handlers return Streams.
-- Script cancellation is Effect interruption and runs scoped finalizers.
-- Manual scripts retain server kill/relaunch and named multi-TUI behavior.
-- CLI `--command.ui.*` names and payloads remain identical to OpenCode's canonical frontend protocol.
-- OpenCode configuration is expressed through normal `opencode.jsonc` and V2 `cli.json` files, not Drive-specific runtime flags.
-- Backend simulation control remains in programs, not CLI commands.
-- Every process, socket, worker, timeline, and temporary project has one lifecycle owner.
-- Protocol compatibility is reported truthfully; legacy fallback is never described as negotiated compatibility.
-- Filesystem paths crossing public boundaries are schema-validated branded values.
+- `OpenCodeDriver.use({ hosts }, program)` is the default safe lifecycle
+  boundary; `OpenCodeDriver.make({ hosts })` takes the same single options
+  argument, requires a scope, and returns context plus explicit terminal
+  `settle()`.
+- Scripts are Effect-only. `setup`, program, host actions, queries, and
+  settlement return Effects; `llm.serve` handlers return Streams. There is no
+  Promise API, compatibility shim, or `AbortSignal` cancellation convention.
+- `hosts` is declared up front and `act({ host, op, args })` is the one
+  action entry point. `ctx.hosts.<id>` helpers call `act`; queries read
+  state and never mutate; host lifecycle and system conditions change only
+  through the reserved `env` host.
+- Host `act` ops mirror the canonical frontend simulation protocol in
+  `src/client/protocol.ts`; only `submit` and `screenshot` are Drive-local
+  conveniences. Backend LLM, tool, and network control stay in scripts, never
+  CLI command flags.
+- One `llm()` host per run; answers stream outside the foreground act lock;
+  settlement fails on any unanswered normal LLM request.
+- All tool hosts share one pre-project static controller and one dynamic
+  producer batch. Static tool plugin configuration is appended to
+  `config.plugins` after `setup` and before the project is written;
+  settlement fails on unsettled foreground static calls, while detached
+  background shells are excluded and interrupted at shutdown.
+- Client hosts (`tui`, `gui`) are the only lifecycle hosts. `env` `start`
+  accepts manual clients or `"server"`; `env` `stop` accepts open clients or
+  `"server"`. Stopped host recordings remain in `RunReport.recordings`.
+- Every run records `replay-v1` by default; `replay: false` opts out;
+  `RunReport.replay` is schema-validated branded path. Replay finalizes on
+  success, program failure, settlement failure, and startup failure after the
+  recorder exists.
+- Protocol compatibility is reported truthfully; legacy fallback is never
+  described as negotiated compatibility. `UiTimeoutError` is run-fatal even
+  when caught; `UiWaitTimeoutError` is catchable.
+- Every process, socket, host scope, recording timeline, and temporary project
+  has one lifecycle owner. Public filesystem paths are schema-validated branded
+  values.
 
-## Phase 0: Release Correctness (Completed)
+## Completed phases
 
-1. Correct the skill's targeted prune example to use the instance name.
-2. Preserve the final off-grid terminal state in MP4 output and add encoded-output regression coverage.
-3. Add the project MIT license and explicit Bun runtime metadata/documentation.
-4. Publish `0.5.0` only after the consolidation and release validation pass.
+### Phase 0: Release correctness
 
-## Phase 1: Deterministic Configuration (Completed)
+MIT license, Bun runtime metadata, deterministic off-grid terminal frames,
+accurate skill examples, and release validation.
 
-1. Add semantic `OpenCodeConfig` and `OpenCodeTuiConfig` JSON object types.
-2. Add `config` and `tui` to script definitions and driver options.
-3. Expose mutable `config` and `tui` objects to `setup`.
-4. Deep-merge declared configuration over project fixture files, with arrays replacing and setup mutations taking final precedence.
-5. Parse existing JSONC rather than assuming strict JSON.
-6. Write normalized `.opencode/opencode.jsonc` and `.opencode/cli.json` before creating the optional Git baseline.
-7. Verify the same behavior through Effect scripts and the Effect driver.
+### Phase 1: Deterministic configuration
 
-## Phase 2: Effect Program Runner (Completed)
+Semantic `OpenCodeConfig` / `OpenCodeTuiConfig` JSON types, `project` /
+`config` / `tuiConfig` / `setup` options, deep merge over fixture JSONC,
+normalized `.opencode/opencode.jsonc` and `.opencode/cli.json`, optional Git
+baseline with fixed identity and timestamp.
 
-1. Add `opencode-drive run <module>`.
-2. Require a default-exported, fully provided `Effect` value.
-3. Typecheck a generated contract entrypoint before importing the program.
-4. Execute the program in the CLI's existing Effect runtime, without a nested runtime or detached owner.
-5. Reject command flags and arguments after `--`.
-6. Make the Effect runner the README quick start.
-7. Document minimal, multi-TUI, recording, settlement-failure, and `use` versus `make` examples.
+### Phase 2: Effect program runner
 
-## Phase 3: One Lifecycle Engine (Completed)
+`opencode-drive run <module>` type-checks a default-exported, fully provided
+Effect module before importing it, bundles local imports, runs in an isolated
+Bun process, and rejects command flags and arguments after `--`.
 
-1. Make LLM response state independent of one backend connection and attach it per server generation.
-2. Introduce an Effect-native server-generation controller over one prepared `OpenCodeInstance`.
-3. Add Effect-native named TUI creation, name release, unexpected-exit observation, and relaunch.
-4. Reuse the Effect UI implementation directly for `defineScript`, including effectful polling and predicates.
-5. Add an internal driver constructor over an already prepared instance.
-6. Route `defineScript` backend, UI polling, LLM routing, recording finalization, and TUI ownership through the shared Effect services.
-7. Delete duplicated lifecycle implementations only after all characterization tests pass.
-8. Replace interruption-sensitive cached terminal operations with shared independently owned settlement effects.
+### Phase 3: One lifecycle engine
 
-## Phase 4: Structured Run Evidence (Completed)
+Server-generation controller, Effect UI implementation with effectful polling,
+named TUI supervision without duplication, shared settlement and recording
+finalization.
 
-1. Add a schema-validated `AbsolutePath` branded type.
-2. Add a compact `RunReport` containing the artifact root, retention, recordings, and endpoint compatibility.
-3. Return reports from safe library settlement without changing ordinary CLI stdout.
-4. Publish recordings atomically through temporary files and rename on success.
+### Phase 4: Structured run evidence
 
-## Phase 5: Protocol Compatibility (Completed)
+Branded `AbsolutePath` schema, `RunReport` with artifacts, retention,
+recordings, and compatibility; schema decode helpers; atomic reporting.
 
-1. Add canonical `simulation.handshake` schemas and capability identifiers to OpenCode.
-2. Implement the handshake on UI and backend endpoints.
-3. Mirror the exact canonical protocol in Drive.
-4. Negotiate endpoint role, protocol version, OpenCode version, and required/optional capabilities before exposing operations.
-5. Support `required`, `preferred`, and explicit legacy compatibility policies.
-6. Fail locally with typed compatibility errors rather than timing out on unsupported operations.
-7. Include negotiated or legacy compatibility records in `RunReport`.
+### Phase 5: Protocol compatibility
 
-## Follow-Ups
+Canonical `simulation.handshake` schemas and capabilities, negotiated role /
+version / required capabilities, `preferred` and `required` policies, explicit
+legacy fallback records.
 
-### Typed OpenCode SDK
+### Phase 6: Script-only CLI
 
-Completed. The driver exposes its generated client as `opencode`, keeps registration credentials internal, and documents that the bundled SDK may differ from arbitrary OpenCode command and development targets.
+Removed live `start`, `send --command.ui.*`, `stop`, `list`, `dir`,
+`init`, `restart`, `prune`, live recording flags, daemon, control socket, and
+global registry. Kept `run`, `check`, `script init`, per-run manifest,
+isolation env, and managed-service discovery for scripted processes.
+`--dev`/`--gui` CLI flags were dropped: the target comes from script options.
 
-### Tool Lifecycle Simulation
+### Phase 7: Hosts and `act`
 
-Extend the canonical OpenCode simulation protocol to model delayed tool completion, structured success, failure, cancellation, concurrency, and partial input. Expose this only through programs, never through convenience CLI command flags.
+`src/host/`: host types and `makeAct`, environment controller, `tui()`,
+`gui()`, `llm()`, `tool()` builders, typed helpers/queries, lifecycle ops
+`start`/`stop`/`restart`, chaos ops `network`/`cut`/`heal`, background
+answer recording, tool handle callbacks, per-host Rune isolation. Replaced
+`defineScript`, primary/extra TUI capabilities, static/dynamic tool controls,
+Electron desktop, and manual/gui-rune launch modes.
 
-Drive's plugin-backed runtime controls now cover the supported `shell`,
-`webfetch`, and `websearch` adapters. This follow-up remains about canonical,
-provider-neutral simulation for arbitrary tools rather than expanding those
-Drive-owned adapters.
+### Phase 8: Replay recording in `act`
 
-### Semantic UI Snapshot
+`src/replay/`: `replay-v1` schema, masked terminal screen hash and image hash,
+content-addressed store, and `ReplayRecorder`. Default on; records foreground
+acts, reserved/completed LLM and tool background steps, boot and per-host
+observations, waits/settled flags, failures/outcome, and `failedStep`.
+Reported via `RunReport.replay`.
 
-Add roles, labels, stable identity, selected/expanded/disabled state, and hierarchy to the canonical OpenCode frontend protocol. Drive should consume those semantics instead of deriving them from terminal text.
+## Follow-ups
 
-## Verification Gates
+- Replay tree viewer page consuming `*/replay/replay.json` with `buildTree`
+  dedupe, divergence badges, and side-by-side host panels.
+- Optional in-app protocol capability `ui.step` (apply, wait for app idle,
+  return frame and state hash) to remove the post-action capture race; same
+  format.
+- Tear converter / `driveHost(...)` adapter so Tear tests can reuse a Drive
+  host set and Drive replays can join a Tear tree.
+- Declarative replay scripts (`choose`, `opencode-drive replay`) and app data
+  model `stateHash` for cross-path state links.
 
-- Focused unit and integration tests at each phase.
-- `bun run check` after each public type or CLI boundary change.
-- `bun run test` before each phase commit.
-- Real OpenCode v2 capture/configuration smoke test when `OPENCODE_V2_SOURCE` is available.
-- Packed-artifact inspection and clean Bun consumer validation before publication.
-- Fresh-session skill verification locally, on kitbox, and on the Anomaly agent box.
+## Verification gates
 
-## Explicit Non-Goals
+- `bun run check` in `packages/drive` after public type or CLI changes.
+- Focused Effect tests with `@effect/vitest` and Drive's fake OpenCode
+  endpoint for host/runtime/replay changes; targeted CLI tests for CLI changes.
+- `bun run release:validate` and packed-artifact inspection before
+  publication.
+- Real OpenCode v2 smoke tests when a checkout is available.
 
+## Explicit non-goals
+
+- Live interactive CLI control of persistent instances.
 - Generic terminal automation.
 - Noncanonical CLI protocol aliases.
-- Backend LLM or tool lifecycle control through shell flags.
-- Public raw process, socket, scope, port, registry, or launch-descriptor control.
-- Speculative transport/provider plugin systems.
+- Backend LLM, tool, or network control through shell flags.
+- Public raw process, socket, scope, port, or launch-descriptor control.
 - Automatic retries of state-changing UI operations.
 - Campaign or cloud orchestration before the single-run engine is stable.

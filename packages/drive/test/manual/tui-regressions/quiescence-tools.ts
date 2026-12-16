@@ -1,4 +1,5 @@
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tool, tui } from "../../../src/index.js"
+import type { TerminalUi } from "../../../src/index.js"
 import { Effect, Stream } from "effect"
 import { settled } from "./support.js"
 
@@ -7,17 +8,23 @@ import { settled } from "./support.js"
 // must stop. Covers escape-interrupt during tool execution and a connection
 // kill under a running tool followed by settlement and continuation.
 //
-//   bun run --cwd packages/drive drive start --name tui-quiescence-tools \
-//     --script test/manual/tui-regressions/quiescence-tools.ts \
-//     --dev "$OPENCODE_DEV"
+//   bun run --cwd packages/drive drive run test/manual/tui-regressions/quiescence-tools.ts
 
-export default defineScript({
-  network: true,
-  tools: ["shell"],
-  llm: { settlementTimeout: 180_000 },
-
-  run: ({ ui, llm, network, tools, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    network: true,
+    hosts: {
+      tui: tui(),
+      llm: llm({ settlementTimeout: 180_000 }),
+      shell: tool("shell"),
+    },
+  },
+  ({ hosts, act, opencode }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui
+      const llm = hosts.llm
+      const shells = hosts.shell
       const markers: Array<string> = []
       const toolCalled = new Set<string>()
       yield* llm.serve((request) => {
@@ -48,7 +55,6 @@ export default defineScript({
         return Stream.make(Llm.text(`${marker}_DONE`))
       })
 
-      const shells = yield* tools.control("shell")
       const failures: Array<string> = []
       const dumpProjection = (scenario: string) =>
         Effect.gen(function* () {
@@ -79,7 +85,7 @@ export default defineScript({
         }).pipe(Effect.ignore)
       const requireQuiescence = (scenario: string) =>
         Effect.gen(function* () {
-          const report = yield* settled(ui)
+          const report = yield* settled(ui as unknown as TerminalUi)
           console.error(JSON.stringify({ scenario, quiescent: report.stable, ...report }))
           yield* dumpProjection(scenario)
           if (report.stable) return
@@ -92,13 +98,13 @@ export default defineScript({
       markers.push("T0X")
       yield* ui.submit("T0X hold a shell open")
       const held = yield* shells.take("call_T0X")
-      yield* held.progress("tool running, indicator alive\n")
+      yield* shells.progress(held.id, "tool running, indicator alive\n")
       yield* Effect.sleep(800)
       // Interrupt is armed on the first escape and fired on the second (within 5s).
       yield* ui.press("escape")
       yield* Effect.sleep(200)
       yield* ui.press("escape")
-      yield* held.awaitInterrupted()
+      yield* held.awaitCancelled()
       yield* ui.waitFor((state) => state.focused.editor, { timeout: 15_000 })
       yield* requireQuiescence("tool-escape-interrupt")
 
@@ -107,10 +113,10 @@ export default defineScript({
       markers.push("T1X")
       yield* ui.submit("T1X survive a connection kill")
       const survivor = yield* shells.take("call_T1X")
-      yield* survivor.progress("still running through the kill\n")
-      yield* network.killConnections()
+      yield* shells.progress(survivor.id, "still running through the kill\n")
+      yield* act({ host: "env", op: "cut" })
       yield* Effect.sleep(2_000)
-      yield* survivor.succeed({ output: "survived\n", exit: 0 })
+      yield* shells.succeed(survivor.id, { output: "survived\n", exit: 0 })
       yield* ui.waitFor("T1X_DONE", { timeout: 60_000 })
       yield* requireQuiescence("tool-kill-reconnect")
 
@@ -118,4 +124,4 @@ export default defineScript({
       if (failures.length > 0)
         return yield* Effect.fail(new Error(`UI failed to settle after: ${failures.join(", ")}`))
     }),
-})
+)

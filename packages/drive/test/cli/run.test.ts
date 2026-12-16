@@ -44,12 +44,14 @@ describe("opencode-drive run", () => {
     )
 
     const child = spawn(["run", program])
-    const [status, stdout] = await Promise.all([
+    const [status, stdout, stderr] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
     ])
     expect(status).toBe(1)
-    expect(stdout).toContain("not assignable")
+    expect(stderr).toContain("not assignable")
+    expect(stdout).not.toContain("not assignable")
     expect(await Bun.file(marker).exists()).toBe(false)
     expect(await Bun.file(join(root, "node_modules")).exists()).toBe(false)
   }, 30_000)

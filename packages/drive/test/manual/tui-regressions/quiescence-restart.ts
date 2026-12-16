@@ -1,4 +1,5 @@
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { TerminalUi } from "../../../src/index.js"
 import { Config, Effect, Stream } from "effect"
 import { settled } from "./support.js"
 
@@ -9,17 +10,21 @@ import { settled } from "./support.js"
 // spinner or busy indicator after restart is the bug this hunts.
 //
 //   OPENCODE_DRIVE_DB=quiescence.sqlite \
-//     bun run --cwd packages/drive drive start --name tui-quiescence-restart \
-//     --script test/manual/tui-regressions/quiescence-restart.ts \
-//     --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/quiescence-restart.ts
 
-export default defineScript({
-  launch: "manual",
-  llm: { settlementTimeout: 180_000 },
-
-  run: ({ server, tuis, llm }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    hosts: {
+      tui: tui({ open: "manual" }),
+      llm: llm({ settlementTimeout: 180_000 }),
+    },
+  },
+  ({ hosts, act }) =>
     Effect.gen(function* () {
       yield* Config.String("OPENCODE_DRIVE_DB")
+      const ui = hosts.tui
+      const llm = hosts.llm
       const markers: Array<string> = []
       yield* llm.serve((request) => {
         const body = JSON.stringify(request.body)
@@ -43,14 +48,12 @@ export default defineScript({
         )
       })
 
-      yield* server.launch()
-      const tui = yield* tuis.launch("quiescence-restart")
-      const ui = tui.ui
+      yield* act({ host: "env", op: "start", args: { host: "tui" } })
 
       const failures: Array<string> = []
       const requireQuiescence = (scenario: string) =>
         Effect.gen(function* () {
-          const report = yield* settled(ui, { deadlineMs: 20_000 })
+          const report = yield* settled(ui as unknown as TerminalUi, { deadlineMs: 20_000 })
           console.error(JSON.stringify({ scenario, quiescent: report.stable, ...report }))
           if (report.stable) return
           failures.push(scenario)
@@ -68,9 +71,9 @@ export default defineScript({
       yield* ui.submit("M1X stream into the restart")
       yield* ui.waitFor("M1X_WORKING", { timeout: 30_000 })
       console.error("probe: killing server mid-stream")
-      yield* server.kill()
+      yield* act({ host: "env", op: "stop", args: { host: "server" } })
       console.error("probe: relaunching server")
-      yield* server.launch()
+      yield* act({ host: "env", op: "start", args: { host: "server" } })
       console.error("probe: relaunched, waiting for transcript")
       yield* ui.waitFor("M0X_DONE", { timeout: 60_000 })
       yield* requireQuiescence("restart-mid-stream")
@@ -86,4 +89,4 @@ export default defineScript({
       if (failures.length > 0)
         return yield* Effect.fail(new Error(`UI failed to settle after: ${failures.join(", ")}`))
     }),
-})
+)

@@ -11,17 +11,14 @@ const bunTypesRoot = dirname(requireFromDrive.resolve("@types/bun/package.json")
 const requireFromBunTypes = createRequire(join(bunTypesRoot, "package.json"))
 const bunRuntimeTypesRoot = dirname(requireFromBunTypes.resolve("bun-types/package.json"))
 
-type Contract = "script" | "module"
-
 /**
- * Prepares a module that default-exports either a fully provided Effect
- * program or a defineScript definition, type-checking both contracts before
- * importing it.
+ * Prepares an OpenCode Drive program (a default-exported, fully provided
+ * Effect) for the runner, type-checking its contract before importing it.
  */
 export async function prepareModule(artifacts: string, script: string) {
-  const source = await resolveSource(script, "program")
+  const source = await resolveSource(script)
   const root = await prepareRuntimeRoot(artifacts)
-  await typecheck(root, source, "module")
+  await typecheck(root, source)
   const program = await compileScript(root, source)
   const runner = join(root, "program-runner.ts")
   const runModule = pathToFileURL(join(packageRoot, "src", "cli", "script.ts")).href
@@ -38,14 +35,14 @@ export async function prepareModule(artifacts: string, script: string) {
 }
 
 export async function checkScript(artifacts: string, script: string) {
-  const source = await resolveSource(script, "script")
+  const source = await resolveSource(script)
   const root = await prepareRuntimeRoot(artifacts)
-  await typecheck(root, source, "script")
+  await typecheck(root, source)
 }
 
-async function resolveSource(script: string, contract: "program" | "script") {
+async function resolveSource(script: string) {
   const source = resolve(script)
-  if (!(await Bun.file(source).exists())) throw new Error(`${contract} not found: ${source}`)
+  if (!(await Bun.file(source).exists())) throw new Error(`program not found: ${source}`)
   return source
 }
 
@@ -70,28 +67,18 @@ async function compileScript(root: string, source: string) {
   return file
 }
 
-async function typecheck(root: string, source: string, contract: Contract) {
-  const contractFile = join(root, `${contract}-contract.ts`)
-  const tsconfig = join(root, `${contract}-tsconfig.json`)
+async function typecheck(root: string, source: string) {
+  const contractFile = join(root, "program-contract.ts")
+  const tsconfig = join(root, "program-tsconfig.json")
   await Bun.write(
     contractFile,
-    contract === "module"
-      ? [
-          'import type * as Effect from "effect/Effect"',
-          'import type { ScriptDefinition } from "opencode-drive/script"',
-          `import program from ${JSON.stringify(source)}`,
-          "type ModuleValue = Effect.Effect<unknown, unknown, never> | ScriptDefinition",
-          "const checked: ModuleValue = program",
-          "void checked",
-          "",
-        ].join("\n")
-      : [
-          'import type { ScriptDefinition } from "opencode-drive/script"',
-          `import script from ${JSON.stringify(source)}`,
-          "const checked: ScriptDefinition = script",
-          "void checked",
-          "",
-        ].join("\n"),
+    [
+      'import type * as Effect from "effect/Effect"',
+      `import program from ${JSON.stringify(source)}`,
+      "const checked: Effect.Effect<unknown, unknown, never> = program",
+      "void checked",
+      "",
+    ].join("\n"),
   )
   await Bun.write(
     tsconfig,
@@ -125,27 +112,26 @@ async function typecheck(root: string, source: string, contract: Contract) {
       2,
     )}\n`,
   )
-  const capture = contract === "script"
   const child = Bun.spawn(
     [process.execPath, join(compilerRoot, "lib", "tsgo.js"), "-p", tsconfig],
     {
       cwd: root,
       stdin: "ignore",
-      stdout: capture ? "pipe" : "inherit",
-      stderr: capture ? "pipe" : "inherit",
+      stdout: "pipe",
+      stderr: "pipe",
     },
   )
   const [status, stdout, stderr] = await Promise.all([
     child.exited,
-    capture ? new Response(child.stdout).text() : "",
-    capture ? new Response(child.stderr).text() : "",
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
   ])
   if (status === 0) return
   const diagnostics = [stdout, stderr]
     .map((value) => value.trim())
     .filter(Boolean)
     .join("\n")
-  throw new Error(diagnostics || `${contract} type check failed with status ${status}`)
+  throw new Error(diagnostics || `program type check failed with status ${status}`)
 }
 
 async function prepareRuntimeRoot(artifacts: string) {

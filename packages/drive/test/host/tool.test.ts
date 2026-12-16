@@ -901,6 +901,63 @@ describe("tool hosts", () => {
     }),
   )
 
+  it.live("settles when a detached background shell is still running", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      let interrupted = false
+      const report = yield* OpenCodeDriver.useReport(
+        {
+          hosts: {
+            shell: tool("shell", {
+              handle: () =>
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(started, undefined)
+                  return yield* Effect.never
+                }).pipe(
+                  Effect.onInterrupt(() =>
+                    Effect.sync(() => {
+                      interrupted = true
+                    }),
+                  ),
+                ),
+            }),
+          },
+          opencode: { command: quietFakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            const config = yield* readConfig(ctx.directory)
+            const plugin = config.plugins[0]!.options
+            expect(yield* invokeStatic(plugin, "shell", {
+              input: { command: "sleep 100", background: true },
+              callID: "call_background",
+            })).toEqual([
+              {
+                type: "success",
+                result: {
+                  output: "The command was moved to the background.",
+                  shellID: "call_background",
+                  status: "running",
+                },
+              },
+            ])
+            yield* awaitDeferred(
+              started,
+              "background shell handle did not start",
+            )
+          }),
+      )
+      expect(report.report.artifacts).toBeTruthy()
+      expect(interrupted).toBe(true)
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: 10_000,
+        orElse: () =>
+          Effect.die(new Error("background shell settlement timed out")),
+      }),
+    ),
+  )
+
   it.live("runs tool settlement when base settlement fails", () =>
     Effect.gen(function* () {
       const result = yield* Effect.exit(

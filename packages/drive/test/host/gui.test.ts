@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
@@ -133,6 +133,8 @@ describe("gui host", () => {
                 desktop: gui({
                   binary,
                   env: { FAKE_RUNE_MARK: "auto" },
+                  scale: 1,
+                  theme: "light",
                 }),
               },
               recorder: captured.recorder,
@@ -146,8 +148,25 @@ describe("gui host", () => {
                 expect(registered?.host).toEqual({
                   kind: "opencode-desktop",
                   surface: "image",
-                  meta: { viewport: { width: 1280, height: 800 } },
+                  meta: {
+                    viewport: { width: 1280, height: 800 },
+                    scale: 1,
+                    theme: "light",
+                  },
                 })
+                const manifestDir = join(
+                  ctx.artifacts,
+                  "hosts",
+                  "desktop",
+                  "drive",
+                )
+                const [manifestName] = yield* Effect.promise(() =>
+                  readdir(manifestDir),
+                )
+                const manifest = yield* Effect.promise(() =>
+                  Bun.file(join(manifestDir, manifestName!)).json(),
+                )
+                expect(manifest.display).toEqual({ scale: 1, theme: "light" })
                 expect(registered?.observe).toBeDefined()
                 const observation = yield* registered!.observe!
                 expect(observation.kind).toBe("image")
@@ -413,6 +432,111 @@ describe("gui host", () => {
     20_000,
   )
 
+  it.effect("reports viewport, scale and theme metadata with Rune defaults", () =>
+    Effect.sync(() => {
+      expect(gui().meta).toEqual({
+        viewport: { width: 1280, height: 800 },
+        scale: 2,
+        theme: "dark",
+      })
+      expect(
+        gui({
+          viewport: { width: 1024, height: 640 },
+          scale: 1,
+          theme: "light",
+        }).meta,
+      ).toEqual({
+        viewport: { width: 1024, height: 640 },
+        scale: 1,
+        theme: "light",
+      })
+    }),
+  )
+
+  it.effect(
+    "forwards focus and click objects and resolves numeric targets from one state read",
+    () =>
+      Effect.gen(function* () {
+        const host = gui()
+        const calls: Array<string> = []
+        const element = {
+          id: "prompt",
+          num: 1,
+          x: 0,
+          y: 0,
+          width: 10,
+          height: 10,
+        } as unknown as Frontend.Element
+        const node = {
+          id: "prompt",
+          role: "textbox",
+          element: 1,
+        } as unknown as Frontend.SemanticNode
+        let stateReads = 0
+        const instance = {
+          hostId: "desktop",
+          ui: {
+            state: () => {
+              stateReads += 1
+              return Effect.succeed({ focused: {}, elements: [element] })
+            },
+            focus: (target: Frontend.Element) => {
+              calls.push(`focus ${target.num}`)
+              return Effect.void
+            },
+            click: (
+              target: Frontend.Element | Frontend.SemanticNode,
+              position?: { readonly x: number; readonly y: number },
+            ) => {
+              const num = "element" in target ? target.element : target.num
+              calls.push(
+                `click ${num} ${position === undefined ? "" : `${position.x},${position.y}`}`,
+              )
+              return Effect.void
+            },
+          },
+        } as unknown as GuiInstance
+
+        yield* host.act(instance, "focus", { target: element })
+        yield* host.act(instance, "click", { target: element })
+        yield* host.act(instance, "click", {
+          target: node,
+          position: { x: 5, y: 6 },
+        })
+        yield* host.act(instance, "focus", { target: 1 })
+        yield* host.act(instance, "click", {
+          target: 1,
+          position: { x: 2, y: 3 },
+        })
+        expect(calls).toEqual([
+          "focus 1",
+          "click 1 ",
+          "click 1 5,6",
+          "focus 1",
+          "click 1 2,3",
+        ])
+        expect(stateReads).toBe(2)
+
+        const missingFocus = yield* host
+          .act(instance, "focus", { target: 2 })
+          .pipe(Effect.flip)
+        expect(missingFocus).toMatchObject({
+          _tag: "UiWaitTimeoutError",
+          operation: "focus",
+          milliseconds: 0,
+          message: "ui.focus target 2 is not in the current UI state",
+        })
+        const missingClick = yield* host
+          .act(instance, "click", { target: 2 })
+          .pipe(Effect.flip)
+        expect(missingClick).toMatchObject({
+          _tag: "UiWaitTimeoutError",
+          operation: "click",
+          milliseconds: 0,
+        })
+      }),
+  )
+
   it.live(
     "observe() includes snapshot when available, omits it when unsupported, and propagates UiTimeoutError",
     () =>
@@ -514,9 +638,7 @@ describe("gui host", () => {
             host: "desktop",
             reason: "start-failed",
           })
-          expect(failure.message).toContain(
-            "gui-rune needs rune.binary, rune.checkout, or rune.dev",
-          )
+          expect(failure.message).toContain("gui() requires binary or checkout")
         }),
       ),
     30_000,

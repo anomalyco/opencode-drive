@@ -1,12 +1,21 @@
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui } from "../../../src/index.js"
 import { Effect } from "effect"
 
 const prompt = "submitted-message-must-render-before-the-model-responds"
 const response = "delayed-model-response-arrived"
 
-export default defineScript({
-  run: ({ ui, llm }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    hosts: {
+      tui: tui(),
+      llm: llm(),
+    },
+  },
+  ({ hosts }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui
+      const llm = hosts.llm
       yield* llm.queue(Llm.pause(1_000), Llm.text(response))
       const started = performance.now()
       yield* ui.submit(prompt)
@@ -31,4 +40,4 @@ export default defineScript({
 
       console.log(JSON.stringify({ submittedIn }))
     }),
-})
+)

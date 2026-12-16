@@ -1,13 +1,19 @@
-import { defineScript, Llm } from "opencode-drive"
+import { OpenCodeDriver, Llm, llm, tui } from "opencode-drive"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 
-export default defineScript({
-  run: ({ ui, llm }) =>
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      tui: tui(),
+      llm: llm(),
+    },
+  },
+  ({ hosts }) =>
     Effect.gen(function* () {
-      yield* llm.serve(() => Stream.make(Llm.finish("stop")))
+      yield* hosts.llm.serve(() => Stream.make(Llm.finish("stop")))
       const appeared = yield* Effect.matchEffect(
-        ui.waitFor("this text never appears", { timeout: 50 }),
+        hosts.tui.waitFor("this text never appears", { timeout: 50 }),
         {
           onFailure: (error) => Effect.succeed(error._tag),
           onSuccess: () => Effect.succeed("matched"),
@@ -15,4 +21,4 @@ export default defineScript({
       )
       console.log(`caught wait timeout: ${appeared}`)
     }),
-})
+)

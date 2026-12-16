@@ -25,8 +25,7 @@
     "./frame": "./src/frame/index.ts",
     "./llm": "./src/llm/index.ts",
     "./recording": "./src/recording/index.ts",
-    "./replay": "./src/replay/index.ts",
-    "./script": "./src/script/index.ts"
+    "./replay": "./src/replay/index.ts"
   },
   "files": [
     "assets/fonts",
@@ -35,6 +34,7 @@
     "src/cli",
     "src/client",
     "src/driver",
+    "src/errors.ts",
     "src/frame",
     "src/host",
     "src/instance",
@@ -58,7 +58,7 @@
     "test:cli": "bun test test/cli/integration.test.ts",
     "typecheck": "tsgo --noEmit",
     "check": "bun run lint && bun run typecheck",
-    "release:validate": "bun run check && bun run test && bun pm pack --dry-run"
+    "release:validate": "bun run check && bun run test && bun pm pack --dry-run && bun run scripts/verify-pack.ts"
   },
   "dependencies": {
     "@effect/platform-node": "4.0.1",

@@ -1,8 +1,14 @@
-import { defineScript } from "opencode-drive"
+import { OpenCodeDriver, tui } from "opencode-drive"
 import * as Effect from "effect/Effect"
 
-export default defineScript({
-  run: () =>
+export default OpenCodeDriver.use(
+  {
+    keepArtifacts: true,
+    hosts: {
+      tui: tui(),
+    },
+  },
+  () =>
     Effect.gen(function* () {
       Bun.serve({
         hostname: "127.0.0.1",
@@ -11,4 +17,4 @@ export default defineScript({
       })
       yield* Effect.fail(new Error("script crashed"))
     }),
-})
+)

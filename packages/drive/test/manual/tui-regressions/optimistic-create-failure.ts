@@ -1,4 +1,5 @@
-import { defineScript } from "../../../src/index.js"
+import { OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 import { Effect } from "effect"
 import { serveMarkers } from "./support.js"
 
@@ -7,21 +8,26 @@ import { serveMarkers } from "./support.js"
 // unwind: error toast, back to the home screen, draft restored into the
 // composer. Nothing may be silently lost and no phantom session may linger.
 //
-//   bun run --cwd packages/drive drive start --name tui-optimistic-create-failure \
-//     --script test/manual/tui-regressions/optimistic-create-failure.ts \
-//     --dev "$OPENCODE_DEV"
+//   bun run --cwd packages/drive drive run test/manual/tui-regressions/optimistic-create-failure.ts
 
 const HOME_LOGO = "█▀▀█ █▀▀█ █▀▀█"
 
 const frameText = (frame: { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }) =>
   frame.lines.map((line) => line.spans.map((span) => span.text).join("")).join("\n")
 
-export default defineScript({
-  network: true,
-  llm: { settlementTimeout: 120_000 },
-
-  run: ({ ui, llm, network, opencode }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    network: true,
+    hosts: {
+      tui: tui(),
+      llm: llm({ settlementTimeout: 120_000 }),
+    },
+  },
+  ({ act, hosts, opencode }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui
+      const llm = hosts.llm as unknown as LlmControl
       const model = yield* serveMarkers(llm, { title: "Optimistic create failure probe" })
       model.track("FIRST")
 
@@ -30,8 +36,8 @@ export default defineScript({
 
       // Kill the connection pool and refuse replacements: the create POST
       // must fail outright instead of hanging.
-      yield* network.set({ refuseNew: true })
-      yield* network.killConnections()
+      yield* act({ host: "env", op: "network", args: { refuseNew: true } })
+      yield* act({ host: "env", op: "cut" })
       yield* ui.submit("FIRST probe")
 
       // Expect the unwind: home screen back with the draft in the composer.
@@ -54,7 +60,7 @@ export default defineScript({
       // tab survived the unwind (the tab strip must be empty again; a closed
       // tab resurrected by a late lock-serialized registration write shows up
       // as a lingering "New session" strip).
-      yield* network.clear()
+      yield* act({ host: "env", op: "heal" })
       yield* Effect.sleep(2000)
       const sessions = yield* opencode.session.list({ limit: 10, order: "desc" })
       const serverSessions = sessions.data.length
@@ -77,4 +83,4 @@ export default defineScript({
       )
       if (!ok) return yield* Effect.fail(new Error("create failure did not unwind cleanly"))
     }),
-})
+)

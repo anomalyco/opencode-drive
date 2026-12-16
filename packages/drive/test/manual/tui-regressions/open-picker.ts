@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { Effect, Schedule, Stream } from "effect"
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, llm, OpenCodeDriver, tui } from "../../../src/index.js"
+import type { TerminalUi as Ui } from "../../../src/index.js"
 import { appeared, settled } from "./support.js"
 import { saveFailure } from "./state-machine.js"
 
@@ -10,26 +11,32 @@ const scenario = process.env.OPENCODE_DRIVE_OPEN_CASE ?? "cold"
 const cols = Number(process.env.OPENCODE_DRIVE_COLS ?? 100)
 const seed = Number(process.env.OPENCODE_DRIVE_SEED ?? 1)
 
-export default defineScript({
-  launch: "manual",
-  network: true,
-  project: {
-    git: true,
-    files: {
-      "README.md": "# Open picker fixture\n",
-      "archive/README.md": "# Archive fixture\n",
-      "archive/zen/README.md": "# Moved fixture\n",
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    network: true,
+    project: {
+      git: true,
+      files: {
+        "README.md": "# Open picker fixture\n",
+        "archive/README.md": "# Archive fixture\n",
+        "archive/zen/README.md": "# Moved fixture\n",
+      },
+    },
+    config: { autoupdate: false, username: "Drive" },
+    tuiConfig: {
+      session: { new_location: "inherit" },
+      keybinds: { "session.new": "ctrl+n" },
+    },
+    hosts: {
+      picker: tui({ open: "manual", viewport: { cols, rows: 36 } }),
+      llm: llm(),
     },
   },
-  config: { autoupdate: false, username: "Drive" },
-  tuiConfig: {
-    session: { new_location: "inherit" },
-    keybinds: { "session.new": "ctrl+n" },
-  },
-  tui: { viewport: { cols, rows: 36 } },
-  run: ({ server, tuis, network, llm, artifacts }) =>
+  ({ act, hosts, opencode, artifacts }) =>
     Effect.scoped(
       Effect.gen(function* () {
+        const llm = hosts.llm
         assert(["cold", "warm", "dispose", "selection", "deletion", "failure"].includes(scenario))
         yield* Effect.forEach(
           [
@@ -55,7 +62,6 @@ export default defineScript({
               assert.equal(await process.exited, 0, await new Response(process.stderr).text())
             }),
         )
-        const opencode = yield* server.launch()
         const location = yield* opencode.location.get({ location: { directory: `${artifacts}/files` } })
         const archive = yield* opencode.location.get({ location: { directory: `${artifacts}/files/archive` } })
         assert.notEqual(archive.project.id, location.project.id, "archive must be a distinct Git project")
@@ -102,8 +108,8 @@ export default defineScript({
             agent: agent.id,
           })
           .pipe(Effect.map((session) => ({ id: session.id, location: session.location, title: "Atlas parser" })))
-        const observer = yield* tuis.launch("picker")
-        const ui = observer.ui
+        yield* act({ host: "env", op: "start", args: { host: "picker" } })
+        const ui = hosts.picker as unknown as Ui
         const trace: string[] = []
         const checkpoint = (name: string) => {
           trace.push(name)
@@ -223,7 +229,7 @@ export default defineScript({
 
           if (scenario === "cold") {
             checkpoint("cold-open-with-both-reads-blocked")
-            yield* network.set({ blackhole: true })
+            yield* act({ host: "env", op: "network", args: { blackhole: true } })
             yield* open()
             yield* ui.waitFor("Refreshing sessions and")
             assert(yield* absent("No items available"))
@@ -236,7 +242,7 @@ export default defineScript({
             checkpoint("escape-before-heal")
             yield* ui.press("escape")
             yield* composer()
-            yield* network.clear()
+            yield* act({ host: "env", op: "heal" })
             assert(
               !(yield* appeared(ui, "Search sessions and", { timeout: 1_500 })),
               "late response reopened the picker",
@@ -260,7 +266,7 @@ export default defineScript({
             yield* opencode.session.update({ sessionID: newer.id, title: "Atlas barrier" })
             yield* ui.waitFor("Atlas barrier")
             checkpoint("retained-unhydrated-rows-usable-under-blackhole")
-            yield* network.set({ blackhole: true })
+            yield* act({ host: "env", op: "network", args: { blackhole: true } })
             yield* open()
             yield* ui.waitFor(older.title)
             yield* ui.waitFor("Refreshing sessions and")
@@ -283,7 +289,7 @@ export default defineScript({
             yield* ui.waitFor("zen")
             yield* ui.screenshot("warm-moved-location-before-heal")
             checkpoint("heal-then-prove-inherited-location-and-session-identity")
-            yield* network.clear()
+            yield* act({ host: "env", op: "heal" })
             yield* composer()
             yield* ui.waitFor("Simulated Model", { timeout: 15_000 })
             yield* ui.submit(`OPEN_MOVED_NEW_${seed}`)
@@ -309,7 +315,7 @@ export default defineScript({
           if (scenario === "dispose") {
             yield* warm()
             yield* close()
-            yield* network.set({ blackhole: true })
+            yield* act({ host: "env", op: "network", args: { blackhole: true } })
             yield* open()
             yield* ui.waitFor("Refreshing sessions and")
             yield* filter("discarded-query")
@@ -319,7 +325,7 @@ export default defineScript({
             yield* ui.waitFor(older.title)
             yield* filter("Atlas archive")
             yield* opencode.session.update({ sessionID: newer.id, title: "Boreal updated" })
-            yield* network.clear()
+            yield* act({ host: "env", op: "heal" })
             yield* ready()
             assert(yield* absent("discarded-query"))
             assert(yield* absent("Boreal updated"), "disposed refresh reset the new query")
@@ -329,26 +335,26 @@ export default defineScript({
             yield* ui.waitFor("Boreal updated")
             assert(yield* absent(newer.title), "old refresh poisoned the retained snapshot")
             yield* close()
-            yield* network.set({ blackhole: true })
+            yield* act({ host: "env", op: "network", args: { blackhole: true } })
             yield* open()
             yield* ui.waitFor("Boreal updated")
             assert(yield* absent(newer.title))
             yield* ui.screenshot("dispose-retained-latest")
             yield* close()
-            yield* network.clear()
+            yield* act({ host: "env", op: "heal" })
             assert(!(yield* appeared(ui, "Search sessions and", { timeout: 1_500 })))
           }
 
           if (scenario === "selection") {
             yield* warm()
             yield* close()
-            yield* network.set({ blackhole: true })
+            yield* act({ host: "env", op: "network", args: { blackhole: true } })
             yield* open()
             yield* ui.waitFor(older.title)
             yield* ui.arrow("down")
             checkpoint("selected-row-survives-new-recent-row-arrival")
             yield* opencode.session.create({ title: "Boreal newest", location })
-            yield* network.clear()
+            yield* act({ host: "env", op: "heal" })
             yield* ui.waitFor("Boreal newest")
             yield* ready()
             yield* ui.screenshot("selection-refreshed")
@@ -364,7 +370,7 @@ export default defineScript({
             // TUI. The next open cannot use a healthy list to hide a stale cache.
             yield* ui.waitFor(() => absent(older.title))
             yield* close()
-            yield* network.set({ blackhole: true })
+            yield* act({ host: "env", op: "network", args: { blackhole: true } })
             yield* open()
             yield* ui.waitFor(newer.title)
             assert(yield* absent(older.title), "deleted session returned from retained snapshot")
@@ -372,24 +378,24 @@ export default defineScript({
             assert(!sessions.data.some((session) => session.id === older.id))
             yield* ui.screenshot("deletion-blocked")
             yield* ui.enter()
-            yield* network.clear()
+            yield* act({ host: "env", op: "heal" })
             yield* verifyDestination(newer)
           }
 
           if (scenario === "failure") {
             yield* warm()
             yield* close()
-            yield* network.set({ blackhole: true })
+            yield* act({ host: "env", op: "network", args: { blackhole: true } })
             yield* open()
             yield* ui.waitFor("Refreshing sessions and")
             checkpoint("pending-reads-fail-but-retained-rows-remain")
-            yield* network.set({ refuseNew: true })
-            assert((yield* network.killConnections()) > 0)
+            yield* act({ host: "env", op: "network", args: { refuseNew: true } })
+            assert((yield* act({ host: "env", op: "cut" })) > 0)
             yield* ui.waitFor("Could not refresh", { timeout: 5_000 })
             assert(yield* ui.matches(older.title), "refresh failure discarded cached rows")
             assert(yield* ui.matches(newer.title), "refresh failure discarded cached rows")
             yield* ui.screenshot("failure-inline-error")
-            yield* network.clear()
+            yield* act({ host: "env", op: "heal" })
             yield* ui.press("escape")
             checkpoint("healthy-reopen-recovers")
             yield* open()
@@ -417,8 +423,8 @@ export default defineScript({
               Effect.andThen(Effect.failCause(cause)),
             ),
           ),
-          Effect.ensuring(network.clear().pipe(Effect.orDie)),
+          Effect.ensuring(act({ host: "env", op: "heal" }).pipe(Effect.orDie)),
         )
       }),
     ),
-})
+)

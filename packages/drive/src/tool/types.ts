@@ -131,14 +131,6 @@ export type Registration = {
   readonly [Tool in Name]: readonly [name: Tool, handler: HandlerFor<Tool>]
 }[Name]
 
-export interface Registry {
-  handle<Tool extends Name>(name: Tool, handler: HandlerFor<Tool>): void
-}
-
-export type Setup = (tools: Registry) => void
-
-export type Configuration = Setup | typeof Names.Type
-
 export interface ControlledCall<Input, Result> {
   readonly id: string
   readonly input: Input

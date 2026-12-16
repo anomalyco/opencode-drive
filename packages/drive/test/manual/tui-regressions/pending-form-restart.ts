@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { TerminalUi } from "../../../src/index.js"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 import { Effect, Stream } from "effect"
-import { latestSessionId, settled } from "./support.js"
+import { failAfterMarker, latestSessionId, settled } from "./support.js"
 import { saveFailure } from "./state-machine.js"
 
 const question = {
@@ -15,19 +17,28 @@ const question = {
 }
 const recovered = "restart-form-recovery-complete"
 
-export default defineScript({
-  launch: "manual",
-  run: ({ server, tuis, llm, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    hosts: {
+      tui: tui({ open: "manual" }),
+      llm: llm(),
+    },
+  },
+  ({ hosts, act, opencode, artifacts }) =>
     Effect.gen(function* () {
       assert(
         process.env.OPENCODE_DRIVE_DB && process.env.OPENCODE_DRIVE_DB !== ":memory:",
         "pending-form-restart requires OPENCODE_DRIVE_DB for durable recovery",
       )
-      const opencode = yield* server.launch()
-      const tui = yield* tuis.launch("pending-form-restart")
+      yield* act({ host: "env", op: "start", args: { host: "tui" } })
+      const ui = hosts.tui as unknown as TerminalUi
+      const llm = hosts.llm as unknown as LlmControl
+      const guardMarker = process.env.OPENCODE_DRIVE_GUARD_MARKER
+      const served = guardMarker === undefined ? llm : failAfterMarker(llm, guardMarker)
       const trace: string[] = []
       let requests = 0
-      yield* llm.serve((request) => {
+      yield* served.serve((request) => {
         if (JSON.stringify(request.body).includes("title generator")) return Stream.make(Llm.text("Form restart"))
         requests++
         return requests === 1
@@ -47,30 +58,30 @@ export default defineScript({
         console.error(JSON.stringify({ checkpoint: name }))
       }
       yield* Effect.gen(function* () {
-        yield* tui.ui.submit("Ask one runtime question and wait for my answer.")
-        yield* tui.ui.waitFor(question.question, { timeout: 15_000 })
+        yield* ui.submit("Ask one runtime question and wait for my answer.")
+        yield* ui.waitFor(question.question, { timeout: 15_000 })
         const sessionID = yield* latestSessionId(opencode)
         assert.equal((yield* opencode.session.form.list({ sessionID })).length, 1)
         checkpoint("open-form-before-restart")
-        yield* tui.ui.screenshot("pending-form-before-restart")
+        yield* ui.screenshot("pending-form-before-restart")
 
-        yield* server.kill()
-        const resumed = yield* server.launch()
+        yield* act({ host: "env", op: "stop", args: { host: "server" } })
+        yield* act({ host: "env", op: "start", args: { host: "server" } })
         // Form state is process-local; recovery aborts the old tool and makes a new model request.
         checkpoint("serve-durable-recovery")
-        yield* tui.ui.waitFor(recovered, { timeout: 30_000 })
-        yield* resumed.session.wait({ sessionID })
+        yield* ui.waitFor(recovered, { timeout: 30_000 })
+        yield* opencode.session.wait({ sessionID })
         assert.equal(
-          (yield* resumed.session.get({ sessionID })).outcome,
+          (yield* opencode.session.get({ sessionID })).outcome,
           "succeeded",
           "recovery settled without succeeding",
         )
-        assert.equal((yield* resumed.session.form.list({ sessionID })).length, 0, "stale form stayed open")
-        assert(!(yield* tui.ui.matches("Form not found")), "stale form accepted local interaction")
-        yield* tui.ui.waitFor((state) => state.focused.editor, { timeout: 10_000 })
-        assert((yield* settled(tui.ui)).stable, "recovered UI did not settle")
+        assert.equal((yield* opencode.session.form.list({ sessionID })).length, 0, "stale form stayed open")
+        assert(!(yield* ui.matches("Form not found")), "stale form accepted local interaction")
+        yield* ui.waitFor((state) => state.focused.editor, { timeout: 10_000 })
+        assert((yield* settled(ui)).stable, "recovered UI did not settle")
 
-        const messages = (yield* resumed.message.list({ sessionID, limit: 100 })).data
+        const messages = (yield* opencode.message.list({ sessionID, limit: 100 })).data
         assert(
           messages.some(
             (message) =>
@@ -97,13 +108,13 @@ export default defineScript({
         )
         assert.equal(requests, 2, "fixture did not serve exactly the original request and its recovery")
         checkpoint("verified-stale-form-dismissal-and-recovery")
-        yield* tui.ui.screenshot("pending-form-recovered")
+        yield* ui.screenshot("pending-form-recovered")
         console.log(JSON.stringify({ sessionID, requests, trace, passed: true }))
       }).pipe(
         Effect.catchCause((cause) =>
           saveFailure(
             {
-              ui: tui.ui,
+              ui: ui,
               artifacts,
               evidence: () =>
                 latestSessionId(opencode).pipe(
@@ -115,4 +126,4 @@ export default defineScript({
         ),
       )
     }),
-})
+)

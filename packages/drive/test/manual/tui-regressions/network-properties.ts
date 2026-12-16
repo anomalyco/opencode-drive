@@ -1,5 +1,6 @@
-import { defineScript } from "../../../src/index.js"
-import type { OpenCode } from "../../../src/index.js"
+import { llm, OpenCodeDriver, tui } from "../../../src/index.js"
+import type { HostsContext, OpenCode, TerminalUi, TuiHostOptions } from "../../../src/index.js"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 import { Effect, Random } from "effect"
 import { run, saveFailure } from "./state-machine.js"
 import { latestSessionId, pacedReply, serveMarkers } from "./support.js"
@@ -12,9 +13,7 @@ import { latestSessionId, pacedReply, serveMarkers } from "./support.js"
 // the server projection, and the composer to stay actionable.
 //
 //   OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=24 \
-//     bun run --cwd packages/drive drive start --name tui-network-properties \
-//     --script test/manual/tui-regressions/network-properties.ts \
-//     --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/network-properties.ts
 
 const seed = readInteger("OPENCODE_DRIVE_SEED", 1, Number.MAX_SAFE_INTEGER)
 const steps = readInteger("OPENCODE_DRIVE_STEPS", 18, 1_000)
@@ -44,12 +43,21 @@ type SessionID = Effect.Success<
   ReturnType<OpenCode["session"]["list"]>
 >["data"][number]["id"]
 
-export default defineScript({
-  network: true,
-  llm: { settlementTimeout: 120_000 },
+export const createHosts = (viewport?: { readonly cols: number; readonly rows: number }) => {
+  const tuiOptions: TuiHostOptions = viewport === undefined ? {} : { viewport }
+  return {
+    tui: tui(tuiOptions),
+    llm: llm({ settlementTimeout: 120_000 }),
+  }
+}
 
-  run: ({ ui, llm, network, opencode, artifacts }) =>
+export type NetworkPropertiesHosts = ReturnType<typeof createHosts>
+export type NetworkPropertiesContext = HostsContext<NetworkPropertiesHosts, true>
+
+export const runNetworkProperties = ({ act, hosts, opencode, artifacts }: NetworkPropertiesContext) =>
     Effect.gen(function* () {
+      const ui = hosts.tui as unknown as TerminalUi
+      const llm = hosts.llm as unknown as LlmControl
       // Paced replies (~2.5s) let faults land mid-stream; the terminal token
       // only renders once the whole reply arrived.
       const router = yield* serveMarkers(llm, {
@@ -64,7 +72,7 @@ export default defineScript({
       ) {
         // Heal every fault first: convergence is only required of a healthy
         // network, and buffered partition bytes flush on clear.
-        yield* network.clear()
+        yield* act({ host: "env", op: "heal" })
         if (outstanding.length === 0) return
         for (const marker of outstanding) {
           yield* ui.waitFor(`${marker}_DONE`, { timeout: 60_000 })
@@ -157,7 +165,7 @@ export default defineScript({
               Effect.gen(function* () {
                 const ms = yield* Random.nextIntBetween(100, 700)
                 const jitter = yield* Random.nextIntBetween(0, 300)
-                yield* network.set({ latencyMs: ms, jitterMs: jitter })
+                yield* act({ host: "env", op: "network", args: { latencyMs: ms, jitterMs: jitter } })
                 return {
                   ...state,
                   conditions: "latency" as const,
@@ -172,7 +180,7 @@ export default defineScript({
             name: "blackhole-window",
             enabled: (state) => state.submitted > 0 && state.conditions !== "blackhole",
             run: (state) =>
-              network.set({ blackhole: true }).pipe(
+              act({ host: "env", op: "network", args: { blackhole: true } }).pipe(
                 Effect.as({
                   ...state,
                   conditions: "blackhole" as const,
@@ -187,7 +195,7 @@ export default defineScript({
             name: "heal",
             enabled: (state) => state.conditions !== "clear",
             run: (state) =>
-              network.clear().pipe(
+              act({ host: "env", op: "heal" }).pipe(
                 Effect.as({
                   ...state,
                   conditions: "clear" as const,
@@ -203,7 +211,7 @@ export default defineScript({
               Date.now() - state.lastSubmitAt > 3_000 &&
               Date.now() - state.lastHealAt > 2_000,
             run: (state) =>
-              network.killConnections().pipe(
+              act({ host: "env", op: "cut" }).pipe(
                 Effect.as({
                   ...state,
                   coverage: { ...state.coverage, kills: state.coverage.kills + 1 },
@@ -281,8 +289,16 @@ export default defineScript({
           submitted: final.submitted + 1,
         }),
       )
-    }),
-})
+    })
+
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    network: true,
+    hosts: createHosts(),
+  },
+  runNetworkProperties,
+)
 
 function readInteger(name: string, fallback: number, maximum: number) {
   const value = Number(process.env[name])

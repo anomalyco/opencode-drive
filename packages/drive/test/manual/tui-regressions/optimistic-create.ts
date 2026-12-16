@@ -1,4 +1,5 @@
-import { defineScript } from "../../../src/index.js"
+import { OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 import { Effect } from "effect"
 import { admissions, serveMarkers } from "./support.js"
 
@@ -13,20 +14,25 @@ import { admissions, serveMarkers } from "./support.js"
 // before navigating, so with LATENCY_MS on the wire the home screen lingers
 // for at least two round trips and the probe reports REPRO.
 //
-//   bun run --cwd packages/drive drive start --name tui-optimistic-create \
-//     --script test/manual/tui-regressions/optimistic-create.ts \
-//     --dev "$OPENCODE_DEV"
+//   bun run --cwd packages/drive drive run test/manual/tui-regressions/optimistic-create.ts
 
 // A fragment of the ASCII wordmark that exists only on the home screen.
 const HOME_LOGO = "█▀▀█ █▀▀█ █▀▀█"
 const LATENCY_MS = 600
 
-export default defineScript({
-  network: true,
-  llm: { settlementTimeout: 120_000 },
-
-  run: ({ ui, llm, network, opencode }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    network: true,
+    hosts: {
+      tui: tui(),
+      llm: llm({ settlementTimeout: 120_000 }),
+    },
+  },
+  ({ act, hosts, opencode }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui
+      const llm = hosts.llm as unknown as LlmControl
       const model = yield* serveMarkers(llm, { title: "Optimistic create probe" })
       model.track("FIRST")
       model.track("SECOND")
@@ -41,7 +47,7 @@ export default defineScript({
       // Every TUI<->server byte takes LATENCY_MS, so one HTTP round trip
       // costs at least 2x that. The Drive control plane stays clean, so the
       // polling below observes the real screen without added delay.
-      yield* network.set({ latencyMs: LATENCY_MS })
+      yield* act({ host: "env", op: "network", args: { latencyMs: LATENCY_MS } })
       yield* ui.submit("FIRST probe")
       const submittedAt = Date.now()
 
@@ -64,7 +70,7 @@ export default defineScript({
         yield* Effect.sleep(150)
         yield* ui.submit("SECOND probe")
       }
-      yield* network.clear()
+      yield* act({ host: "env", op: "heal" })
 
       // Settle on server ground truth: with steer delivery the FIRST stream
       // may be superseded mid-run, so admissions are the invariant, plus a
@@ -91,4 +97,4 @@ export default defineScript({
       if (admittedFirst !== 1 || admittedSecond !== 1)
         return yield* Effect.fail(new Error("prompt admissions were lost during optimistic create"))
     }),
-})
+)

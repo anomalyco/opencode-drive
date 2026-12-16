@@ -1,4 +1,6 @@
-import { defineScript } from "../../../src/index.js"
+import { OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { TerminalUi as Ui } from "../../../src/index.js"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 import { Effect } from "effect"
 import { admissions, appeared, pacedReply, promptHistory, serveMarkers } from "./support.js"
 
@@ -8,17 +10,22 @@ import { admissions, appeared, pacedReply, promptHistory, serveMarkers } from ".
 // (Result: steers are never dropped on a clean network — the drop needs an
 // in-flight submit POST; see type-during-submit.ts.)
 //
-//   bun run --cwd packages/drive drive start --name tui-steer-enter-drop \
-//     --script test/manual/tui-regressions/steer-enter-drop.ts \
-//     --dev "$OPENCODE_DEV"
+//   bun run --cwd packages/drive drive run test/manual/tui-regressions/steer-enter-drop.ts
 
 const offsets = [0, 300, 700, 1_200, 1_800]
 
-export default defineScript({
-  llm: { settlementTimeout: 180_000 },
-
-  run: ({ ui, llm, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    hosts: {
+      tui: tui(),
+      llm: llm({ settlementTimeout: 180_000 }),
+    },
+  },
+  ({ hosts, opencode, artifacts }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui as unknown as Ui
+      const llm = hosts.llm as unknown as LlmControl
       const model = yield* serveMarkers(llm, {
         title: "Steer drop probe",
         reply: pacedReply,
@@ -69,4 +76,4 @@ export default defineScript({
           ),
         )
     }),
-})
+)

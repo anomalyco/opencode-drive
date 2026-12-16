@@ -1,4 +1,4 @@
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui } from "../../../src/index.js"
 import { Effect, Stream } from "effect"
 
 // Demo recording for the session resize-listener fix: fill the transcript
@@ -8,17 +8,20 @@ import { Effect, Stream } from "effect"
 // at a narrow width. The footer must adapt at every width and the run must
 // emit zero MaxListeners warnings (check the TUI stderr log afterwards).
 //
-//   OPENCODE_DRIVE_MEDIA_DIR=... bun run --cwd packages/drive drive start \
-//     --name tui-resize-storm \
-//     --script test/manual/tui-regressions/resize-storm.ts \
-//     --dev /Users/kit/code/open-source/opencode-tui-fixes
+//   OPENCODE_DRIVE_MEDIA_DIR=... bun run --cwd packages/drive drive run test/manual/tui-regressions/resize-storm.ts
 
-export default defineScript({
-  tui: { recording: true, viewport: { cols: 100, rows: 32 } },
-  llm: { settlementTimeout: 120_000 },
-
-  run: ({ ui, llm }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    hosts: {
+      tui: tui({ recording: true, viewport: { cols: 100, rows: 32 } }),
+      llm: llm({ settlementTimeout: 120_000 }),
+    },
+  },
+  ({ hosts }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui
+      const llm = hosts.llm
       const markers: Array<string> = []
       yield* llm.serve((request) => {
         const body = JSON.stringify(request.body)
@@ -62,4 +65,4 @@ export default defineScript({
       yield* ui.resize({ cols: 100, rows: 32 })
       yield* Effect.sleep(1_000)
     }),
-})
+)

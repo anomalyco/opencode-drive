@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import type { Driver } from "opencode-drive/driver"
+import type { CatalogContext } from "../scenarios/runtime"
 import { defineTaxonomies } from "./dsl"
 import { defineExecutableFlow, executeFlow, FlowStateNotReachedError } from "./flow"
 
@@ -54,7 +54,7 @@ function fixture(trace: Array<string>) {
   )
 }
 
-const driver = undefined as unknown as Driver
+const context = undefined as unknown as CatalogContext
 
 describe("executable catalog flows", () => {
   test("captures every declared checkpoint in program order", async () => {
@@ -64,7 +64,7 @@ describe("executable catalog flows", () => {
 
     await Effect.runPromise(
       executeFlow(flow, {
-        driver,
+        context,
         capture: (state) => Effect.sync(() => captured.push(state.address)),
       }),
     )
@@ -80,7 +80,7 @@ describe("executable catalog flows", () => {
 
     await Effect.runPromise(
       executeFlow(flow, {
-        driver,
+        context,
         through: flow.states[1],
         capture: (state) => Effect.sync(() => captured.push(state.address)),
       }),
@@ -108,7 +108,7 @@ describe("executable catalog flows", () => {
 
     const error = await Effect.runPromise(
       executeFlow(incomplete, {
-        driver,
+        context,
         capture: () => Effect.void,
       }).pipe(Effect.flip),
     )

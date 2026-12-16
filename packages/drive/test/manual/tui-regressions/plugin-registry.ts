@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { Cause, Effect, Stream } from "effect";
-import { defineScript, Llm } from "../../../src/index.js";
+import { Llm, OpenCodeDriver, llm, tui } from "../../../src/index.js";
 
 // Plugins register commands and tools; the probe checks that registry reads served to the
 // frontend and to the model reflect activation, a runtime plugin addition, and a runtime removal
@@ -29,12 +29,21 @@ const plugin = (name: string) => `export default {
 }
 `;
 
-export default defineScript({
-  project: {
-    files: { ".opencode/plugins/alpha/index.ts": plugin("alpha") },
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    project: {
+      files: { ".opencode/plugins/alpha/index.ts": plugin("alpha") },
+    },
+    hosts: {
+      tui: tui(),
+      llm: llm(),
+    },
   },
-  run: ({ ui, llm, opencode, artifacts, fs }) =>
+  ({ hosts, opencode, artifacts, fs }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui;
+      const llm = hosts.llm;
       const location = yield* opencode.location.get({
         location: { directory: `${artifacts}/files` },
       });
@@ -200,4 +209,4 @@ export default defineScript({
         ),
       ),
     ),
-});
+);

@@ -3,12 +3,12 @@ import { mkdir, rename, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import * as Effect from "effect/Effect"
-import { createScriptFileSystem } from "../script/filesystem.js"
+import { createScriptFileSystem } from "./filesystem.js"
 import {
   commitScriptProject,
   hasGitMetadata,
   initializeScriptProject,
-} from "../script/project.js"
+} from "./project.js"
 import type {
   OpenCodeConfig,
   OpenCodeTuiConfig,
@@ -55,7 +55,7 @@ async function nameProject(artifacts: string, name: string) {
   if (source) await rename(from, to)
 }
 
-export async function initializeInstance(name?: string) {
+export async function initializeInstance() {
   const ambient = await ambientConfigSource(artifactDirectory())
   if (ambient)
     throw new Error(
@@ -86,7 +86,6 @@ export async function initializeInstance(name?: string) {
       join(files, "src", "garden.js"),
       "export function greet(name) {\n  return `Hello, ${name}.`\n}\n",
     ),
-    ...(name ? [Bun.write(join(drive, "name"), `${name}\n`)] : []),
   ])
   return artifacts
 }

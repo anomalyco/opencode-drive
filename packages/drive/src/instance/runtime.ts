@@ -13,22 +13,16 @@ import { discoverRegistration } from "./discovery.js"
 import { instanceError, OpenCodeInstanceError } from "./error.js"
 import { makeChaosProxy, type ChaosProxy } from "./proxy.js"
 import { runMediaDirectory } from "./media.js"
-import { prepareInstanceProject, projectDirectory } from "./instance.js"
+import { projectDirectory } from "./instance.js"
 import * as Process from "./process.js"
 import { freePort, waitForWebSocket } from "./readiness.js"
 import { isValidName } from "./names.js"
 import { stopService } from "./service.js"
 import type { RecordingPaths } from "../recording/finalize.js"
-import { stripGitEnvironment } from "../script/project.js"
+import { stripGitEnvironment } from "./project.js"
 import * as ToolController from "../tool/controller.js"
 import type * as Tool from "../tool/index.js"
 import type { Frontend } from "../client/protocol.js"
-import type {
-  OpenCodeConfig,
-  OpenCodeTuiConfig,
-  Project,
-  Setup,
-} from "../project.js"
 
 type Viewport = Frontend.ResizeParams
 
@@ -39,21 +33,14 @@ export interface Options {
   readonly name: string
   readonly command?: ReadonlyArray<string>
   readonly dev?: string
-  readonly visible?: boolean
-  readonly viewport?: Viewport
   readonly env?: Readonly<Record<string, string>>
   /**
    * Routes scripted TUIs through a chaos network proxy instead of connecting
    * directly to the script-owned server.
    */
   readonly network?: boolean
-  /** The prepared project directory. Defaults to the one named by `project`. */
+  /** The prepared project directory. Defaults to the instance's `files` directory. */
   readonly directory?: string
-  readonly project?: Project
-  readonly config?: OpenCodeConfig
-  readonly tui?: OpenCodeTuiConfig
-  readonly setup?: Setup
-  readonly tools?: Tool.Configuration
   readonly log?: (message: string) => void
 }
 
@@ -78,7 +65,6 @@ export interface Instance {
    * over `process.env` when spawning.
    */
   readonly environment: Readonly<Record<string, string>>
-  readonly visible: boolean
   readonly endpoints: {
     readonly ui: string
     readonly backend: string
@@ -124,7 +110,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
   const artifacts = resolve(options.artifacts)
   const logs = join(artifacts, "logs")
   const drive = join(artifacts, "drive")
-  const files = options.directory ?? projectDirectory(artifacts, options.project?.name)
+  const files = options.directory ?? projectDirectory(artifacts)
   let mediaGeneration = 0
   let media = runMediaDirectory(artifacts, mediaGeneration)
   const endpoints = {
@@ -133,28 +119,10 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
   }
   // Retained TUIs and SDK clients keep their endpoint across server generations.
   const serverPort = yield* freePort
-  const toolController = configuredTools ?? (yield* ToolController.make(options.tools))
+  const toolController = configuredTools ?? (yield* ToolController.make())
   const database = yield* Config.String("OPENCODE_DRIVE_DB").pipe(
     Config.withDefault(":memory:"),
   )
-  const setup = configuredTools === undefined
-    ? ToolController.composeSetup(toolController, options.setup)
-    : options.setup
-  if (
-    options.project !== undefined ||
-    options.config !== undefined ||
-    options.tui !== undefined ||
-    setup !== undefined
-  )
-    yield* prepareInstanceProject({
-      artifacts,
-      project: options.project,
-      config: options.config,
-      tui: options.tui,
-      setup,
-    }).pipe(
-      Effect.mapError((cause) => instanceError("prepare project", cause)),
-    )
   const dev = options.dev !== undefined
     ? yield* prepareDev(artifacts, options.dev)
     : undefined
@@ -177,8 +145,8 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
       : [options.env?.BUN_OPTIONS ?? process.env.BUN_OPTIONS, ...dev.preloads].filter(Boolean).join(" "),
     ...isolation,
     OPENCODE_DRIVE_SCRIPTED: "1",
-    OPENCODE_DRIVE_RENDERER: options.visible ? "visible" : "headless",
-    OPENCODE_LOG_LEVEL: !options.visible ? "DEBUG" : process.env.OPENCODE_LOG_LEVEL,
+    OPENCODE_DRIVE_RENDERER: "headless",
+    OPENCODE_LOG_LEVEL: "DEBUG",
   })
   const command = dev !== undefined
     ? dev.command
@@ -255,7 +223,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     driveName: string,
     appCommand: ReadonlyArray<string>,
     logName: string,
-    visible: boolean,
     extraEnv?: Readonly<Record<string, string>>,
   ) {
     options.log?.(`launching ${logName}`)
@@ -267,9 +234,9 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
         OPENCODE_DRIVE: driveName,
         OPENCODE_DRIVE_MEDIA_DIR: media,
       },
-      stdin: visible ? "inherit" : "ignore",
-      stdout: visible ? "inherit" : { path: join(logs, `${logName}.stdout.log`) },
-      stderr: visible ? "inherit" : { path: join(logs, `${logName}.stderr.log`) },
+      stdin: "ignore",
+      stdout: { path: join(logs, `${logName}.stdout.log`) },
+      stderr: { path: join(logs, `${logName}.stderr.log`) },
     }).pipe(
       Effect.provideService(
         ChildProcessSpawner.ChildProcessSpawner,
@@ -302,7 +269,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
           backend: endpoints.backend,
         })
         options.log?.("launching script server")
-        const server = yield* spawn(name, serverCommand, "service", false)
+        const server = yield* spawn(name, serverCommand, "service")
         yield* Ref.update(state, (value) => ({ ...value, pendingServer: server }))
         return server
       }),
@@ -387,8 +354,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
           return yield* Effect.fail(instanceError("launch TUI", `invalid TUI name: ${name}`))
         if (current.tuis.has(name) || current.pendingTuis.has(name))
           return yield* Effect.fail(instanceError("launch TUI", `TUI "${name}" is already running`))
-        if (options.visible && current.tuis.size + current.pendingTuis.size > 0)
-          return yield* Effect.fail(instanceError("launch TUI", "multiple TUIs require headless mode"))
         const primary = current.tuis.size + current.pendingTuis.size === 0
         const tuiEndpoints = {
           ui: primary ? endpoints.ui : `ws://127.0.0.1:${yield* freePort}`,
@@ -400,7 +365,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
           driveName,
           tuiEndpoints,
           recording,
-          tuiOptions.viewport ?? options.viewport,
+          tuiOptions.viewport,
         )
         // Scripts own server replacement. Managed TUI discovery would elect a
         // competing server during an outage. Explicit connections also need
@@ -412,7 +377,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
           driveName,
           tuiCommand,
           `tui-${name}`,
-          options.visible ?? false,
           registration.password === undefined
             ? undefined
             : { OPENCODE_PASSWORD: registration.password },
@@ -541,7 +505,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     directory: files,
     logs,
     environment: isolation,
-    visible: options.visible ?? false,
     endpoints,
     media: Effect.sync(() => media),
     network,

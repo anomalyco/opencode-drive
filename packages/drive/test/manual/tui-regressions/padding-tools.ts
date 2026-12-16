@@ -1,5 +1,5 @@
 import { Effect, Fiber, Random, Schedule, Stream } from "effect"
-import { defineScript, Llm } from "../../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tool, tui } from "../../../src/index.js"
 import { frameText, transcriptPaddingFindings } from "./padding-support.js"
 
 // Tool-heavy padding probe: every prompt runs a controlled shell call with
@@ -8,23 +8,30 @@ import { frameText, transcriptPaddingFindings } from "./padding-support.js"
 // lost its padding row is saved to PADDING_GAUNTLET_OUT.
 //
 //   OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=12 \
-//     bun run --cwd packages/drive drive start --name padding-tools \
-//     --script test/manual/tui-regressions/padding-tools.ts --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/padding-tools.ts
 
 const seed = Number(process.env.OPENCODE_DRIVE_SEED ?? 1)
 const steps = Number(process.env.OPENCODE_DRIVE_STEPS ?? 12)
 const command =
   "xcodebuild test -project OpenCode.xcodeproj -scheme OpenCode -destination 'platform=iOS Simulator,id=8551E9D9-7768-4AFF-BC5D-7EFFF9FC5662' -derivedDataPath /tmp/dd"
 
-export default defineScript({
-  network: true,
-  tools: ["shell"],
-  llm: { settlementTimeout: 120_000 },
-  config: { autoupdate: false, username: "Drive" },
-  tuiConfig: { session: { tps: true } },
-  tui: { viewport: { cols: 130, rows: 40 } },
-  run: ({ ui, llm, network, tools, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    network: true,
+    config: { autoupdate: false, username: "Drive" },
+    tuiConfig: { session: { tps: true } },
+    hosts: {
+      tui: tui({ viewport: { cols: 130, rows: 40 } }),
+      llm: llm({ settlementTimeout: 120_000 }),
+      shell: tool("shell"),
+    },
+  },
+  ({ hosts, act, artifacts }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui
+      const llm = hosts.llm
+      const shells = hosts.shell
       const out = process.env.PADDING_GAUNTLET_OUT ?? artifacts
       const seen = new Set<string>()
       let samples = 0
@@ -45,7 +52,6 @@ export default defineScript({
         console.error(`[padding] ${name}: ${issues.join(" | ")}`)
       }).pipe(Effect.repeat(Schedule.spaced(80)), Effect.forkScoped)
 
-      const shells = yield* tools.control("shell")
       yield* llm.serve((request, index) => {
         const body = JSON.stringify(request)
         const marker = `T${index}X`
@@ -69,19 +75,20 @@ export default defineScript({
       const run = Effect.fn("PaddingTools.step")(function* (step: number) {
         const marker = `P${step}X`
         const latency = yield* Random.nextIntBetween(0, 500)
-        if (latency > 150) yield* network.set({ latencyMs: latency, jitterMs: 150 })
+        if (latency > 150) yield* act({ host: "env", op: "network", args: { latencyMs: latency, jitterMs: 150 } })
         yield* ui.submit(`${marker} run the simulator tests`)
         const shell = yield* shells.take()
         const lines = yield* Random.nextIntBetween(3, 12)
         for (let i = 0; i < lines; i++) {
-          yield* shell.progress(
+          yield* shells.progress(
+            shell.id,
             Array.from({ length: i + 1 }, (_, n) => `[2026-09-16 17:52:${String(n).padStart(2, "0")} +0000] Status=4294967295, isTerminal=YES`).join("\n") + "\n",
           )
           yield* Effect.sleep(120)
         }
-        if ((yield* Random.nextBoolean) && step > 0) yield* network.killConnections()
-        yield* shell.succeed({ output: "Finished\n", exit: 0 })
-        yield* network.clear()
+        if ((yield* Random.nextBoolean) && step > 0) yield* act({ host: "env", op: "cut" })
+        yield* shells.succeed(shell.id, { output: "Finished\n", exit: 0 })
+        yield* act({ host: "env", op: "heal" })
         yield* ui.waitFor("_DONE", { timeout: 60_000 })
         yield* Effect.sleep(yield* Random.nextIntBetween(200, 900))
       })
@@ -92,4 +99,4 @@ export default defineScript({
       )
       console.log(JSON.stringify({ seed, steps, paddingSamples: samples, paddingFindings: seen.size }))
     }).pipe(Effect.scoped),
-})
+)

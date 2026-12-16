@@ -1,5 +1,5 @@
 import type * as Effect from "effect/Effect"
-import type { Driver } from "opencode-drive/driver"
+import type { CatalogContext } from "./runtime"
 import { executableScenario } from "../catalog/flow"
 import { patchSuccessFlow } from "./tools/patch-success"
 import { shellLifecycleFlow } from "./tools/shell-lifecycle"
@@ -73,7 +73,7 @@ export function executableFlowDefinitions<const GroupId extends RegisteredFlow["
 export const executableStates = executableScenarios.flatMap((scenario) =>
   scenario.states.map((state) => ({
     address: state.address,
-    run: (driver: Driver, capture: () => Effect.Effect<void, unknown>) =>
-      scenario.run({ driver, through: state.id, capture }),
+    run: (context: CatalogContext, capture: () => Effect.Effect<void, unknown>) =>
+      scenario.run({ context, through: state.id, capture }),
   })),
 )

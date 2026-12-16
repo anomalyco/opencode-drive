@@ -65,9 +65,9 @@ export const webLifecycleFlow = defineExecutableFlow(
       step: { title: "WebSearch reports provider failure" },
     })
 
-    return program([webfetchStreaming, webfetchSuccess, websearchRunning, websearchFailure], ({ driver, checkpoint }) =>
+    return program([webfetchStreaming, webfetchSuccess, websearchRunning, websearchFailure], ({ hosts, checkpoint }) =>
       Effect.gen(function* () {
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(
           Llm.toolCall(
             {
               index: 0,
@@ -79,8 +79,8 @@ export const webLifecycleFlow = defineExecutableFlow(
           ),
           Llm.finish("tool-calls"),
         )
-        yield* driver.llm.queue(Llm.text("The web fetch is complete."))
-        yield* driver.llm.queue(
+        yield* hosts.llm.queue(Llm.text("The web fetch is complete."))
+        yield* hosts.llm.queue(
           Llm.toolCall(
             {
               index: 0,
@@ -93,16 +93,16 @@ export const webLifecycleFlow = defineExecutableFlow(
           Llm.finish("tool-calls"),
         )
 
-        yield* driver.ui.submit("Fetch the Example Domain.")
-        yield* driver.ui.waitFor(() => driver.ui.matches("1 fetch").pipe(Effect.flatMap((matched) => matched ? Effect.succeed(true) : driver.ui.matches("Fetching from the web"))), { timeout: 30_000 })
+        yield* hosts.tui.submit("Fetch the Example Domain.")
+        yield* hosts.tui.waitFor(() => hosts.tui.matches("1 fetch").pipe(Effect.flatMap((matched) => matched ? Effect.succeed(true) : hosts.tui.matches("Fetching from the web"))), { timeout: 30_000 })
         yield* checkpoint(webfetchStreaming)
-        yield* driver.ui.waitFor("Permission required", { timeout: 15_000 })
-        yield* driver.ui.enter()
-        yield* driver.ui.waitFor("The web fetch is complete.", { timeout: 30_000 })
+        yield* hosts.tui.waitFor("Permission required", { timeout: 15_000 })
+        yield* hosts.tui.enter()
+        yield* hosts.tui.waitFor("The web fetch is complete.", { timeout: 30_000 })
         yield* checkpoint(webfetchSuccess)
 
-        yield* driver.ui.submit("Search the web for the OpenCode terminal interface.")
-        yield* driver.ui.waitFor(() => driver.ui.matches("1 search").pipe(Effect.flatMap((matched) => matched ? Effect.succeed(true) : driver.ui.matches("Searching web"))), { timeout: 30_000 })
+        yield* hosts.tui.submit("Search the web for the OpenCode terminal interface.")
+        yield* hosts.tui.waitFor(() => hosts.tui.matches("1 search").pipe(Effect.flatMap((matched) => matched ? Effect.succeed(true) : hosts.tui.matches("Searching web"))), { timeout: 30_000 })
         yield* checkpoint(websearchRunning)
         yield* Effect.sleep(1_000)
         yield* checkpoint(websearchFailure)

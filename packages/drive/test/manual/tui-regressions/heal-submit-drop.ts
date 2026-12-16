@@ -1,4 +1,6 @@
-import { defineScript } from "../../../src/index.js"
+import { OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { TerminalUi as Ui } from "../../../src/index.js"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 import { Effect } from "effect"
 import { admissions, appeared, promptHistory, serveMarkers } from "./support.js"
 
@@ -8,19 +10,24 @@ import { admissions, appeared, promptHistory, serveMarkers } from "./support.js"
 // the prompt — the real culprit is the type-during-submit race.)
 //
 //   OPENCODE_DRIVE_HEAL_DELAY=0 OPENCODE_DRIVE_STALL_MS=2500 \
-//     bun run --cwd packages/drive drive start --name tui-heal-submit-drop \
-//     --script test/manual/tui-regressions/heal-submit-drop.ts \
-//     --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/heal-submit-drop.ts
 
 const healDelay = Number(process.env.OPENCODE_DRIVE_HEAL_DELAY ?? "0")
 const stallMs = Number(process.env.OPENCODE_DRIVE_STALL_MS ?? "2500")
 
-export default defineScript({
-  network: true,
-  llm: { settlementTimeout: 120_000 },
-
-  run: ({ ui, llm, network, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    opencode: { dev: process.env.OPENCODE_DEV },
+    network: true,
+    hosts: {
+      tui: tui(),
+      llm: llm({ settlementTimeout: 120_000 }),
+    },
+  },
+  ({ act, hosts, opencode, artifacts }) =>
     Effect.gen(function* () {
+      const ui = hosts.tui as unknown as Ui
+      const llm = hosts.llm as unknown as LlmControl
       const model = yield* serveMarkers(llm, { title: "Heal submit drop probe" })
       model.track("FIRST")
       model.track("SECOND")
@@ -30,9 +37,9 @@ export default defineScript({
       yield* ui.waitFor("FIRST_DONE", { timeout: 20_000 })
 
       // The seed-1 shape: a quiet blackhole window, then heal, then submit.
-      yield* network.set({ blackhole: true })
+      yield* act({ host: "env", op: "network", args: { blackhole: true } })
       yield* Effect.sleep(stallMs)
-      yield* network.clear()
+      yield* act({ host: "env", op: "heal" })
       yield* Effect.sleep(healDelay)
 
       yield* ui.screenshot("pre-submit")
@@ -64,4 +71,4 @@ export default defineScript({
       )
       if (admitted !== 1 || !replied) return yield* Effect.fail(new Error("drop reproduced"))
     }),
-})
+)

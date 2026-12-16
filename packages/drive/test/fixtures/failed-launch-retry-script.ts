@@ -1,17 +1,38 @@
-import { defineScript, Llm } from "opencode-drive"
+import { readdir, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { OpenCodeDriver, Llm, llm } from "opencode-drive"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 
-export default defineScript({
-  launch: "manual",
-  run: ({ server, artifacts, llm }) =>
+export default OpenCodeDriver.use(
+  {
+    keepArtifacts: true,
+    hosts: {
+      llm: llm(),
+    },
+  },
+  ({ act, artifacts, hosts }) =>
     Effect.gen(function* () {
-      yield* llm.serve(() => Stream.make(Llm.finish("stop")))
-      const first = yield* server.launch().pipe(Effect.flip)
+      yield* hosts.llm.serve(() => Stream.make(Llm.finish("stop")))
+      yield* act({ host: "env", op: "stop", args: { host: "server" } })
+
+      const clearRegistration = Effect.tryPromise(async () => {
+        const state = join(artifacts, "home", ".local", "state", "opencode")
+        const entries = await readdir(state).catch(() => [])
+        await Promise.all(
+          entries
+            .filter((name) => name.startsWith("service-") && name.endsWith(".json"))
+            .map((name) => rm(join(state, name), { force: true })),
+        )
+      })
+
+      yield* clearRegistration
+      const first = yield* act({ host: "env", op: "start", args: { host: "server" } }).pipe(Effect.flip)
       const firstPid = yield* servicePid(artifacts)
       yield* waitUntilStopped(firstPid)
 
-      const second = yield* server.launch().pipe(Effect.flip)
+      yield* clearRegistration
+      const second = yield* act({ host: "env", op: "start", args: { host: "server" } }).pipe(Effect.flip)
       const secondPid = yield* servicePid(artifacts)
       yield* waitUntilStopped(secondPid)
 
@@ -31,7 +52,7 @@ export default defineScript({
         ),
       )
     }),
-})
+)
 
 const servicePid = (artifacts: string) =>
   Effect.tryPromise(() =>

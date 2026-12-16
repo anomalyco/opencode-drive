@@ -1,8 +1,13 @@
-import { defineScript, Llm, type JsonValue, type Ui } from "../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui, type JsonValue, type TuiHelpers } from "../../src/index.js"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 
-export default defineScript({
+export default OpenCodeDriver.use({
+  opencode: { dev: process.env.OPENCODE_DEV },
+  hosts: {
+    tui: tui(),
+    llm: llm(),
+  },
   setup: ({ fs }) => fs.writeFile(
     "src/ledger.ts",
     [
@@ -12,11 +17,11 @@ export default defineScript({
     ].join("\n"),
   ),
 
-  run: ({ llm, ui }) =>
+}, ({ hosts }) =>
     Effect.gen(function* () {
       let phase = 0
 
-      yield* llm.serve((request) => {
+      yield* hosts.llm.serve((request) => {
         if (isTitleRequest(request.body)) {
           return Stream.make(Llm.text("Delegating ledger checks"))
         }
@@ -79,26 +84,26 @@ export default defineScript({
         )
       })
 
-      yield* ui.submit("Use an explore subagent to inspect src/ledger.ts.")
-      yield* ui.waitFor("First delegation complete", { timeout: 30_000 })
+      yield* hosts.tui.submit("Use an explore subagent to inspect src/ledger.ts.")
+      yield* hosts.tui.waitFor("First delegation complete", { timeout: 30_000 })
       yield* Effect.sleep(250)
-      yield* ui.screenshot("subagents-first-complete")
+      yield* hosts.tui.screenshot("subagents-first-complete")
 
-      yield* openSubagents(ui)
-      yield* ui.waitFor("Subagents")
-      yield* ui.enter()
-      yield* ui.screenshot("subagents-child")
-      yield* ui.press("escape")
-      yield* ui.waitFor("First delegation complete")
+      yield* openSubagents(hosts.tui)
+      yield* hosts.tui.waitFor("Subagents")
+      yield* hosts.tui.enter()
+      yield* hosts.tui.screenshot("subagents-child")
+      yield* hosts.tui.press("escape")
+      yield* hosts.tui.waitFor("First delegation complete")
 
-      yield* ui.submit("Now use a general subagent to verify the total independently.")
-      yield* ui.waitFor("Second delegation complete", { timeout: 30_000 })
+      yield* hosts.tui.submit("Now use a general subagent to verify the total independently.")
+      yield* hosts.tui.waitFor("Second delegation complete", { timeout: 30_000 })
       yield* Effect.sleep(250)
-      yield* ui.screenshot("subagents-second-complete")
+      yield* hosts.tui.screenshot("subagents-second-complete")
     }),
-})
+)
 
-const openSubagents = Effect.fn("openSubagents")(function* (ui: Ui) {
+const openSubagents = Effect.fn("openSubagents")(function* (ui: TuiHelpers) {
   yield* ui.press("x", { ctrl: true })
   yield* ui.arrow("down")
 })
