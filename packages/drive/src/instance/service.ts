@@ -2,7 +2,7 @@ import { join } from "node:path"
 import * as Effect from "effect/Effect"
 import * as Schedule from "effect/Schedule"
 import { instanceError } from "./error.js"
-import { isProcessAlive } from "./registry.js"
+import { isProcessAlive } from "./process.js"
 
 /**
  * Terminates any OpenCode managed services discovered through the instance's

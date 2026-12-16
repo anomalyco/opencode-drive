@@ -1,10 +1,6 @@
 import { describe, expect, it, test } from "@effect/vitest"
 import { Effect, Exit, Fiber, Scope } from "effect"
-import {
-  SimulationProtocol,
-  defaultBackendPort,
-  defaultPort,
-} from "../../src/client/index.js"
+import { SimulationProtocol } from "../../src/client/index.js"
 import * as SimulationConnector from "../../src/simulation/connector.js"
 import { type ReceivedRequest, sendError, sendResult, startTransportPeer } from "./transport-peer.js"
 
@@ -27,9 +23,7 @@ function captureRequests() {
 }
 
 describe("OpenCode simulation transport lifecycle", () => {
-  test("exports default ports and the protocol namespaces", () => {
-    expect(defaultPort).toBe(40900)
-    expect(defaultBackendPort).toBe(40950)
+  test("exports the protocol namespaces", () => {
     expect(Object.keys(SimulationProtocol).sort()).toEqual([
       "Backend",
       "Frontend",

@@ -25,7 +25,6 @@ it.live("pins scripted TUIs and existing SDKs to the owned server across replace
       const instance = yield* OpenCodeInstance.make({
         artifacts,
         name: "owned-server-test",
-        scripted: true,
         command: fakeOpenCode,
       })
       yield* instance.launchServer
@@ -57,7 +56,6 @@ it.live("preserves owned-port boot failures and permits launch after the overlap
       const instance = yield* OpenCodeInstance.make({
         artifacts,
         name: "occupied-server-test",
-        scripted: true,
         command: fakeOpenCode,
       })
       yield* instance.launchServer
@@ -92,7 +90,6 @@ it.live("gives scripted TUIs fresh endpoints while a gui-rune frontend holds the
       const instance = yield* OpenCodeInstance.make({
         artifacts,
         name: "reserved-ui-test",
-        scripted: true,
         command: fakeOpenCode,
         reserveUi: true,
       })
@@ -112,7 +109,6 @@ it.live("stops a TUI while its readiness check is pending", () =>
       const instance = yield* OpenCodeInstance.make({
         artifacts,
         name: "pending-client-test",
-        scripted: true,
         command: [...fakeOpenCode, "no-ui"],
       })
 
@@ -128,7 +124,7 @@ it.live("stops a TUI while its readiness check is pending", () =>
   ).pipe(Effect.provide(NodeServices.layer)),
 )
 
-it.live("keeps chaos TUIs on the proxy and non-scripted launches managed", () =>
+it.live("keeps chaos TUIs on the proxy", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const artifacts = yield* Effect.promise(() => initializeInstance())
@@ -136,7 +132,6 @@ it.live("keeps chaos TUIs on the proxy and non-scripted launches managed", () =>
       const instance = yield* OpenCodeInstance.make({
         artifacts,
         name: "proxy-server-test",
-        scripted: true,
         command: fakeOpenCode,
         network: true,
       })
@@ -149,18 +144,6 @@ it.live("keeps chaos TUIs on the proxy and non-scripted launches managed", () =>
       expect(connection.authenticated).toBe(true)
       yield* instance.stop
 
-      const managedArtifacts = yield* Effect.promise(() => initializeInstance())
-      yield* Effect.addFinalizer(() => Effect.promise(() => rm(managedArtifacts, { recursive: true, force: true })))
-      const managed = yield* OpenCodeInstance.make({
-        artifacts: managedArtifacts,
-        name: "managed-server-test",
-        command: fakeOpenCode,
-      })
-      yield* managed.waitForDrive()
-      const managedConnection = yield* Effect.promise(() =>
-        Bun.file(`${managedArtifacts}/client-connection.json`).text(),
-      ).pipe(Effect.flatMap(decodeConnection))
-      expect(managedConnection.argv).not.toContain("--server")
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
 )
@@ -173,7 +156,6 @@ it.live("reads the database target from Effect config", () =>
       const instance = yield* OpenCodeInstance.make({
         artifacts,
         name: "database-config-test",
-        scripted: true,
         command: fakeOpenCode,
       })
       yield* Effect.addFinalizer(() => instance.stop)
@@ -195,7 +177,6 @@ it.live("exposes the environment that points other processes at the isolated ser
       const instance = yield* OpenCodeInstance.make({
         artifacts,
         name: "environment-test",
-        scripted: true,
         command: fakeOpenCode,
       })
       yield* Effect.addFinalizer(() => instance.stop)
