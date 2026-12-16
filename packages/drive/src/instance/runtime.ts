@@ -16,7 +16,7 @@ import { runMediaDirectory } from "./media.js"
 import { prepareInstanceProject, projectDirectory } from "./instance.js"
 import * as Process from "./process.js"
 import { freePort, waitForWebSocket } from "./readiness.js"
-import { isValidName } from "./registry.js"
+import { isValidName } from "./names.js"
 import { stopService } from "./service.js"
 import type { RecordingPaths } from "../recording/finalize.js"
 import { stripGitEnvironment } from "../script/project.js"
@@ -39,9 +39,7 @@ export interface Options {
   readonly name: string
   readonly command?: ReadonlyArray<string>
   readonly dev?: string
-  readonly scripted?: boolean
   readonly visible?: boolean
-  readonly record?: boolean
   readonly viewport?: Viewport
   readonly env?: Readonly<Record<string, string>>
   /**
@@ -96,7 +94,6 @@ export interface Instance {
   readonly network: ChaosProxy | undefined
   readonly tools: Tool.StaticControls
   readonly toolNames: ReadonlySet<string>
-  readonly recording: Effect.Effect<RecordingPaths | undefined>
   readonly primary: Effect.Effect<Process.Running, OpenCodeInstanceError>
   readonly launchServer: Effect.Effect<
     { readonly endpoint: string },
@@ -107,17 +104,10 @@ export interface Instance {
     name: string,
     options?: { readonly record?: boolean; readonly viewport?: Viewport },
   ) => Effect.Effect<TuiProcess, OpenCodeInstanceError>
-  readonly waitForDrive: (
-    requirement?: "ui" | "backend" | "both",
-    timeout?: number,
-  ) => Effect.Effect<void, OpenCodeInstanceError>
-  readonly restart: Effect.Effect<void, OpenCodeInstanceError>
-  readonly wait: Effect.Effect<number, OpenCodeInstanceError>
   readonly stop: Effect.Effect<void, OpenCodeInstanceError>
 }
 
 interface StateFields {
-  readonly recording?: RecordingPaths
   readonly server?: Process.Running
   readonly pendingServer?: Process.Running
   readonly primary?: Process.Running
@@ -148,7 +138,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     backend: `ws://127.0.0.1:${yield* freePort}`,
   }
   // Retained TUIs and SDK clients keep their endpoint across server generations.
-  const serverPort = options.scripted ? yield* freePort : undefined
+  const serverPort = yield* freePort
   const toolController = configuredTools ?? (yield* ToolController.make(options.tools))
   const database = yield* Config.String("OPENCODE_DRIVE_DB").pipe(
     Config.withDefault(":memory:"),
@@ -192,7 +182,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
       ? options.env?.BUN_OPTIONS ?? process.env.BUN_OPTIONS
       : [options.env?.BUN_OPTIONS ?? process.env.BUN_OPTIONS, ...dev.preloads].filter(Boolean).join(" "),
     ...isolation,
-    OPENCODE_DRIVE_SCRIPTED: options.scripted ? "1" : undefined,
+    OPENCODE_DRIVE_SCRIPTED: "1",
     OPENCODE_DRIVE_RENDERER: options.visible ? "visible" : "headless",
     OPENCODE_DRIVE_DEV: options.dev,
     OPENCODE_LOG_LEVEL: !options.visible ? "DEBUG" : process.env.OPENCODE_LOG_LEVEL,
@@ -232,11 +222,9 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     },
     catch: (cause) => instanceError("discover service registration", cause),
   })
-  const initialRecording = options.record ? recordingPaths(media) : undefined
   const processSpawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const fileSystem = yield* FileSystem.FileSystem
   const state = yield* Ref.make<State>(State.Running({
-    recording: initialRecording,
     tuis: new Map(),
     pendingTuis: new Map(),
   }))
@@ -300,25 +288,10 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     )
   })
 
-  const launchDefault = Effect.fn("OpenCodeInstance.launchDefault")(function* (
-    recording: RecordingPaths | undefined,
-  ) {
-    yield* writeManifest(options.name, endpoints, recording, options.viewport)
-    options.log?.("launching OpenCode")
-    return yield* spawn(options.name, command, "opencode", options.visible ?? false)
-  })
-
-  if (!options.scripted) {
-    const primary = yield* launchDefault(initialRecording)
-    yield* Ref.update(state, (current) => ({ ...current, primary }))
-  }
-
   const launchServer = Effect.gen(function* () {
     const server = yield* lock.withPermit(
       Effect.gen(function* () {
         const current = yield* Ref.get(state)
-        if (!options.scripted)
-          return yield* Effect.fail(instanceError("launch server", "server launch requires scripted mode"))
         if (current._tag !== "Running")
           return yield* Effect.fail(instanceError("launch server", "the instance is stopping"))
         if (current.server !== undefined || current.pendingServer !== undefined)
@@ -391,8 +364,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
   const killServer = lock.withPermit(
     Effect.gen(function* () {
       const current = yield* Ref.get(state)
-      if (!options.scripted)
-        return yield* Effect.fail(instanceError("kill server", "server kill requires scripted mode"))
       if (current.server === undefined)
         return yield* Effect.fail(instanceError("kill server", "the script server is not running"))
       options.log?.("stopping script server")
@@ -415,8 +386,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     const pending = yield* lock.withPermit(
       Effect.gen(function* () {
         const current = yield* Ref.get(state)
-        if (!options.scripted)
-          return yield* Effect.fail(instanceError("launch TUI", "TUI launch requires scripted mode"))
         if (current._tag !== "Running")
           return yield* Effect.fail(instanceError("launch TUI", "the instance is stopping"))
         if (current.server === undefined)
@@ -426,18 +395,14 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
         if (current.tuis.has(name) || current.pendingTuis.has(name))
           return yield* Effect.fail(instanceError("launch TUI", `TUI "${name}" is already running`))
         if (options.visible && current.tuis.size + current.pendingTuis.size > 0)
-          return yield* Effect.fail(instanceError("launch TUI", "multiple TUIs require headless scripted mode"))
+          return yield* Effect.fail(instanceError("launch TUI", "multiple TUIs require headless mode"))
         const primary = !options.reserveUi && current.tuis.size + current.pendingTuis.size === 0
         const tuiEndpoints = {
           ui: primary ? endpoints.ui : `ws://127.0.0.1:${yield* freePort}`,
           backend: endpoints.backend,
         }
         const driveName = processDriveName(options.name, `tui-${name}`)
-        const recording = tuiOptions.record
-          ? recordingPaths(media)
-          : primary
-            ? current.recording
-            : undefined
+        const recording = tuiOptions.record ? recordingPaths(media) : undefined
         yield* writeManifest(
           driveName,
           tuiEndpoints,
@@ -540,79 +505,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     } satisfies TuiProcess
   })
 
-  const waitForDrive = Effect.fn("OpenCodeInstance.waitForDrive")(function* (
-    requirement: "ui" | "backend" | "both" = "both",
-    timeout = 60_000,
-  ) {
-    const current = yield* Ref.get(state)
-    const process = current.primary
-    if (process === undefined)
-      return yield* Effect.fail(instanceError("wait for drive", "no OpenCode process has been launched"))
-    const urls = requirement === "both"
-      ? [endpoints.ui, endpoints.backend]
-      : [endpoints[requirement]]
-    yield* Effect.forEach(urls, (url) => waitForWebSocket(url, process, timeout), {
-      concurrency: "unbounded",
-      discard: true,
-    }).pipe(Effect.mapError((cause) => instanceError("wait for drive", cause)))
-    return undefined
-  })
-
-  const restart = lock.withPermit(
-    Effect.gen(function* () {
-      const current = yield* Ref.get(state)
-      if (current._tag !== "Running")
-        return yield* Effect.fail(instanceError("restart", "the instance is stopping"))
-      options.log?.("restarting OpenCode")
-      const processes = new Set([
-        ...current.tuis.values(),
-        ...current.pendingTuis.values(),
-      ])
-      if (current.server !== undefined) processes.add(current.server)
-      if (current.pendingServer !== undefined) processes.add(current.pendingServer)
-      if (!options.scripted && current.primary !== undefined)
-        processes.add(current.primary)
-      const exits = yield* Effect.forEach(processes, (process) =>
-        Effect.exit(process.terminate), {
-        concurrency: "unbounded",
-      })
-      const combined = Exit.asVoidAll(exits)
-      if (Exit.isFailure(combined))
-        return yield* Effect.failCause(combined.cause).pipe(
-          Effect.mapError((cause) => instanceError("restart", cause)),
-        )
-      media = runMediaDirectory(artifacts, ++mediaGeneration)
-      const recording = options.record ? recordingPaths(media) : undefined
-      yield* Ref.set(state, State.Running({
-        recording,
-        tuis: new Map(),
-        pendingTuis: new Map(),
-      }))
-      if (!options.scripted) {
-        const primary = yield* launchDefault(recording)
-        yield* Ref.update(state, (value) => ({ ...value, primary }))
-        yield* waitForDrive("both")
-        options.log?.("OpenCode ready")
-      }
-      return undefined
-    }),
-  )
-
-  const wait: Effect.Effect<number, OpenCodeInstanceError> = Effect.suspend(() =>
-    Effect.gen(function* () {
-      const current = yield* Ref.get(state)
-      if (current.primary === undefined)
-        return yield* Effect.fail(instanceError("wait", "no OpenCode process has been launched"))
-      const active = current.primary
-      const status = yield* active.exitCode.pipe(
-        Effect.mapError((cause) => instanceError("wait", cause)),
-      )
-      const next = yield* Ref.get(state)
-      if (next.primary !== active && next._tag === "Running") return yield* wait
-      return status
-    }),
-  )
-
   const stop = lock.withPermit(
     Effect.gen(function* () {
       const current = yield* Ref.get(state)
@@ -624,8 +516,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
         processes.add(process)
       if (current.server !== undefined) processes.add(current.server)
       if (current.pendingServer !== undefined) processes.add(current.pendingServer)
-      if (!options.scripted && current.primary !== undefined)
-        processes.add(current.primary)
       const exits = yield* Effect.forEach(processes, (process) =>
         Effect.exit(process.terminate), {
         concurrency: "unbounded",
@@ -633,7 +523,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
       yield* Effect.sync(() => network?.close())
       const serviceExit = yield* Effect.exit(stopService(stateDirectory))
       yield* Ref.set(state, State.Stopped({
-        recording: current.recording,
         tuis: new Map(),
         pendingTuis: new Map(),
       }))
@@ -665,7 +554,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     network,
     tools: toolController.controls,
     toolNames: toolController.names,
-    recording: Ref.get(state).pipe(Effect.map((current) => current.recording)),
     primary: Ref.get(state).pipe(
       Effect.flatMap((current) =>
         current.primary === undefined
@@ -676,9 +564,6 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     launchServer,
     killServer,
     launchTui,
-    waitForDrive,
-    restart,
-    wait,
     stop,
   } satisfies Instance
 })

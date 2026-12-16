@@ -24,6 +24,25 @@ export interface Target {
   readonly compatibility?: SimulationConnector.CompatibilityPolicy
 }
 
+/**
+ * Resolves the OpenCode launch target. Precedence: an explicit CLI --dev flag
+ * (OPENCODE_DRIVE_DEV_FORCE=1 with OPENCODE_DRIVE_DEV), then explicit script
+ * options (`dev` or `command`), then an ambient OPENCODE_DRIVE_DEV, then the
+ * default binary.
+ */
+export function resolveTarget(
+  options: Target = {},
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Target {
+  const forced = env.OPENCODE_DRIVE_DEV_FORCE === "1" && env.OPENCODE_DRIVE_DEV !== undefined && env.OPENCODE_DRIVE_DEV !== ""
+    ? env.OPENCODE_DRIVE_DEV
+    : undefined
+  if (forced !== undefined) return { ...options, dev: forced, command: undefined }
+  if (options.dev !== undefined || options.command !== undefined) return options
+  const ambient = env.OPENCODE_DRIVE_DEV
+  return ambient === undefined || ambient === "" ? options : { ...options, dev: ambient }
+}
+
 export interface Options {
   readonly instance: OpenCodeInstance.Instance
   readonly target?: Target

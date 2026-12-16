@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "vitest"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { resolveTarget } from "../../src/driver/server.js"
 
 const roots: string[] = []
 
@@ -96,6 +97,23 @@ describe("opencode-drive run", () => {
     ])
     expect(status).toBe(1)
     expect(stderr).toContain(message)
+  })
+})
+
+describe("OpenCode target precedence", () => {
+  test("prefers CLI dev over script options over ambient environment", () => {
+    const cli = resolveTarget(
+      { dev: "/script", command: ["custom"] },
+      {
+        OPENCODE_DRIVE_DEV: "/cli",
+        OPENCODE_DRIVE_DEV_FORCE: "1",
+      },
+    )
+    expect(cli).toEqual({ dev: "/cli", command: undefined })
+    expect(resolveTarget({ dev: "/script" }, { OPENCODE_DRIVE_DEV: "/ambient" })).toEqual({ dev: "/script" })
+    expect(resolveTarget({ command: ["custom"] }, { OPENCODE_DRIVE_DEV: "/ambient" })).toEqual({ command: ["custom"] })
+    expect(resolveTarget({}, { OPENCODE_DRIVE_DEV: "/ambient" })).toEqual({ dev: "/ambient" })
+    expect(resolveTarget({}, {})).toEqual({})
   })
 })
 
