@@ -431,13 +431,17 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
   }
 
   const settleRecordings = Effect.fn("Hosts.settleRecordings")(function* () {
-    const paths: string[] = []
-    for (const recording of recorded)
-      yield* recording.finish().pipe(
+    const results = yield* Effect.forEach(recorded, (recording) =>
+      recording.finish().pipe(
         Effect.mapError((cause) => driverError("recording.finish", cause)),
-        Effect.tap((path) => Effect.sync(() => paths.push(path))),
-        Effect.asVoid,
-      )
+        Effect.exit,
+      ),
+    )
+    const paths: string[] = []
+    for (const result of results)
+      if (Exit.isSuccess(result)) paths.push(result.value)
+    const settled = Exit.asVoidAll(results)
+    if (Exit.isFailure(settled)) return yield* Effect.failCause(settled.cause)
     return paths as ReadonlyArray<string>
   })
 

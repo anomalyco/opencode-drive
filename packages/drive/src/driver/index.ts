@@ -286,11 +286,21 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
       artifacts: instance.artifacts,
       fs,
     } as HostsContext<HS, Net>
-    const settle = yield* SharedEffect.make(
+    const settleReport = yield* SharedEffect.make(
       Effect.gen(function* () {
-        yield* controller.stopAll()
-        const hostRecordings = yield* controller.settleRecordings()
-        const base = yield* prepared.settle()
+        const baseExit = yield* Effect.exit(prepared.settle())
+        const stopExit = yield* Effect.exit(controller.stopAll())
+        const recordingsExit = yield* Effect.exit(controller.settleRecordings())
+        const settled = Exit.asVoidAll([baseExit, stopExit, recordingsExit])
+        if (Exit.isFailure(settled)) return yield* Effect.failCause(settled.cause)
+        if (
+          Exit.isFailure(baseExit) ||
+          Exit.isFailure(stopExit) ||
+          Exit.isFailure(recordingsExit)
+        )
+          return yield* Effect.die(new Error("unreachable settlement result"))
+        const base = baseExit.value
+        const hostRecordings = recordingsExit.value
         const recordings = [
           ...new Set([...base.recordings, ...hostRecordings]),
         ]
@@ -311,10 +321,17 @@ const makeHostsWithServices = <const HS extends Hosts, Net extends boolean = fal
       failure: Effect.raceFirst(prepared.failure, Deferred.await(hostExitFailure)),
       operationFailure,
       settle: () =>
-        Effect.raceFirst(
-          Deferred.await(operationFailure),
-          Effect.raceFirst(Deferred.await(hostExitFailure), settle),
-        ) as Effect.Effect<RunReport, HostsSettleError>,
+        Effect.gen(function* () {
+          const settlement = yield* Effect.exit(settleReport)
+          if (yield* Deferred.isDone(operationFailure))
+            return yield* Effect.fail(yield* Deferred.await(operationFailure))
+          if (yield* Deferred.isDone(hostExitFailure))
+            return yield* Effect.fail(yield* Deferred.await(hostExitFailure))
+          if (Exit.isFailure(settlement))
+            return yield* Effect.failCause(settlement.cause)
+          return settlement.value
+        }) as Effect.Effect<RunReport, HostsSettleError>,
+      settleReport: () => settleReport,
     }
   })
 
@@ -397,7 +414,7 @@ const runHostsReport = <const HS extends Hosts, A, E, R, Net extends boolean = f
             ),
           ),
         )
-        const settlement = yield* Effect.exit(runtime.settle())
+        const settlement = yield* Effect.exit(runtime.settleReport())
         if (Exit.isFailure(useExit) && Exit.isFailure(settlement))
           return yield* Effect.failCause(
             Cause.combine(useExit.cause, settlement.cause),
