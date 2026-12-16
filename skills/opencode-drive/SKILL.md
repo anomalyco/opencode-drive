@@ -56,8 +56,9 @@ bun run catalog:capture -- \
 ```
 
 Add repeated `--theme` flags to capture the same commit pair under multiple
-themes. Capture resolves detached immutable worktrees, retains earlier sets,
-and sorts sets by commit time. Uncommitted changes are excluded by design.
+themes. Capture resolves a detached worktree per unique revision (reusing it
+unless `--fresh`), runs variants concurrently with `--jobs`, prints retained
+worktree paths, and excludes uncommitted changes by design.
 
 ## Scripts
 
@@ -97,8 +98,9 @@ opencode-drive script init ./drive.ts
 `run` type-checks the module contract (default export must be a fully provided
 Effect), bundles local imports, and runs in an isolated Bun process. It accepts
 exactly one path: no `--command.*`, no `--dev`/`--gui`, no arguments after
-`--`. `check` type-checks without running. `script init` creates a starter and
-refuses to overwrite an existing file.
+`--`. `check` type-checks without running and appends focused migration hints
+when it finds Promise-style script callbacks. `script init` creates a starter
+and refuses to overwrite an existing file.
 
 Select the OpenCode target in the script, not on the command line:
 
@@ -114,8 +116,9 @@ Without `dev` or `command`, Drive runs `opencode2` from `PATH`.
 ### Hosts and act
 
 Declare hosts in `OpenCodeDriver.use({ hosts }, program)`. Host ids are 1–64
-letters, numbers, dots, underscores, or dashes; `"env"` and `"server"` are
-reserved. Only one `llm()` host may be declared.
+characters: they start with a letter or number and may contain letters, numbers,
+dots, underscores, or dashes; `"env"` and `"server"` are reserved. Only one
+`llm()` host may be declared.
 
 ```ts
 import { Effect } from "effect"
@@ -150,12 +153,13 @@ Host kinds:
   `snapshot`, `matches`, `capture`, `screenshot`, and `recording` when
   `recording: true`.
 - **`gui(options?)`** — Rune desktop, image surface. Options: `binary` or
-  `checkout` (one required), `viewport { width, height }` in points (default
-  1280×800), `scale` (device pixels per point, default 2), `theme`
+  `checkout` (one required at runtime), `viewport { width, height }` in points
+  (default 1280×800), `scale` (device pixels per point, default 2), `theme`
   (`"dark"`|`"light"`, default `"dark"`), `env`, `timeout`, `open`. Same
-  actions (including one-read numeric `focus`/`click` and `Element`/
-  `SemanticNode` targets); queries are the same minus `capture`, plus
-  `captureImage()`. No recording.
+  actions: numeric `focus`/`click` resolve once against `state()`, and
+  `click` also accepts `Element`/`SemanticNode` targets (`focus` accepts
+  `Element`). Queries are the same minus `capture`, plus `captureImage()`.
+  No recording.
 - **`llm(options?)`** — simulated model service. Queries: `queue`, `send`,
   `serve`, `title`, `calls`, `take`; op `respond` (helper `respond`).
   Options `requestTimeout`, `settlementTimeout`.
@@ -169,11 +173,12 @@ no implicit waiting: numeric `click`/`focus` resolve once against `state()`
 and fail `UiWaitTimeoutError` if missing; waiting is queried with `waitFor`,
 `getElement`, or `getNode`. Foreground acts are serialized; LLM answers and
 tool handle callbacks are background work outside that lock. Errors keep their
-tags (`UiPressError`, `UiCapabilityError`, `UiWaitTimeoutError`,
-`Tool.ControlError`, `LlmCallError`, plus `HostError` for unopened/unknown
-hosts). `open` everything auto or through `env`; acts/queries on a closed host
-fail `HostError { reason: "not-open" }`. A stopped manual host can be
-relaunched; auto hosts cannot be started by `env`.
+tags — for example `UiPressError`, `UiCapabilityError`, `UiWaitTimeoutError`,
+`Tool.ControlError`, `LlmCallError`, `LlmModeError` — plus `HostError` for
+unopened/unknown hosts. `open` everything auto or through `env`; acts/queries
+on a closed host fail `HostError { reason: "not-open" }`. A stopped manual host
+can be relaunched; auto hosts cannot be started by `env`, and `llm()`/`tool()`
+hosts have no lifecycle.
 
 ### Environment and network
 
@@ -188,10 +193,11 @@ const dropped = yield* act({ host: "env", op: "cut" })            // drops conne
 yield* act({ host: "env", op: "heal" })                           // clears conditions; buffered bytes flush
 ```
 
-Set `network: true` in the options to enable chaos ops and `ctx.network`
-(`connections()`). Every launched TUI is pinned through the chaos TCP proxy;
-the Drive control plane and `opencode` SDK stay direct. `network` conditions
-are `{ latencyMs?, jitterMs?, blackhole?, refuseNew? }` and replace the whole
+Set `network: true` in the options to enable chaos ops and `network` on the
+context (`connections()`). Every launched TUI and `gui()` host is pinned
+through the chaos TCP proxy; the Drive control plane and `opencode` SDK stay
+direct, so only frontend HTTP/SSE traffic degrades. `network` conditions are
+`{ latencyMs?, jitterMs?, blackhole?, refuseNew? }` and replace the whole
 state (omitted fields reset). Without `network: true`, chaos ops fail with
 `OpenCodeDriverError`.
 
@@ -200,7 +206,9 @@ A quiet blackhole does not raise the TUI's reconnect overlay; that needs
 `"server"` lets you screenshot/drive TUIs in their outage state; `start`
 re-attaches the server and LLM stub. Stopping the server mid-stream abandons the
 in-flight answer (recorded status `abandoned`, not a failure). Use
-`OPENCODE_DRIVE_DB=restart.sqlite` so generations share a database.
+`OPENCODE_DRIVE_DB=restart.sqlite` so generations share a database (relative
+paths resolve under the isolated run's OpenCode data directory; the default is
+`:memory:`).
 
 ```ts
 import { Effect } from "effect"
@@ -399,14 +407,14 @@ export default OpenCodeDriver.use(
 - `awaitCancelled()` observes session interruption or transport disconnect;
   skip terminal settlement when it resolves. Handle callbacks are interrupted
   the same way. Detached background shell handlers continue after their launch
-  response and are interrupted at shutdown.
+  response; they are interrupted at shutdown and do not fail settlement.
 - Dynamic effective names (including flattened namespace) may not collide with
   static adapters. Only declared tools are intercepted; the rest keep real
   OpenCode implementations. Static progress accepts `string | Result`;
   dynamic progress takes the JSON metadata record directly.
 - Handle callbacks record background `progress`/`succeed`/`fail` steps; raw
-  acts/helpers are foreground steps. Settlement fails on unsettled static tool
-  calls and clears dynamic registrations.
+  acts/helpers are foreground steps. Settlement fails on unsettled foreground
+  static tool calls and clears dynamic registrations.
 
 Dynamic spec example:
 
@@ -446,7 +454,8 @@ hosts: {
 }
 ```
 
-`hosts.alice.recording` is typed only when `recording: true`. Label moments
+`hosts.alice.recording` is typed only when `recording: true` and exposes
+`path`, `timeline`, `mark`, and `finish`. Label moments
 during the run; the exported MP4 gets a burned-in footer (segment label
 bottom-left, elapsed timecode and "drive" branding bottom-right):
 
@@ -508,31 +517,60 @@ an after-only demo:
 ## Replay And The Replay Tree
 
 Every hosts run writes `replay-v1` by default under `<media>/replay/`
-(`replay.json`, `frames/<sha>.json`, `shots/<sha>.<png|ext>`). Opt out with
-`replay: false`; `RunReport.replay` is the absolute path (or unset when
-disabled). Default media is
-`<system tmp>/opencode-drive/output/<run-id>/generation-0`; set
-`OPENCODE_DRIVE_MEDIA_DIR` for a stable root.
+(`replay.json`, content-addressed `frames/<sha256>.json`, and
+`shots/<sha256>.<ext>`). Opt out with `replay: false` or supply your own
+`recorder` instead of the default replay recorder; `RunReport.replay` is the
+absolute path to `replay.json` when the default recorder ran, unset otherwise.
+Default media is `<system tmp>/opencode-drive/output/<run-id>/generation-0`;
+set `OPENCODE_DRIVE_MEDIA_DIR` for a stable root.
 
-Each foreground act is one step `{ host, op, args }` with every live surface
-host observed afterwards. Successful waits/screenshots mark the current step's
-observations `settled: true` and record wait descriptions in `meta.waits`.
-LLM answers are background `respond` steps with actual outputs and status;
-tool handle callbacks are background `progress`/`succeed`/`fail` steps.
-`env` start/stop steps add/remove manual client observations. Outcome is
-`pass` or `fail` with `failedStep` when a failing act is attributed; a caught
-`UiWaitTimeoutError` can still pass.
+`replay.json` holds `hosts` (id, kind, surface, metadata such as viewport and
+recording flags), `boot` (observations after auto hosts open), `steps`, and
+`outcome`. Each step records one action `{ host, op, args }` (or a background
+step), the `observe` map of every live surface host afterwards (terminal
+`frame` path and `screenHash`; image `screenshot` and `screenHash`, plus
+`snapshot` when available), monotonic `tStartNs`/`tEndNs`, and `failures` or
+`events` when present. Terminal observations get a `screenshot` PNG rendered
+lazily once the step's final observation is known; boot terminal observations
+have `settled: true` but no `screenshot` PNG.
 
-`replay-v1` is the shared tree leaf: terminal observations carry a masked
-typed-span `screenHash` (spinners, durations, clocks, timestamps, and
-`ses_/msg_/call_/prt_/per_/inv_/tool_` ids masked), image observations hash
-the PNG. The replay tree viewer concept reads replays under a root and builds
-the tree in memory with `buildTree`: roots group by host signature, node keys
-combine parent, semantic action (streaming pacing dropped), and keyed-host
-screen/state hashes; same action reaching different screens splits into
-divergent sibling nodes naming the differing hosts, while all-unsettled steps
-share the fixed `"unsettled"` key. Every replay sharing a node contributes its
-own panel per host for side-by-side comparison.
+Settling rules:
+
+- Queries (`waitFor`, `getElement`, `getNode`, `screenshot`) capture their
+  cutoff when the wait begins and, on success, mark the latest eligible step's
+  observations `settled: true`, append the description to `meta.waits`, and
+  refresh every live host. Foreground steps started after the wait began are
+  not settled by it; waits before the first step go to `boot.meta.waits`.
+  Repeated waits re-settle the latest step only when no unsettled step remains.
+- LLM answers are background `respond` steps reserved at start and completed
+  with actual outputs and `meta.status` (`completed`, `interrupted`,
+  `abandoned`); tool handle callbacks reserve/complete background
+  `progress`/`succeed`/`fail` steps, while raw tool acts are foreground steps.
+- `env` `start`/`stop` steps add or remove manual client observations; stopped
+  hosts' recordings are still exported.
+- `outcome` is `pass` or `fail` with optional `failure` and `failedStep` when
+  a failing act is attributed. A caught `UiWaitTimeoutError` can still pass; a
+  failed act keeps its `failures` entry in the step.
+
+To inspect a run, open the `RunReport.replay` path (or
+`<media>/replay/replay.json`): open `shots/*.png` directly, render a
+`frames/*.json` frame with `renderFrame` from `opencode-drive/recording`, or
+decode/validate documents with `decodeReplay`/`decodeReplaySync` from
+`opencode-drive/replay`. Terminal `screenHash` is `sha256:` over styled spans
+after trailing blank cells are trimmed and volatile text is masked (spinner
+glyphs and the 8-cell activity bar, composer prompt suggestions, devtools
+runtime status, startup overlay, durations, clock times, ISO timestamps, and
+`ses_/msg_/call_/prt_/per_/inv_/tool_` ids); image observations hash the PNG
+bytes. `maskScreenText` and `screenHash` are exported from
+`opencode-drive/replay` for reuse.
+
+The replay tree viewer (a separate consumer, not shipped in this package)
+groups replays by host signature and keys nodes by parent, semantic action
+(streaming pacing dropped), and keyed-host screen/state hashes; the same action
+reaching different screens splits into divergent siblings naming the differing
+hosts, while all-unsettled steps share the fixed `"unsettled"` key. Every
+replay sharing a node contributes its own panel per host for side-by-side
+comparison.
 
 ## Reports And Paths
 
@@ -540,7 +578,8 @@ own panel per host for side-by-side comparison.
 `OpenCodeDriver.make(options)` returns context + `settle()` and requires a
 scope; always call `settle()` before leaving it. `RunReport` =
 `{ artifacts, retained, recordings, compatibility, replay? }`, schema-validated
-with branded absolute paths (`decodeAbsolutePath`, `decodeRunReport`).
+with branded absolute paths (`OpenCodeDriver.decodeAbsolutePath`,
+`OpenCodeDriver.decodeRunReport`; `AbsolutePath` is exported there too).
 `OpenCodeDriver.use` removes the artifact directory unless
 `keepArtifacts: true`; media (screenshots, recordings, replay) lives under the
 media root and remains for inspection.
@@ -593,7 +632,7 @@ Worth an issue:
 
 - Wrong, confusing, or silent failures: an empty error message, a `press`
   string that typed literally, a timeout with no frame, a hang in settlement.
-- Stale dependencies or protocol drift: a pinned `@opencode-ai/*` client that
+- Stale dependencies or protocol drift: a pinned `@opencode/client` that
   cannot decode a current server response.
 - Documentation gaps: something this skill or the README should have said.
 - Wish-list items: a capability you had to hand-roll in a script (filesystem
