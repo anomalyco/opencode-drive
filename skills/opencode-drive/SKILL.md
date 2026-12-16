@@ -363,7 +363,9 @@ export default OpenCodeDriver.use(
         }),
         Llm.finish("tool-calls"),
       )
+      yield* hosts.llm.queue(Llm.text("Handled."))
       yield* hosts.alice.submit("Run it")
+      yield* hosts.alice.waitFor("Handled.")
     }),
 )
 ```
@@ -387,10 +389,12 @@ export default OpenCodeDriver.use(
         }),
         Llm.finish("tool-calls"),
       )
+      yield* hosts.llm.queue(Llm.text("Compiled."))
       yield* hosts.alice.submit("Compile")
       const call = yield* hosts.shell.take("call_shell")
       yield* hosts.shell.progress(call.id, `Running ${call.input.command}\n`)
       yield* hosts.shell.succeed(call.id, { output: "Controlled success\n", exit: 0 })
+      yield* hosts.alice.waitFor("Compiled.")
     }),
 )
 ```

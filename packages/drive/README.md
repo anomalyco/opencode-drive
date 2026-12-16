@@ -216,7 +216,7 @@ export default OpenCodeDriver.useReport(
 - `retained`: whether `keepArtifacts: true` kept the artifact directory.
 - `recordings`: absolute paths of every exported TUI recording, including ones from hosts stopped mid-run.
 - `compatibility`: negotiated or legacy `EndpointCompatibility` records for the server and every frontend host.
-- `replay`: absolute path to `replay.json` when replay recording ran; absent with `replay: false`.
+- `replay`: absolute path to `replay.json` when the default replay recorder ran; absent with `replay: false` or a custom `recorder`.
 
 ```ts
 import { Effect } from "effect"
@@ -242,9 +242,9 @@ scope, and the program must call `settle()` before leaving that scope.
 stops hosts, finishes recordings, and finalizes the replay.
 
 Settlement failures are program failures. Settlement fails when a normal LLM
-request is unanswered, when a static tool call remains unsettled, or when an
-export fails. An unexpected host process exit fails the run. Timeout severity
-is split: `UiWaitTimeoutError` (a wait or immediate numeric-target deadline) is
+request is unanswered, when a static tool call remains unsettled, when a
+dynamic tool invocation remains unsettled, or when an export fails. An
+unexpected host process exit fails the run. Timeout severity is split: `UiWaitTimeoutError` (a wait or immediate numeric-target deadline) is
 catchable and safe to branch on; `UiTimeoutError` (an unanswered UI RPC) aborts
 the whole run even when caught.
 

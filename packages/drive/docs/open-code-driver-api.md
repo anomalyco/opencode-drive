@@ -69,7 +69,8 @@ recordings, finalizes the replay, and releases the scope. A settlement failure
 fails the program; when both the program and settlement fail, both causes are
 preserved. Settlement failures include unanswered normal LLM requests, unsettled
 foreground static tool calls (detached background shells are excluded and
-interrupted at shutdown), and failed recording exports.
+interrupted at shutdown), unsettled dynamic tool invocations, and failed
+recording exports.
 
 ### `HostsOptions`
 
@@ -300,9 +301,9 @@ Queries:
   `CallInfo`.
 
 Normal requests receive arrival-time call ids `llm#1`, `llm#2`, … in arrival
-order. `serve`, `queue`, and `send` cannot be mixed: `serve` must be the
-only response mode, so `serve` fails after `queue`/`send` and
-`queue`/`send` fail after `serve`. Mode/rejection errors are
+order. `serve` cannot be mixed with `queue`/`send`: it must be the only
+response mode, so `serve` fails after `queue`/`send` and `queue`/`send` fail
+after `serve`. Mode/rejection errors are
 `LlmModeError`, `LlmControllerError`, `LlmCallError`, or `HostError`.
 Settlement fails on any unanswered normal request in every mode, and on
 `LlmControllerError`/`LlmSettlementError` (including unused queued responses or
@@ -633,11 +634,13 @@ Producer behavior with the default recorder:
   observations over the selected step's previous ones (fresh ones carry
   `settled: true` when capture succeeds), appends the description to
   `meta.waits`, and renders the pending final PNG when the next step starts or
-  at finalize. It selects the latest eligible step before the cutoff, preferring
-  an unsettled completed background step, then the newest in-flight background
-  step, then the latest step in scope; foreground steps started after the wait
-  began are never settled by it. Before the first step, descriptions go to
-  `boot.meta.waits` and boot is re-observed.
+  at finalize. A wait's eligible scope is the latest foreground step started
+  before the cutoff plus any background steps started since it, or background
+  steps alone when no foreground step precedes the cutoff. It selects the newest
+  unsettled completed step, then the newest unsettled in-flight step, then the
+  latest step in scope when no unsettled step remains; foreground steps started
+  after the wait began are never settled by it. Before the first step,
+  descriptions go to `boot.meta.waits` and boot is re-observed.
 - **Background steps**: `reserve(action)` appends a step with no observations
   and a start time; `complete(handle, { args?, status?, error? })` fills the
   action args (for example LLM outputs), status meta, observations, end time,
@@ -688,7 +691,8 @@ members of its `Errors` namespace (except `RpcClientError`, which is only in
 `Errors`, and `Tool.*`, which are exported by the `Tool` namespace;
 `ReplayStoreError` is also exported from `opencode-drive/replay`). The
 `OpenCodeDriver` namespace re-exports the driver, host, UI, LLM, and
-simulation errors:
+simulation errors, covering every error below except `FileSystemError`,
+`ReplayStoreError`, `RpcClientError`, and the `Tool.*` errors:
 
 - `HostError` — `host`, `reason`, `message`.
 - `OpenCodeDriverError` — `operation`, `message` (driver/CLI/recording/network
