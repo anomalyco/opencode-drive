@@ -8,6 +8,7 @@ import type { NetworkConditions } from "../driver/network.js"
 import type * as OpenCodeSdk from "../driver/opencode.js"
 import type { RunReport } from "../driver/report.js"
 import type * as OpenCodeUi from "../driver/ui.js"
+import type { ReplayStoreError } from "../replay/store.js"
 import type * as OpenCodeInstance from "../instance/runtime.js"
 import type { ProjectFileSystem } from "../project.js"
 import type {
@@ -93,7 +94,7 @@ export type BoundAct<Ops extends OpMap, E> = <K extends keyof Ops & string>(
 ) => Effect.Effect<Ops[K]["reply"], E | HostError>
 
 export interface QueryContext {
-  readonly settled: (description: string) => Effect.Effect<void>
+  readonly settled: (description: string) => Effect.Effect<void, ReplayStoreError>
 }
 
 export interface RecordedAction {
@@ -190,11 +191,13 @@ export type EnvError =
   | OpenCodeDriverError
   | LlmController.LlmControllerError
   | SimulationCompatibilityError
+  | ReplayStoreError
 
 export type HostsError =
   | EnvError
   | OpenCodeUi.UiPredicateError
   | OpenCodeUi.UiWaitOptionsError
+  | ReplayStoreError
 
 export interface Act<HS extends Hosts> {
   <K extends keyof HS & string, Op extends keyof OpsOf<HS[K]> & string>(
