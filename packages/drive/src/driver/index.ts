@@ -477,6 +477,9 @@ export type {
   HostsError,
   HostsSettleError,
 } from "../host/types.js"
+export { gui } from "../host/gui.js"
+export { llm } from "../host/llm.js"
+export { tool } from "../host/tool.js"
 export { tui } from "../host/tui.js"
 export {
   UiCapabilityError,

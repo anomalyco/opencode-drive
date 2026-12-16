@@ -5,7 +5,28 @@ export * as Errors from "./errors.js"
 export * as Tool from "./tool/index.js"
 export { Frontend, Image, Terminal } from "./client/protocol.js"
 export { HostError, gui, llm, noopRecorder, tool, tui } from "./host/index.js"
-export { LlmCallError } from "./driver/llm-controller.js"
+export {
+  FileSystemError,
+  LlmCallError,
+  LlmControllerError,
+  LlmModeError,
+  LlmSettlementError,
+  OpenCodeDriverError,
+  ReplayStoreError,
+  RuneLaunchError,
+  SimulationCompatibilityError,
+  SimulationConnectionError,
+  SimulationRequestError,
+  UiCapabilityError,
+  UiElementAmbiguousError,
+  UiNodeAmbiguousError,
+  UiPredicateError,
+  UiPressError,
+  UiScreenshotError,
+  UiTimeoutError,
+  UiWaitOptionsError,
+  UiWaitTimeoutError,
+} from "./errors.js"
 export type {
   Act,
   ArgsField,
@@ -84,7 +105,9 @@ export type {
   ToolQueries,
 } from "./host/index.js"
 export type {
+  HostsOptions,
   OpenCode,
+  Options,
   RuneOptions,
   Recording,
   Tui,
@@ -101,7 +124,6 @@ export type {
   ProjectFileSystem,
   OpenCodeConfig,
   OpenCodeTuiConfig,
-  FileSystemError,
   JsonObject,
   JsonValue,
 } from "./project.js"
