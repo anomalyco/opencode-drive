@@ -4,7 +4,6 @@ import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import * as Semaphore from "effect/Semaphore"
 import type { Terminal } from "../client/protocol.js"
-import { renderFrame } from "../recording/render.js"
 import type { CapturedFrame as RecordedCapturedFrame } from "../recording/types.js"
 import { sha256Hex } from "./hash.js"
 import {
@@ -175,8 +174,11 @@ export const make = Effect.fn("ReplayStore.make")(function* (
   ) =>
     lock.withPermit(
       Effect.gen(function* () {
-        const png = yield* Effect.try({
-          try: () => renderFrame(frame),
+        const png = yield* Effect.tryPromise({
+          try: async () => {
+            const { renderFrame } = await import("../recording/render.js")
+            return renderFrame(frame)
+          },
           catch: (cause) => error("replay.render", cause),
         })
         return yield* writeShotUnlocked(png, "png")

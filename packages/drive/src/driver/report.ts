@@ -18,6 +18,7 @@ export const RunReport = Schema.Struct({
   retained: Schema.Boolean,
   recordings: Schema.Array(AbsolutePath),
   compatibility: Schema.Array(EndpointCompatibility),
+  replay: Schema.optionalKey(AbsolutePath),
 })
 export interface RunReport extends Schema.Schema.Type<typeof RunReport> {}
 

@@ -4,6 +4,7 @@ import * as Ref from "effect/Ref"
 import * as Scope from "effect/Scope"
 import type { Frontend, Terminal } from "../client/protocol.js"
 import type { Recording } from "../driver/client.js"
+import type { ReplayStoreError } from "../replay/store.js"
 import * as OpenCodeTui from "../driver/client.js"
 import * as OpenCodeUi from "../driver/ui.js"
 import type * as SimulationConnector from "../simulation/connector.js"
@@ -84,27 +85,40 @@ export interface TuiBaseQueries {
     options?: OpenCodeUi.WaitOptions,
   ) => Effect.Effect<
     Frontend.State,
-    OpenCodeUi.OperationError | OpenCodeUi.WaitError | OpenCodeUi.UiPredicateError | E | HostError
+    | OpenCodeUi.OperationError
+    | OpenCodeUi.WaitError
+    | OpenCodeUi.UiPredicateError
+    | ReplayStoreError
+    | E
+    | HostError
   >
   getElement: (
     target: number | string | OpenCodeUi.ElementQuery,
     options?: OpenCodeUi.WaitOptions,
   ) => Effect.Effect<
     Frontend.Element,
-    OpenCodeUi.OperationError | OpenCodeUi.WaitError | OpenCodeUi.UiElementAmbiguousError | HostError
+    | OpenCodeUi.OperationError
+    | OpenCodeUi.WaitError
+    | OpenCodeUi.UiElementAmbiguousError
+    | ReplayStoreError
+    | HostError
   >
   getNode: (
     target: string | OpenCodeUi.SemanticQuery,
     options?: OpenCodeUi.WaitOptions,
   ) => Effect.Effect<
     Frontend.SemanticNode,
-    OpenCodeUi.SemanticOperationError | OpenCodeUi.WaitError | OpenCodeUi.UiNodeAmbiguousError | HostError
+    | OpenCodeUi.SemanticOperationError
+    | OpenCodeUi.WaitError
+    | OpenCodeUi.UiNodeAmbiguousError
+    | ReplayStoreError
+    | HostError
   >
   state: () => Effect.Effect<Frontend.State, OpenCodeUi.OperationError | HostError>
   snapshot: () => Effect.Effect<Frontend.SemanticSnapshot, OpenCodeUi.SemanticOperationError | HostError>
   matches: (text: string) => Effect.Effect<boolean, OpenCodeUi.OperationError | HostError>
   capture: () => Effect.Effect<Terminal.CapturedFrame, OpenCodeUi.OperationError | HostError>
-  screenshot: (name?: string) => Effect.Effect<string, OpenCodeUi.ScreenshotError | HostError>
+  screenshot: (name?: string) => Effect.Effect<string, OpenCodeUi.ScreenshotError | ReplayStoreError | HostError>
 }
 
 export type TuiRecording = Recording

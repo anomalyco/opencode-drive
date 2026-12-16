@@ -9,6 +9,7 @@ import { error as driverError, type OpenCodeDriverError } from "../driver/error.
 import type * as LlmController from "../driver/llm-controller.js"
 import type { Network as OpenCodeNetworkService, NetworkConditions } from "../driver/network.js"
 import type * as OpenCodeInstance from "../instance/runtime.js"
+import type { ReplayStoreError } from "../replay/store.js"
 import type {
   CompatibilityPolicy,
   EndpointCompatibility,
@@ -60,7 +61,7 @@ export interface EnvironmentController {
   readonly slots: ReadonlyMap<string, EnvironmentHostSlot>
   readonly act: (op: string, args: unknown) => Effect.Effect<unknown, EnvError>
   readonly startServer: () => Effect.Effect<unknown, EnvError>
-  readonly startAuto: () => Effect.Effect<void, HostError>
+  readonly startAuto: () => Effect.Effect<void, HostError | ReplayStoreError>
   readonly stopAll: () => Effect.Effect<void>
   readonly hostApi: (
     id: string,
@@ -103,7 +104,9 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
     })
   }
 
-  const stopSlot = (slot: EnvironmentHostSlot): Effect.Effect<void, HostError> =>
+  const stopSlot = (
+    slot: EnvironmentHostSlot,
+  ): Effect.Effect<void, HostError | ReplayStoreError> =>
     Effect.gen(function* () {
       const current = yield* Ref.get(slot.instances)
       if (Option.isNone(current))
@@ -115,19 +118,23 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
       slot.current = undefined
       const scope = yield* Ref.get(slot.scopes)
       yield* Ref.set(slot.scopes, Option.none())
-      yield* slot.host.stop(current.value).pipe(
-        Effect.ensuring(
-          Effect.suspend(() =>
-            Option.isSome(scope) ? Scope.close(scope.value, Exit.void) : Effect.void,
-          ).pipe(Effect.andThen(options.recorder.unregister(slot.id))),
-        ),
+      const stopExit = yield* Effect.exit(slot.host.stop(current.value))
+      yield* (Option.isSome(scope)
+        ? Scope.close(scope.value, Exit.void)
+        : Effect.void)
+      const unregisterExit = yield* Effect.exit(
+        options.recorder.unregister(slot.id),
       )
+      if (Exit.isFailure(stopExit))
+        return yield* Effect.failCause(stopExit.cause)
+      if (Exit.isFailure(unregisterExit))
+        return yield* Effect.failCause(unregisterExit.cause)
     })
 
   const startSlot = (
     slot: EnvironmentHostSlot,
     requireManual: boolean,
-  ): Effect.Effect<void, HostError> =>
+  ): Effect.Effect<void, HostError | ReplayStoreError> =>
     Effect.gen(function* () {
       if (requireManual) {
         if (!slot.host.lifecycle)
