@@ -1,11 +1,13 @@
-import { defineScript } from "opencode-drive"
+import { defineScript, Llm } from "opencode-drive"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
+import * as Stream from "effect/Stream"
 
 export default defineScript({
   tools: ["shell"],
-  run: ({ tools, artifacts }) =>
+  run: ({ tools, artifacts, llm }) =>
     Effect.gen(function* () {
+      yield* llm.serve(() => Stream.make(Llm.finish("stop")))
       const shells = yield* tools.control("shell")
       const options = yield* Effect.tryPromise(async () => {
         const config: unknown = await Bun.file(
