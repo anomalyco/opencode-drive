@@ -1049,4 +1049,278 @@ describe("LlmController", () => {
     })
   })
 
+  it.live("records synchronous listener failures without killing the dispatcher", () => {
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach")
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+      sendResult(
+        socket,
+        frame,
+        frame.method === "llm.attach" ? { attached: true } : { ok: true },
+      )
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      const finished = yield* Deferred.make<void>()
+      yield* llm.listen({
+        started: () => {
+          throw new Error("started listener exploded")
+        },
+        finished: () =>
+          Deferred.succeed(finished, undefined).pipe(Effect.asVoid),
+      })
+      yield* llm.serve(() =>
+        LlmController.response(
+          Llm.text("served", { delay: 0, chunkSize: 100 }),
+        ),
+      )
+      yield* Deferred.await(finished).pipe(Effect.timeout("2 seconds"))
+      const failure = yield* llm.settle().pipe(
+        Effect.timeout("2 seconds"),
+        Effect.flip,
+      )
+      expect(failure).toMatchObject({
+        _tag: "LlmControllerError",
+        operation: "listen",
+      })
+      expect((failure as Error).message).toContain("started listener exploded")
+    })
+  })
+
+  it.live("fails settlement when a listener fails while flushing finished events", () => {
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach")
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+      sendResult(
+        socket,
+        frame,
+        frame.method === "llm.attach" ? { attached: true } : { ok: true },
+      )
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      yield* llm.listen({
+        started: () => Effect.void,
+        finished: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(entered, undefined)
+            yield* Deferred.await(release)
+            yield* Effect.die(new Error("finished listener exploded"))
+          }),
+      })
+      yield* llm.queue(Llm.text("queued", { delay: 0, chunkSize: 100 }))
+      yield* Deferred.await(entered).pipe(Effect.timeout("2 seconds"))
+      const settling = yield* Effect.forkChild(
+        llm.settle().pipe(Effect.timeout("2 seconds"), Effect.flip),
+      )
+      // Wait until settle has reached Done and marked itself settled while
+      // the finished event is still flushing.
+      yield* Effect.gen(function* () {
+        while (true) {
+          const error = yield* llm.take().pipe(Effect.flip)
+          if (
+            error instanceof LlmController.LlmControllerError &&
+            error.message.includes("settled")
+          )
+            return
+          yield* Effect.yieldNow
+        }
+      })
+      yield* Deferred.succeed(release, undefined)
+      const failure = yield* Fiber.join(settling)
+      expect(failure).toMatchObject({
+        _tag: "LlmControllerError",
+        operation: "listen",
+      })
+      expect((failure as Error).message).toContain(
+        "finished listener exploded",
+      )
+    })
+  })
+
+  it.live("lets a listener respond to another call without deadlocking", () => {
+    const secondRequest = { ...request, id: "exchange-2" }
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        for (const params of [request, secondRequest])
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "llm.request",
+              params,
+            }),
+          )
+      }
+      sendResult(
+        socket,
+        frame,
+        frame.method === "llm.attach" ? { attached: true } : { ok: true },
+      )
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      yield* llm.take("llm#2")
+      yield* llm.listen({
+        started: (call) =>
+          call.call === "llm#1"
+            ? llm
+                .respond("llm#2", [
+                  Llm.text("nested", { delay: 0, chunkSize: 100 }),
+                ])
+                .pipe(Effect.orDie)
+            : Effect.void,
+        finished: () => Effect.void,
+      })
+      yield* llm.queue(Llm.text("first", { delay: 0, chunkSize: 100 }))
+      yield* llm.settle().pipe(Effect.timeout("2 seconds"))
+
+      const chunks = peer.received
+        .map(({ request: frame }) => frame)
+        .filter((frame) => frame.method === "llm.chunk")
+      expect(chunks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            params: {
+              id: "exchange-1",
+              items: [{ type: "textDelta", text: "first" }],
+            },
+          }),
+          expect.objectContaining({
+            params: {
+              id: "exchange-2",
+              items: [{ type: "textDelta", text: "nested" }],
+            },
+          }),
+        ]),
+      )
+    })
+  })
+
+  it.live("lets a listener send a reply to a waiting call without deadlocking", () => {
+    const secondRequest = { ...request, id: "exchange-2" }
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach") {
+        for (const params of [request, secondRequest])
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "llm.request",
+              params,
+            }),
+          )
+      }
+      sendResult(
+        socket,
+        frame,
+        frame.method === "llm.attach" ? { attached: true } : { ok: true },
+      )
+    })
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      yield* llm.take("llm#2")
+      const replied = yield* Deferred.make<void>()
+      yield* llm.listen({
+        started: () => Effect.void,
+        finished: (call) =>
+          call.call === "llm#1"
+            ? llm
+                .send(Llm.text("second", { delay: 0, chunkSize: 100 }))
+                .pipe(
+                  Effect.orDie,
+                  Effect.tap(() =>
+                    Deferred.succeed(replied, undefined).pipe(Effect.asVoid),
+                  ),
+                )
+            : Effect.void,
+      })
+      yield* llm.queue(Llm.text("first", { delay: 0, chunkSize: 100 }))
+      yield* Deferred.await(replied).pipe(Effect.timeout("2 seconds"))
+      yield* llm.settle().pipe(Effect.timeout("2 seconds"))
+
+      const chunks = peer.received
+        .map(({ request: frame }) => frame)
+        .filter((frame) => frame.method === "llm.chunk")
+      expect(chunks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            params: {
+              id: "exchange-1",
+              items: [{ type: "textDelta", text: "first" }],
+            },
+          }),
+          expect.objectContaining({
+            params: {
+              id: "exchange-2",
+              items: [{ type: "textDelta", text: "second" }],
+            },
+          }),
+        ]),
+      )
+    })
+  })
+
+  it.live("marks failed settlements settled so a later backend close keeps the original error", () => {
+    const peer = startTransportPeer(({ request: frame, socket }) => {
+      if (frame.method === "llm.attach")
+        socket.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "llm.request",
+            params: request,
+          }),
+        )
+      sendResult(
+        socket,
+        frame,
+        frame.method === "llm.attach" ? { attached: true } : { ok: true },
+      )
+    })
+    let stopped = false
+    const stopPeer = () => {
+      if (stopped) return
+      stopped = true
+      peer.stop()
+    }
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.sync(stopPeer))
+      const backend = yield* SimulationConnector.backend(peer.url)
+      const llm = yield* LlmController.make(backend)
+      yield* llm.take("llm#1")
+      const first = yield* llm.settle().pipe(Effect.flip)
+      expect(first).toBeInstanceOf(LlmController.LlmSettlementError)
+      stopPeer()
+      yield* backend.closed
+      yield* Effect.yieldNow
+      const second = yield* llm.settle().pipe(Effect.flip)
+      expect(second).toBeInstanceOf(LlmController.LlmSettlementError)
+    })
+  })
+
 })

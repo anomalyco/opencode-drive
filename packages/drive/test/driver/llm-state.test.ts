@@ -131,6 +131,18 @@ describe("LlmState", () => {
     expect(LlmState.callState(second, "nope")).toBe("invalid")
   })
 
+  it("startCall increments requestIndex", () => {
+    const state = LlmState.pushRequest(LlmState.initial, request("r1"))
+    const [next, start] = LlmState.startCall(
+      state,
+      "llm#1",
+      completion(),
+      Stream.empty,
+    )
+    expect(start?.index).toBe(0)
+    expect(next.requestIndex).toBe(1)
+  })
+
   it("fails settlement on any unanswered normal request without a mode set", () => {
     const unset = LlmState.pushRequest(LlmState.initial, request("r1"))
     expect(LlmState.inspectSettlement(unset)).toMatchObject({

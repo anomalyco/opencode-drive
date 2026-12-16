@@ -485,10 +485,21 @@ export { OpenCodeDriverError } from "./error.js"
 export { GuiLaunchError } from "./gui.js"
 export { RuneLaunchError } from "./rune.js"
 export {
+  LlmCallError,
   LlmControllerError,
   LlmModeError,
   LlmSettlementError,
 } from "./llm-controller.js"
+export { HostError } from "../host/types.js"
+export type {
+  Host,
+  Hosts,
+  HostsContext,
+  HostsDriver,
+  HostsError,
+  HostsSettleError,
+} from "../host/types.js"
+export { tui } from "../host/tui.js"
 export {
   UiCapabilityError,
   UiElementAmbiguousError,
