@@ -17,7 +17,8 @@ const BLOCK_SPINNER = /[■⬝]{2,}/g
 const ASK_SUGGESTION = /Ask anything… "[^"]*"?/g
 const COMMAND_SUGGESTION = /Run a command… "[^"]*"?/g
 // Devtools runtime status reflects event-loop delay, not screen content.
-const RUNTIME_STATUS = /[○⦿●](?= UI)/g
+const RUNTIME_STATUS = /[○⦿●] UI/g
+const RUNTIME_STATUS_FG: Color = [128, 128, 128, 255]
 // The startup overlay appears only when startup crosses a timer threshold.
 const STARTUP_OVERLAY = /^\s*⠿?\s*(?:Finishing startup…|Loading plugins…)$/gu
 
@@ -34,12 +35,17 @@ const SPINNER_PLACEHOLDER = "⠿"
 const MASK_RULES: ReadonlyArray<{
   readonly pattern: RegExp
   readonly replacement: string
+  readonly normalizeStyle?: (cell: Cell) => Cell
 }> = [
   { pattern: SPINNER_GLYPHS, replacement: SPINNER_PLACEHOLDER },
   { pattern: BLOCK_SPINNER, replacement: SPINNER_PLACEHOLDER },
   { pattern: ASK_SUGGESTION, replacement: "Ask anything… \"<suggestion>\"" },
   { pattern: COMMAND_SUGGESTION, replacement: "Run a command… \"<command>\"" },
-  { pattern: RUNTIME_STATUS, replacement: "○" },
+  {
+    pattern: RUNTIME_STATUS,
+    replacement: "○ UI",
+    normalizeStyle: (cell) => ({ ...cell, fg: RUNTIME_STATUS_FG }),
+  },
   { pattern: STARTUP_OVERLAY, replacement: "" },
   { pattern: ISO_TIMESTAMP, replacement: "<timestamp>" },
   { pattern: COMPOUND_DURATION, replacement: "<duration>" },
@@ -82,6 +88,7 @@ function applyMaskRule(
   cells: ReadonlyArray<Cell>,
   pattern: RegExp,
   replacement: string,
+  normalizeStyle?: (cell: Cell) => Cell,
 ): Cell[] {
   const starts: number[] = []
   let text = ""
@@ -110,7 +117,8 @@ function applyMaskRule(
     if (match.start < cursor) continue
     for (let index = cursor; index < match.start; index += 1)
       result.push(cells[index]!)
-    const style = cells[match.start]!
+    const matched = cells[match.start]!
+    const style = normalizeStyle === undefined ? matched : normalizeStyle(matched)
     for (const char of replacement)
       result.push({
         char,
@@ -140,7 +148,12 @@ function normalizeLine(spans: Spans) {
   while (cells.length > 0 && cells[cells.length - 1]!.char === " ") cells.pop()
   let masked: ReadonlyArray<Cell> = cells
   for (const rule of MASK_RULES)
-    masked = applyMaskRule(masked, rule.pattern, rule.replacement)
+    masked = applyMaskRule(
+      masked,
+      rule.pattern,
+      rule.replacement,
+      rule.normalizeStyle,
+    )
   const groups: StyledText[] = []
   for (const cell of masked) {
     const previous = groups[groups.length - 1]

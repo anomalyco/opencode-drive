@@ -97,6 +97,21 @@ describe("screenHash", () => {
       expect(screenHash(frame("✓ Server  ○ UI  Theme"))).toBe(
         screenHash(frame("✓ Server  ● UI  Theme")),
       )
+      const runtimeStatus = (
+        glyph: string,
+        color: typeof fg | typeof red | typeof blue,
+      ) =>
+        spanFrame([
+          { text: "✓ Server  ", color: blue },
+          { text: glyph + " UI", color },
+          { text: "  Theme", color: blue },
+        ])
+      expect(screenHash(runtimeStatus("●", red))).toBe(
+        screenHash(runtimeStatus("⦿", fg)),
+      )
+      expect(screenHash(runtimeStatus("●", red))).toBe(
+        screenHash(runtimeStatus("○", blue)),
+      )
       expect(screenHash(frame("                   ⠋ Finishing startup…"))).toBe(
         screenHash(frame("")),
       )
