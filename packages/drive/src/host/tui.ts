@@ -327,27 +327,38 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
     queries: (i: TuiInstance, ctx: QueryContext) => {
       const base: TuiBaseQueries = {
         waitFor: (target, options) =>
-          i.ui.waitFor(target, options).pipe(
-            Effect.tap(() => ctx.settled(`waitFor ${describeTarget(target)}`)),
-          ),
+          Effect.suspend(() => {
+            // Capture the settle cutoff when the wait begins, not after it ends.
+            const settled = ctx.settled(`waitFor ${describeTarget(target)}`)
+            return i.ui
+              .waitFor(target, options)
+              .pipe(Effect.tap(() => settled))
+          }),
         getElement: (target, options) =>
-          i.ui.getElement(target, options).pipe(
-            Effect.tap(() => ctx.settled(`getElement ${describeTarget(target)}`)),
-          ),
+          Effect.suspend(() => {
+            const settled = ctx.settled(`getElement ${describeTarget(target)}`)
+            return i.ui
+              .getElement(target, options)
+              .pipe(Effect.tap(() => settled))
+          }),
         getNode: (target, options) =>
-          i.ui.getNode(target, options).pipe(
-            Effect.tap(() => ctx.settled(`getNode ${describeTarget(target)}`)),
-          ),
+          Effect.suspend(() => {
+            const settled = ctx.settled(`getNode ${describeTarget(target)}`)
+            return i.ui
+              .getNode(target, options)
+              .pipe(Effect.tap(() => settled))
+          }),
         state: () => i.ui.state(),
         snapshot: () => i.ui.snapshot(),
         matches: (text) => i.ui.matches(text),
         capture: () => i.ui.capture(),
         screenshot: (name) =>
-          i.ui.screenshot(name).pipe(
-            Effect.tap(() =>
-              ctx.settled(name === undefined ? "screenshot" : `screenshot ${name}`),
-            ),
-          ),
+          Effect.suspend(() => {
+            const settled = ctx.settled(
+              name === undefined ? "screenshot" : `screenshot ${name}`,
+            )
+            return i.ui.screenshot(name).pipe(Effect.tap(() => settled))
+          }),
       }
       return (i.recording === undefined
         ? base
