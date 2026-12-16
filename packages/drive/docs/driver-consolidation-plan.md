@@ -10,7 +10,7 @@ removed; the end state is documented in
 [OpenCode Driver API](./open-code-driver-api.md) and
 [OpenCode Driver Architecture](./open-code-driver-architecture.md).
 
-## Status
+## Status: implemented in v3 (historical plan)
 
 Completed:
 
@@ -18,14 +18,14 @@ Completed:
   structured reports, and negotiated simulation compatibility.
 - **Tools and semantic UI (v1.x)**: provider-neutral tool lifecycle and
   semantic UI snapshots.
-- **Script-only CLI (v3 wave 1)**: only `run`, `check`, and `script init`;
+- **Script-only CLI (v3)**: only `run`, `check`, and `script init`;
   no live instances, daemon, control socket, global registry, or
   `--command.*` flags. The per-run manifest and isolation environment stay.
-- **Hosts and `act` (v3 wave 2)**: `tui()`, `gui()`, `llm()`, `tool()`;
+- **Hosts and `act` (v3)**: `tui()`, `gui()`, `llm()`, `tool()`;
   typed `act`; environment lifecycle and network operations; LLM call ids on
   arrival and background answer recording; one coordinated tool controller and
   producer batch; `gui()` host isolation for Rune.
-- **Replay recording (v3 wave 3)**: `replay-v1` schema, masked screen hash,
+- **Replay recording (v3)**: `replay-v1` schema, masked screen hash,
   content-addressed store, and `ReplayRecorder` enabled by default for hosts
   runs; `RunReport.replay`.
 - **Legacy API removal (v3)**: `defineScript`, the primary-TUI driver
@@ -45,10 +45,10 @@ Completed:
   action entry point. `ctx.hosts.<id>` helpers call `act`; queries read
   state and never mutate; host lifecycle and system conditions change only
   through the reserved `env` host.
-- Host `act` ops mirror the canonical frontend simulation protocol in
-  `src/client/protocol.ts`; only `submit` and `screenshot` are Drive-local
-  conveniences. Backend LLM, tool, and network control stay in scripts, never
-  CLI command flags.
+- UI host ops and helpers mirror the canonical frontend simulation
+  protocol in `src/client/protocol.ts`; only `submit` and `screenshot` are
+  Drive-local conveniences. Backend LLM, tool, and network control stay in
+  scripts, never CLI command flags.
 - One `llm()` host per run; answers stream outside the foreground act lock;
   settlement fails on any unanswered normal LLM request.
 - All tool hosts share one pre-project static controller and one dynamic
@@ -59,16 +59,16 @@ Completed:
 - Client hosts (`tui`, `gui`) are the only lifecycle hosts. `env` `start`
   accepts manual clients or `"server"`; `env` `stop` accepts open clients or
   `"server"`. Stopped host recordings remain in `RunReport.recordings`.
-- Every run records `replay-v1` by default; `replay: false` opts out;
-  `RunReport.replay` is schema-validated branded path. Replay finalizes on
-  success, program failure, settlement failure, and startup failure after the
-  recorder exists.
+- Every run records `replay-v1` by default; `replay: false` (or a custom
+  `recorder`) opts out; `RunReport.replay` is a schema-validated branded
+  `AbsolutePath`. Replay finalizes on success, program failure, settlement
+  failure, and startup failure after the recorder exists.
 - Protocol compatibility is reported truthfully; legacy fallback is never
   described as negotiated compatibility. `UiTimeoutError` is run-fatal even
   when caught; `UiWaitTimeoutError` is catchable.
 - Every process, socket, host scope, recording timeline, and temporary project
-  has one lifecycle owner. Public filesystem paths are schema-validated branded
-  values.
+  has one lifecycle owner. `RunReport` filesystem paths are schema-validated
+  branded `AbsolutePath` values.
 
 ## Completed phases
 
@@ -109,11 +109,12 @@ legacy fallback records.
 
 ### Phase 6: Script-only CLI
 
-Removed live `start`, `send --command.ui.*`, `stop`, `list`, `dir`,
-`init`, `restart`, `prune`, live recording flags, daemon, control socket, and
-global registry. Kept `run`, `check`, `script init`, per-run manifest,
-isolation env, and managed-service discovery for scripted processes.
-`--dev`/`--gui` CLI flags were dropped: the target comes from script options.
+Removed the live-instance commands `start`, `send --command.ui.*`, `stop`,
+`list`, `dir`, `init --name`, `restart`, and `prune`, along with live
+recording flags, daemon, control socket, and global registry. Kept `run`,
+`check`, `script init`, per-run manifest, isolation env, and managed-service
+discovery for scripted processes. `--dev`/`--gui` CLI flags were dropped:
+the target comes from script options.
 
 ### Phase 7: Hosts and `act`
 
@@ -130,6 +131,8 @@ Electron desktop, and manual/gui-rune launch modes.
 content-addressed store, and `ReplayRecorder`. Default on; records foreground
 acts, reserved/completed LLM and tool background steps, boot and per-host
 observations, waits/settled flags, failures/outcome, and `failedStep`.
+Wait cutoffs are captured when waits begin, foreground step slots are reserved
+before execution, and settled observations merge over prior captures.
 Reported via `RunReport.replay`.
 
 ## Follow-ups
