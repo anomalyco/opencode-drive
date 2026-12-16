@@ -35,8 +35,9 @@ Completed:
 ## Invariants
 
 - `OpenCodeDriver.use({ hosts }, program)` is the default safe lifecycle
-  boundary; `OpenCodeDriver.make({ hosts }, program)` requires a scope and
-  explicit terminal `settle()`.
+  boundary; `OpenCodeDriver.make({ hosts })` takes the same single options
+  argument, requires a scope, and returns context plus explicit terminal
+  `settle()`.
 - Scripts are Effect-only. `setup`, program, host actions, queries, and
   settlement return Effects; `llm.serve` handlers return Streams. There is no
   Promise API, compatibility shim, or `AbortSignal` cancellation convention.

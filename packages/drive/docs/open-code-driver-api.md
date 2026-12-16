@@ -231,6 +231,8 @@ interface GuiHostOptions {
   binary?: string   // built opencode-desktop executable
   checkout?: string // rune-desktop checkout Drive builds; ignored when binary is set
   viewport?: { width: number; height: number } // points; default 1280x800
+  scale?: number    // device pixels per point; default 2
+  theme?: "dark" | "light" // system appearance; default "dark"
   open?: "auto" | "manual"
   env?: Readonly<Record<string, string>>
   timeout?: number // startup deadline ms, including a checkout build
@@ -238,7 +240,11 @@ interface GuiHostOptions {
 ```
 
 Kind `"opencode-desktop"`, surface `"image"`, lifecycle client host. One of
-`binary` or `checkout` is required. Same action ops/helpers as `tui`.
+`binary` or `checkout` is required. Same action ops/helpers as `tui`,
+including the `focus`/`click` target contract (numeric targets resolve from
+one `state()` lookup and fail `UiWaitTimeoutError` if absent; `Element` and
+`SemanticNode` targets are sent identity-checked). Host metadata records
+`viewport`, `scale`, and `theme`.
 Queries are `TuiBaseQueries` without `capture`, plus
 `captureImage(): Effect<Image.CapturedFrame>`. `screenshot` writes Rune's PNG
 as is. Coordinates and sizes are logical points; on macOS Cmd is `super`, and
@@ -575,7 +581,10 @@ Producer behavior with the default recorder:
   captured after all auto hosts register. Manual hosts register on `env`
   `start` and unregister on `env` `stop`; every host id that appeared is listed
   in `hosts`. Host metadata (kind, surface, viewport, recording options, tool
-  name) goes into `hosts[].meta`.
+  name) goes into `hosts[].meta`. Boot observations are recorded with
+  `settled: true`; terminal hosts carry `frame` and `screenHash` (no
+  `screenshot` PNG is rendered for boot), while image hosts carry
+  `screenshot`, `screenHash`, and `snapshot` when available.
 - **Foreground steps**: one per `act`. The step records
   `{ host, op, args }` (omitting `args` when absent), monotonic nanosecond
   `tStartNs`/`tEndNs` since run start, `failures` if the act fails, and
