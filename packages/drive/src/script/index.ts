@@ -1,6 +1,5 @@
 import type {
   AutomaticScriptDefinition,
-  GuiScriptDefinition,
   ManualScriptDefinition,
   RuneScriptDefinition,
   ScriptDefinition,
@@ -12,7 +11,6 @@ type Defined<Definition> = Definition & {
 }
 
 export function defineScript(script: ManualScriptDefinition): Defined<ManualScriptDefinition>
-export function defineScript(script: GuiScriptDefinition): Defined<GuiScriptDefinition>
 export function defineScript(script: RuneScriptDefinition): Defined<RuneScriptDefinition>
 export function defineScript(
   script: AutomaticScriptDefinition,

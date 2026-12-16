@@ -5,7 +5,7 @@ export * as OpenCodeDriver from "./driver/index.js"
 export * as Errors from "./script/errors.js"
 export * as Tool from "./tool/index.js"
 export { Frontend, Image, Terminal } from "./client/protocol.js"
-export { HostError, llm, noopRecorder, tui } from "./host/index.js"
+export { HostError, gui, llm, noopRecorder, tui } from "./host/index.js"
 export { LlmCallError } from "./driver/llm-controller.js"
 export type {
   Act,
@@ -16,6 +16,13 @@ export type {
   EnvAction,
   EnvError,
   ErrorOf,
+  GuiError,
+  GuiHelpers,
+  GuiHost,
+  GuiHostOptions,
+  GuiInstance,
+  GuiOps,
+  GuiQueries,
   HelpersOf,
   Host,
   HostAction,
@@ -56,8 +63,6 @@ export type {
   TuiRecording,
 } from "./host/index.js"
 export type {
-  Gui,
-  GuiOptions,
   OpenCode,
   RuneOptions,
   Recording,

@@ -1,9 +1,10 @@
 import { describe, expectTypeOf, it } from "@effect/vitest"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
-import { Llm, OpenCodeDriver, llm, tui } from "../../src/index.js"
+import { Llm, OpenCodeDriver, gui, llm, tui } from "../../src/index.js"
 import type {
   EnvError,
+  GuiError,
   Host,
   HostError,
   HostNetwork,
@@ -12,7 +13,7 @@ import type {
   TuiError,
   TuiHost,
 } from "../../src/index.js"
-import type { Frontend, Terminal } from "../../src/client/protocol.js"
+import type { Frontend, Image, Terminal } from "../../src/client/protocol.js"
 
 type NoOps = Record<never, never>
 type NoQueries = Record<never, never>
@@ -48,6 +49,13 @@ const hosts = {
 }
 
 type Ctx = HostsContext<typeof hosts>
+
+const guiHosts = {
+  desktop: gui(),
+  desktopManual: gui({ open: "manual" }),
+}
+
+type GuiCtx = HostsContext<typeof guiHosts>
 
 declare const element: Frontend.Element
 declare const semanticNode: Frontend.SemanticNode
@@ -211,6 +219,41 @@ describe("hosts core types", () => {
       ctx.act({ host: "env", op: "network", args: { latencyMs: 10 } })
       ctx.act({ host: "env", op: "heal" })
       ctx.act({ host: "bob", op: "enter" })
+    }
+    void check
+  })
+
+  it("types the gui host operations, queries and lifecycle", () => {
+    expectTypeOf(gui()["open"]).toEqualTypeOf<"auto">()
+    expectTypeOf(gui({ open: "manual" })["open"]).toEqualTypeOf<"manual">()
+    expectTypeOf(gui()["surface"]).toEqualTypeOf<"image">()
+    expectTypeOf(gui()["lifecycle"]).toEqualTypeOf<true>()
+    const check = (ctx: GuiCtx) => {
+      expectTypeOf(
+        ctx.act({ host: "desktop", op: "submit", args: { text: "hi" } }),
+      ).toExtend<Effect.Effect<void, GuiError | HostError>>()
+      expectTypeOf<
+        Effect.Success<ReturnType<typeof ctx.hosts.desktop.captureImage>>
+      >().toEqualTypeOf<Image.CapturedFrame>()
+      expectTypeOf<
+        Effect.Success<ReturnType<typeof ctx.hosts.desktop.screenshot>>
+      >().toEqualTypeOf<string>()
+      expectTypeOf<
+        Effect.Success<ReturnType<typeof ctx.hosts.desktop.snapshot>>
+      >().toEqualTypeOf<Frontend.SemanticSnapshot>()
+      expectTypeOf(ctx.hosts.desktop.submit("hi")).toExtend<
+        Effect.Effect<void, GuiError | HostError>
+      >()
+      // @ts-expect-error terminal capture is not a gui query
+      ctx.hosts.desktop.capture
+      // @ts-expect-error recording is not a gui query
+      ctx.hosts.desktop.recording
+      ctx.act({ host: "env", op: "start", args: { host: "desktopManual" } })
+      // @ts-expect-error env cannot start an auto gui host
+      ctx.act({ host: "env", op: "start", args: { host: "desktop" } })
+      ctx.act({ host: "env", op: "stop", args: { host: "desktop" } })
+      // @ts-expect-error wrong args
+      ctx.act({ host: "desktop", op: "submit", args: { text: 1 } })
     }
     void check
   })

@@ -1,0 +1,524 @@
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { describe, expect, it } from "@effect/vitest"
+import { Effect } from "effect"
+import { OpenCodeDriver, gui } from "../../src/index.js"
+import type { GuiInstance, Observation, StepRecorder } from "../../src/index.js"
+import type { Frontend } from "../../src/client/protocol.js"
+
+const fakeOpenCode = [
+  process.execPath,
+  resolve("test", "fixtures", "fake-opencode.ts"),
+  "no-llm-request",
+]
+
+const temporary = Effect.acquireRelease(
+  Effect.promise(() => mkdtemp(join(tmpdir(), "opencode-drive-gui-"))),
+  (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
+)
+
+const fakeRuneBinary = (
+  root: string,
+  name: string,
+  marker?: string,
+) =>
+  Effect.promise(async () => {
+    const binary = join(root, name)
+    const markLine =
+      marker === undefined ? "" : `export FAKE_RUNE_MARK=${marker}\n`
+    await writeFile(
+      binary,
+      `#!/bin/sh\n${markLine}exec "${process.execPath}" "${resolve("test", "fixtures", "fake-rune.ts")}" "$@"\n`,
+    )
+    await chmod(binary, 0o755)
+    return binary
+  })
+
+const readLaunch = (artifacts: string, id: string) =>
+  Effect.promise(async () =>
+    (await Bun.file(
+      join(artifacts, "hosts", id, "rune", "launch.json"),
+    ).json()) as {
+      readonly pid: number
+      readonly endpoint: string
+      readonly registry: string
+      readonly runeDirsRoot: string
+      readonly opencodeDrive?: string
+      readonly mark?: string
+    }
+  )
+
+const withEnv = <A, E, R>(
+  values: Readonly<Record<string, string | undefined>>,
+  effect: Effect.Effect<A, E, R>,
+) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const previous: Record<string, string | undefined> = {}
+      for (const [key, value] of Object.entries(values)) {
+        previous[key] = process.env[key]
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      return previous
+    }),
+    () => effect,
+    (previous) =>
+      Effect.sync(() => {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key]
+          else process.env[key] = value
+        }
+      }),
+  )
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const gone = (pid: number) =>
+  Effect.promise(async () => {
+    const deadline = Date.now() + 10_000
+    while (alive(pid) && Date.now() < deadline) await Bun.sleep(50)
+    return !alive(pid)
+  })
+
+function makeCaptureRecorder() {
+  const registrations: Array<{
+    readonly hostId: string
+    readonly host: {
+      readonly kind: string
+      readonly surface?: "terminal" | "image"
+      readonly meta?: unknown
+    }
+    readonly observe?: Effect.Effect<Observation, unknown>
+  }> = []
+  const recorder: StepRecorder = {
+    register: (hostId, host, observe) =>
+      Effect.sync(() => {
+        registrations.push({
+          hostId,
+          host,
+          ...(observe === undefined ? {} : { observe }),
+        })
+      }),
+    unregister: () => Effect.void,
+    step: (_action, apply) => apply,
+    reserve: () => Effect.succeed({ index: -1 }),
+    complete: () => Effect.void,
+    settled: () => Effect.void,
+    event: () => Effect.void,
+  }
+  return { recorder, registrations }
+}
+
+describe("gui host", () => {
+  it.live(
+    "starts an auto gui host, routes UI acts and queries to it, and reports compatibility",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const root = yield* temporary
+          const binary = yield* fakeRuneBinary(root, "opencode-desktop")
+          const captured = makeCaptureRecorder()
+          const report = yield* OpenCodeDriver.useReport(
+            {
+              hosts: {
+                desktop: gui({
+                  binary,
+                  env: { FAKE_RUNE_MARK: "auto" },
+                }),
+              },
+              recorder: captured.recorder,
+              opencode: { command: fakeOpenCode },
+            },
+            (ctx) =>
+              Effect.gen(function* () {
+                const registered = captured.registrations.find(
+                  (entry) => entry.hostId === "desktop",
+                )
+                expect(registered?.host).toEqual({
+                  kind: "opencode-desktop",
+                  surface: "image",
+                  meta: { viewport: { width: 1280, height: 800 } },
+                })
+                expect(registered?.observe).toBeDefined()
+                const observation = yield* registered!.observe!
+                expect(observation.kind).toBe("image")
+                if (observation.kind === "image") {
+                  expect(observation.png).toBeInstanceOf(Uint8Array)
+                  expect(observation.png.byteLength).toBeGreaterThan(0)
+                  expect(observation.snapshot).toMatchObject({
+                    format: "opencode-ui-snapshot-v1",
+                    nodes: expect.arrayContaining([
+                      expect.objectContaining({ id: "prompt" }),
+                    ]),
+                  })
+                }
+
+                expect(yield* ctx.hosts.desktop.matches("Fake Rune")).toBe(true)
+                yield* ctx.hosts.desktop.type("hello rune")
+                yield* ctx.hosts.desktop.waitFor("hello rune")
+                yield* ctx.act({
+                  host: "desktop",
+                  op: "press",
+                  args: { key: "a", modifiers: { ctrl: true } },
+                })
+                yield* ctx.hosts.desktop.waitFor("[press a]")
+                expect((yield* ctx.hosts.desktop.state()).focused.editor).toBe(
+                  true,
+                )
+                expect(
+                  (yield* ctx.hosts.desktop.snapshot()).nodes[0]?.id,
+                ).toBe("prompt")
+                expect(
+                  (yield* ctx.hosts.desktop.getElement("prompt")).num,
+                ).toBe(1)
+                expect(
+                  (yield* ctx.hosts.desktop.getNode("prompt")).role,
+                ).toBe("textbox")
+
+                const image = yield* ctx.hosts.desktop.captureImage()
+                expect(image).toMatchObject({
+                  format: "png",
+                  width: 1,
+                  height: 1,
+                })
+                const shot = yield* ctx.hosts.desktop.screenshot("desktop")
+                expect(shot.endsWith("desktop.png")).toBe(true)
+
+                yield* ctx.hosts.desktop.submit("submitted")
+                yield* ctx.hosts.desktop.waitFor("submitted")
+                yield* ctx.act({
+                  host: "desktop",
+                  op: "mouse",
+                  args: { action: "move", x: 10, y: 20 },
+                })
+                yield* ctx.hosts.desktop.waitFor("[mouse move]")
+                yield* ctx.act({
+                  host: "desktop",
+                  op: "resize",
+                  args: { cols: 800, rows: 600 },
+                })
+                yield* ctx.hosts.desktop.waitFor("[resize 800x600]")
+                yield* ctx.act({
+                  host: "desktop",
+                  op: "focus",
+                  args: { target: 1 },
+                })
+                yield* ctx.hosts.desktop.waitFor("[focus 1]")
+                yield* ctx.act({
+                  host: "desktop",
+                  op: "click",
+                  args: { target: 1, position: { x: 5, y: 6 } },
+                })
+                yield* ctx.hosts.desktop.waitFor("[click 1]")
+                yield* ctx.act({ host: "desktop", op: "enter" })
+                yield* ctx.hosts.desktop.waitFor("[enter]")
+                yield* ctx.act({
+                  host: "desktop",
+                  op: "arrow",
+                  args: { direction: "down" },
+                })
+                yield* ctx.hosts.desktop.waitFor("[arrow down]")
+
+                const launch = yield* readLaunch(ctx.artifacts, "desktop")
+                expect(launch.mark).toBe("auto")
+                expect(launch.registry).toBe(
+                  join(ctx.artifacts, "hosts", "desktop", "drive"),
+                )
+                expect(launch.runeDirsRoot).toBe(
+                  join(ctx.artifacts, "hosts", "desktop", "rune"),
+                )
+                expect(
+                  yield* Effect.promise(() =>
+                    Bun.file(
+                      join(
+                        ctx.artifacts,
+                        "hosts",
+                        "desktop",
+                        "logs",
+                        "rune.stdout.log",
+                      ),
+                    ).exists(),
+                  ),
+                ).toBe(true)
+                return launch
+              }),
+          )
+          expect(report.value.endpoint).toMatch(/^ws:\/\/127\.0\.0\.1:\d+$/)
+          expect(report.report.compatibility).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                _tag: "Negotiated",
+                endpoint: report.value.endpoint,
+                role: "ui",
+                server: { name: "fake-rune", version: "test" },
+              }),
+            ]),
+          )
+          expect(yield* gone(report.value.pid)).toBe(true)
+        }),
+      ),
+    30_000,
+  )
+
+  it.live(
+    "starts a manual gui host through env and can stop and start it again",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const root = yield* temporary
+          const binary = yield* fakeRuneBinary(root, "opencode-desktop")
+          yield* OpenCodeDriver.use(
+            {
+              hosts: {
+                desktop: gui({
+                  binary,
+                  open: "manual",
+                  env: { FAKE_RUNE_MARK: "manual" },
+                }),
+              },
+              opencode: { command: fakeOpenCode },
+            },
+            (ctx) =>
+              Effect.gen(function* () {
+                expect(
+                  yield* ctx.hosts.desktop.matches("Fake Rune").pipe(Effect.flip),
+                ).toMatchObject({
+                  _tag: "HostError",
+                  host: "desktop",
+                  reason: "not-open",
+                })
+
+                yield* ctx.act({
+                  host: "env",
+                  op: "start",
+                  args: { host: "desktop" },
+                })
+                yield* ctx.hosts.desktop.submit("first")
+                yield* ctx.hosts.desktop.waitFor("first")
+                const first = yield* readLaunch(ctx.artifacts, "desktop")
+                expect(first.mark).toBe("manual")
+
+                yield* ctx.act({
+                  host: "env",
+                  op: "stop",
+                  args: { host: "desktop" },
+                })
+                expect(yield* gone(first.pid)).toBe(true)
+                expect(
+                  yield* ctx.hosts.desktop.state().pipe(Effect.flip),
+                ).toMatchObject({
+                  _tag: "HostError",
+                  host: "desktop",
+                  reason: "not-open",
+                })
+
+                yield* ctx.act({
+                  host: "env",
+                  op: "start",
+                  args: { host: "desktop" },
+                })
+                expect(yield* ctx.hosts.desktop.matches("Fake Rune")).toBe(true)
+                yield* ctx.hosts.desktop.submit("second")
+                yield* ctx.hosts.desktop.waitFor("second")
+                const second = yield* readLaunch(ctx.artifacts, "desktop")
+                expect(second.pid).not.toBe(first.pid)
+                expect(second.endpoint).toMatch(/^ws:\/\/127\.0\.0\.1:\d+$/)
+                expect(second.opencodeDrive).not.toBe(first.opencodeDrive)
+                yield* ctx.act({
+                  host: "env",
+                  op: "stop",
+                  args: { host: "desktop" },
+                })
+              }),
+          )
+        }),
+      ),
+    30_000,
+  )
+
+  it.live(
+    "reports an unexpected Rune exit as a run failure",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const root = yield* temporary
+          const binary = yield* fakeRuneBinary(root, "opencode-desktop")
+          const failure = yield* OpenCodeDriver.use(
+            {
+              hosts: {
+                desktop: gui({
+                  binary,
+                  env: { FAKE_RUNE_LIFETIME_MS: "1500" },
+                }),
+              },
+              opencode: { command: fakeOpenCode },
+            },
+            () => Effect.never,
+          ).pipe(
+            Effect.timeoutOrElse({
+              duration: 10_000,
+              orElse: () =>
+                Effect.die(new Error("Rune exit was not reported")),
+            }),
+            Effect.flip,
+          )
+
+          expect(failure).toMatchObject({
+            _tag: "OpenCodeDriverError",
+            operation: "tui.exit",
+          })
+          expect(failure.message).toContain('"desktop" exited with status 0')
+        }),
+      ),
+    20_000,
+  )
+
+  it.live(
+    "fails startup when Rune cannot negotiate and compatibility is required",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const root = yield* temporary
+          const binary = yield* fakeRuneBinary(root, "opencode-desktop")
+          const failure = yield* OpenCodeDriver.use(
+            {
+              hosts: {
+                desktop: gui({
+                  binary,
+                  env: { FAKE_RUNE_NO_NEGOTIATE: "1" },
+                }),
+              },
+              opencode: { command: fakeOpenCode, compatibility: "required" },
+            },
+            () => Effect.never,
+          ).pipe(Effect.flip)
+
+          expect(failure).toMatchObject({
+            _tag: "HostError",
+            host: "desktop",
+            reason: "start-failed",
+          })
+          expect(failure.message).toContain("method not found")
+        }),
+      ),
+    20_000,
+  )
+
+  it.live(
+    "observe() includes snapshot when available, omits it when unsupported, and propagates UiTimeoutError",
+    () =>
+      Effect.gen(function* () {
+        const host = gui()
+        const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        const snapshot = {
+          format: "opencode-ui-snapshot-v1",
+          nodes: [],
+        } as unknown as Frontend.SemanticSnapshot
+        const instance = (
+          snapshotEffect: Effect.Effect<Frontend.SemanticSnapshot, unknown>,
+        ) =>
+          ({
+            hostId: "desktop",
+            ui: {
+              captureImage: () =>
+                Effect.succeed({
+                  format: "png",
+                  width: 1,
+                  height: 1,
+                  scale: 1,
+                  data: png,
+                }),
+              snapshot: () => snapshotEffect,
+            },
+          }) as unknown as GuiInstance
+
+        const observed = yield* host.observe!(
+          instance(Effect.succeed(snapshot)),
+        )
+        expect(observed).toEqual({
+          kind: "image",
+          png: new Uint8Array(Buffer.from(png, "base64")),
+          snapshot,
+        })
+
+        const withoutSnapshot = yield* host.observe!(
+          instance(
+            Effect.fail(
+              new OpenCodeDriver.UiCapabilityError({
+                capability: "ui.snapshot",
+                message: "ui.snapshot is not available",
+              }),
+            ),
+          ),
+        )
+        expect(withoutSnapshot).toEqual({
+          kind: "image",
+          png: new Uint8Array(Buffer.from(png, "base64")),
+        })
+
+        const timeout = new OpenCodeDriver.UiTimeoutError({
+          operation: "snapshot",
+          milliseconds: 1,
+          message: "ui.snapshot timed out",
+        })
+        const failure = yield* host
+          .observe!(instance(Effect.fail(timeout)))
+          .pipe(Effect.flip)
+        expect(failure).toBe(timeout)
+      }),
+  )
+
+  it.live(
+    "takes the Rune target only from gui() options and ignores ambient GUI variables",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const root = yield* temporary
+          const option = yield* fakeRuneBinary(root, "rune-option", "option")
+          const ambient = yield* fakeRuneBinary(root, "rune-ambient", "ambient")
+
+          const launchMark = (host: ReturnType<typeof gui>) =>
+            OpenCodeDriver.use(
+              {
+                hosts: { desktop: host },
+                opencode: { command: fakeOpenCode },
+              },
+              (ctx) =>
+                readLaunch(ctx.artifacts, "desktop").pipe(
+                  Effect.map((launch) => launch.mark),
+                ),
+            )
+
+          expect(
+            yield* withEnv(
+              { OPENCODE_DRIVE_GUI: ambient, OPENCODE_DRIVE_GUI_FORCE: "1" },
+              launchMark(gui({ binary: option })),
+            ),
+          ).toBe("option")
+
+          const failure = yield* withEnv(
+            { OPENCODE_DRIVE_GUI: ambient, OPENCODE_DRIVE_GUI_FORCE: "1" },
+            launchMark(gui()).pipe(Effect.flip),
+          )
+          expect(failure).toMatchObject({
+            _tag: "HostError",
+            host: "desktop",
+            reason: "start-failed",
+          })
+          expect(failure.message).toContain(
+            "gui-rune needs rune.binary, rune.checkout, or rune.dev",
+          )
+        }),
+      ),
+    30_000,
+  )
+})

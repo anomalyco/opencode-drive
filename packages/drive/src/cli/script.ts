@@ -11,7 +11,6 @@ import * as Schema from "effect/Schema"
 import * as OpenCodeDriver from "../driver/index.js"
 import type * as OpenCodeTui from "../driver/client.js"
 import * as OpenCodeUi from "../driver/ui.js"
-import * as OpenCodeGui from "../driver/gui.js"
 import * as OpenCodeRune from "../driver/rune.js"
 import * as PreparedDriver from "../driver/prepared.js"
 import * as OpenCodeServer from "../driver/server.js"
@@ -23,7 +22,6 @@ import { hasGitMetadata } from "../script/project.js"
 import { Names as ToolNames } from "../tool/types.js"
 import type {
   AutomaticScriptDefinition,
-  GuiScriptDefinition,
   RuneScriptDefinition,
   ScriptDefinition,
 } from "../script/types.js"
@@ -172,16 +170,12 @@ export const runScript = Effect.fn("DriveCli.runScript")(function* (
       gui: undefined,
     })
   }
-  const automaticGui = (definition: GuiScriptDefinition) =>
-    Effect.gen(function* () {
-      const opencode = yield* prepared.server.launch()
-      const { gui, failure } = yield* OpenCodeGui.launch(instance, definition.gui)
-      onReady?.()
-      return yield* Effect.raceFirst(
-        definition.run({ ...context, opencode, tui: undefined, ui: undefined, gui }),
-        failure,
-      )
-    })
+  const automaticGui = () =>
+    Effect.fail(
+      new Error(
+        'launch: "gui" (the Electron desktop) was removed; use the gui() host in OpenCodeDriver.use instead of defineScript',
+      ),
+    )
   const automaticRune = (definition: RuneScriptDefinition) =>
     Effect.gen(function* () {
       const opencode = yield* prepared.server.launch()
@@ -195,8 +189,8 @@ export const runScript = Effect.fn("DriveCli.runScript")(function* (
   const execution =
     !("launch" in script)
       ? automatic(script)
-      : script.launch === "gui"
-        ? automaticGui(script)
+      : isRemovedGuiScript(script)
+        ? automaticGui()
         : script.launch === "gui-rune"
           ? automaticRune(script)
           : script.run({ ...context, tui: null, ui: null, gui: undefined })
@@ -255,10 +249,6 @@ const runScriptValue = Effect.fn("DriveCli.runScriptValue")(function* (
   configureLogFile(artifacts)
   logSuccess(`using artifacts ${artifacts}`)
   const target = OpenCodeServer.resolveTarget(script.opencode)
-  const desktop = "launch" in script && script.launch === "gui" &&
-      target.dev === undefined && target.command === undefined
-    ? OpenCodeGui.packagedApp(script.gui)
-    : undefined
   logSuccess("launching instance")
   const screenshots: string[] = []
   const result = yield* Effect.exit(
@@ -267,7 +257,7 @@ const runScriptValue = Effect.fn("DriveCli.runScriptValue")(function* (
         const instance = yield* OpenCodeInstance.make({
           artifacts,
           name: `script-${crypto.randomUUID().slice(0, 12)}`,
-          command: desktop ? [OpenCodeGui.bundledCli(desktop)] : target.command,
+          command: target.command,
           dev: target.dev,
           env: target.env,
           network: script.network,
@@ -327,6 +317,13 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
+function isRemovedGuiScript(script: ScriptDefinition): boolean {
+  return (
+    "launch" in script &&
+    (script as { readonly launch?: string }).launch === "gui"
+  )
+}
+
 function isZeroStatusTuiExit(cause: unknown) {
   return (
     cause instanceof OpenCodeDriver.OpenCodeDriverError &&
@@ -353,7 +350,6 @@ function isScriptDefinition(value: unknown): value is ScriptDefinition {
     (value.network === undefined || typeof value.network === "boolean") &&
     (value.llm === undefined || isLlmOptions(value.llm)) &&
     (value.tui === undefined || isTuiOptions(value.tui)) &&
-    (value.gui === undefined || isGuiOptions(value.gui)) &&
     (value.rune === undefined || isRuneOptions(value.rune)) &&
     (!("launch" in value) || value.launch === "manual" || value.launch === "gui" || value.launch === "gui-rune")
   )
@@ -372,15 +368,6 @@ function isOpenCodeTarget(value: unknown) {
   )
 }
 
-function isGuiOptions(value: unknown) {
-  return (
-    isRecord(value) &&
-    (value.app === undefined || typeof value.app === "string") &&
-    (value.env === undefined ||
-      (isRecord(value.env) && Object.values(value.env).every((item) => typeof item === "string"))) &&
-    (value.timeout === undefined || (typeof value.timeout === "number" && value.timeout > 0))
-  )
-}
 
 function isRuneOptions(value: unknown) {
   if (!isRecord(value)) return false

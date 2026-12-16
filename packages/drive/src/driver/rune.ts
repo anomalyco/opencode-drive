@@ -47,6 +47,7 @@ export class RuneLaunchError extends Schema.TaggedError<RuneLaunchError>()(
     operation: Schema.String,
     message: Schema.String,
     cause: Schema.optionalKey(Schema.Defect()),
+    exitCode: Schema.optionalKey(Schema.Number),
   },
 ) {}
 
@@ -248,7 +249,7 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
     Effect.flatMap(({ status, stderr }) =>
       stopping
         ? Effect.never
-        : Effect.fail(error("exit", new Error(`Rune exited with status ${status}\n\n${stderr.slice(-4000)}`))),
+        : Effect.fail(error("exit", new Error(`Rune exited with status ${status}\n\n${stderr.slice(-4000)}`), status)),
     ),
   )
   yield* waitForSocket(endpoint, deadline).pipe(Effect.raceFirst(exited))
@@ -442,11 +443,12 @@ async function terminate(child: Bun.Subprocess) {
   if (child.exitCode === null && child.signalCode === null) signal("SIGKILL")
 }
 
-function error(operation: string, cause: unknown) {
+function error(operation: string, cause: unknown, exitCode?: number) {
   return new RuneLaunchError({
     operation,
     message: cause instanceof Error ? cause.message : String(cause),
     cause,
+    ...(exitCode === undefined ? {} : { exitCode }),
   })
 }
 
