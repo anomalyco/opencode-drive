@@ -2,13 +2,11 @@
 
 These scripts exercise real OpenCode TUI behavior against a compatible local checkout. They are deliberately excluded from the normal package test command: some are diagnostic probes for timing-sensitive bugs, and some encode desired behavior for known-open V2 issues and currently fail.
 
-From the repository root, set `OPENCODE_DEV` to the checkout under test:
+From the repository root, set `OPENCODE_DEV` to the checkout under test. Each probe reads `OPENCODE_DEV` into its `opencode.dev` option:
 
 ```sh
 bun run --cwd packages/drive drive check test/manual/tui-regressions/interaction-lifecycle.ts
-bun run --cwd packages/drive drive start --name tui-interaction-lifecycle \
-  --script test/manual/tui-regressions/interaction-lifecycle.ts \
-  --dev "$OPENCODE_DEV"
+bun run --cwd packages/drive drive run test/manual/tui-regressions/interaction-lifecycle.ts
 ```
 
 The interaction probe asserts that:
@@ -21,10 +19,8 @@ The interaction probe asserts that:
 [`anomalyco/opencode#35988`](https://github.com/anomalyco/opencode/issues/35988) reports that a new Session can permanently lose its first user row during pending/history hydration while retaining the assistant response. The black-box probe creates fresh TUIs and checks both transcript rows after the response:
 
 ```sh
-OPENCODE_DRIVE_ATTEMPTS=20 bun run --cwd packages/drive drive start \
-  --name tui-initial-message \
-  --script test/manual/tui-regressions/initial-message-hydration.ts \
-  --dev "$OPENCODE_DEV"
+OPENCODE_DRIVE_ATTEMPTS=20 bun run --cwd packages/drive drive run \
+  test/manual/tui-regressions/initial-message-hydration.ts
 ```
 
 The natural race is uncommon. During diagnosis, a valid empty history snapshot was gated across input promotion; that deterministic Drive run failed against the pre-fix parent and passed against the fix in OpenCode PR #36433. The checked-in probe does not require test-only OpenCode instrumentation, so use more attempts when trying to reproduce naturally.
@@ -34,9 +30,7 @@ The restart probe opts into a file-backed database so the replacement service ca
 ```sh
 bun run --cwd packages/drive drive check test/manual/tui-regressions/server-restart.ts
 OPENCODE_DRIVE_DB=restart.sqlite \
-  bun run --cwd packages/drive drive start --name tui-server-restart \
-  --script test/manual/tui-regressions/server-restart.ts \
-  --dev "$OPENCODE_DEV"
+  bun run --cwd packages/drive drive run test/manual/tui-regressions/server-restart.ts
 ```
 
 Relative database paths resolve under the isolated run's OpenCode data directory. The probe requires `OPENCODE_DRIVE_DB`, restarts the service while retaining the TUI, and asserts that the previous transcript rehydrates and accepts another prompt. Without the override Drive intentionally uses `:memory:`, so session loss across process replacement is expected.
@@ -47,9 +41,8 @@ Relative database paths resolve under the isolated run's OpenCode data directory
 
 ```sh
 bun run --cwd packages/drive drive check test/manual/tui-regressions/pending-form-restart.ts
-OPENCODE_DRIVE_DB=form-restart.sqlite bun run --cwd packages/drive drive start --name tui-pending-form-restart \
-  --script test/manual/tui-regressions/pending-form-restart.ts \
-  --dev "$OPENCODE_DEV"
+OPENCODE_DRIVE_DB=form-restart.sqlite bun run --cwd packages/drive drive run \
+  test/manual/tui-regressions/pending-form-restart.ts
 ```
 
 Form state is process-local in current V2. This probe requires a file-backed
@@ -69,10 +62,8 @@ recovery output to exist in durable assistant content.
 [`anomalyco/opencode#36688`](https://github.com/anomalyco/opencode/issues/36688) reports that a TUI exhausts its reconnect budget and crashes during a realistic post-update service outage:
 
 ```sh
-OPENCODE_DRIVE_OUTAGE_MS=20000 bun run --cwd packages/drive drive start \
-  --name tui-reconnect-outage \
-  --script test/manual/tui-regressions/reconnect-outage.ts \
-  --dev "$OPENCODE_DEV"
+OPENCODE_DRIVE_OUTAGE_MS=20000 bun run --cwd packages/drive drive run \
+  test/manual/tui-regressions/reconnect-outage.ts
 ```
 
 The desired invariant is that the TUI remains alive and returns to an actionable composer after the service relaunches. Current V2 passes with both 20-second and 60-second isolated outages. Increase the outage to model slower update election and cold location startup.
@@ -90,9 +81,7 @@ inspects registration without reading or printing credentials:
 
 ```sh
 OPENCODE_DRIVE_RESTART_CYCLES=3 OPENCODE_DRIVE_RESTART_GATE_MS=10000 \
-  bun run --cwd packages/drive drive start --daemon --name restart-ownership \
-    --script test/manual/service-restart-ownership.ts \
-    --dev "$OPENCODE_DEV"
+  bun run --cwd packages/drive drive run test/manual/service-restart-ownership.ts
 ```
 
 It requires no competing registration while stopped, the retained SDK reaching
@@ -103,8 +92,7 @@ is not a generic port-retry policy.
 
 ## Tool transport death
 
-`tool-transport-death.ts` is a one-shot Effect program, not a `defineScript`
-module. `run` typechecks its fully provided program contract before execution:
+`tool-transport-death.ts` is a one-shot Effect program. `run` typechecks its fully provided program contract before execution:
 
 ```sh
 OPENCODE_DEV="$OPENCODE_DEV" OPENCODE_DRIVE_MEDIA_DIR="$PWD/.drive-output" \
@@ -131,9 +119,7 @@ explicit `OPENCODE_DEV` so it cannot fall back to an installed service.
 
 ```sh
 OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=20 \
-  bun run --cwd packages/drive drive start --name tui-lifecycle-properties \
-  --script test/manual/tui-regressions/lifecycle-properties.ts \
-  --dev "$OPENCODE_DEV"
+  bun run --cwd packages/drive drive run test/manual/tui-regressions/lifecycle-properties.ts
 ```
 
 Re-run a failure with the same seed and step count. Transition preconditions
@@ -182,9 +168,7 @@ the terminal frame in `state-machine-failure.json`:
 
 ```sh
 OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=24 \
-  bun run --cwd packages/drive drive start --name tui-network-properties \
-  --script test/manual/tui-regressions/network-properties.ts \
-  --dev "$OPENCODE_DEV"
+  bun run --cwd packages/drive drive run test/manual/tui-regressions/network-properties.ts
 ```
 
 The run prints coverage counters (kills, latency windows, blackholes, steers,
@@ -204,12 +188,10 @@ progress. Both write the offending frame JSON and a text rendering to
 
 ```sh
 OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=24 \
-  bun run --cwd packages/drive drive start --name padding-gauntlet \
-  --script test/manual/tui-regressions/padding-gauntlet.ts --dev "$OPENCODE_DEV"
+  bun run --cwd packages/drive drive run test/manual/tui-regressions/padding-gauntlet.ts
 
 OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=12 \
-  bun run --cwd packages/drive drive start --name padding-tools \
-  --script test/manual/tui-regressions/padding-tools.ts --dev "$OPENCODE_DEV"
+  bun run --cwd packages/drive drive run test/manual/tui-regressions/padding-tools.ts
 ```
 
 ## Type-during-submit input destruction
@@ -223,9 +205,7 @@ was never sent. `type-during-submit.ts` reproduces it deterministically by
 widening the window with 800ms of proxy latency and typing 250ms after enter:
 
 ```sh
-bun run --cwd packages/drive drive start --name tui-type-during-submit \
-  --script test/manual/tui-regressions/type-during-submit.ts \
-  --dev "$OPENCODE_DEV"
+bun run --cwd packages/drive drive run test/manual/tui-regressions/type-during-submit.ts
 ```
 
 Companion probes that ruled out the other hypotheses: `steer-enter-drop.ts`
@@ -259,11 +239,9 @@ actual probes with their model output followed by a terminal content filter:
 
 ```sh
 OPENCODE_DRIVE_DB=guard-pressure.sqlite OPENCODE_DRIVE_GUARD_CASE=form \
-  bun run --cwd packages/drive drive start --daemon --name form-outcome-guard \
-    --script test/manual/probe-success-guards.ts --dev "$OPENCODE_DEV"
+  bun run --cwd packages/drive drive run test/manual/probe-success-guards.ts
 OPENCODE_DRIVE_GUARD_CASE=reconnect \
-  bun run --cwd packages/drive drive start --daemon --name resend-outcome-guard \
-    --script test/manual/probe-success-guards.ts --dev "$OPENCODE_DEV"
+  bun run --cwd packages/drive drive run test/manual/probe-success-guards.ts
 ```
 
 Both are **expected failures** at the successful-outcome assertion: the marker
@@ -303,16 +281,14 @@ for scenario in ordered coalesce consumed cancelled rollback; do
   for cols in 70 120; do
     OPENCODE_DRIVE_MEDIA_DIR="$PWD/.drive-output" \
     OPENCODE_DRIVE_COMPACT_CASE="$scenario" OPENCODE_DRIVE_COLS="$cols" \
-      bun run --cwd packages/drive drive start --daemon \
-        --name "compact-$scenario-$cols" \
-        --script test/manual/tui-regressions/compact-admission.ts \
-        --dev "$OPENCODE_DEV" || exit 1
+      bun run --cwd packages/drive drive run \
+        test/manual/tui-regressions/compact-admission.ts || exit 1
   done
 done
 ```
 
-`--daemon` keeps the script owner in the foreground so the loop observes its
-completion and exit status. Successful runs print `verdict: "pass"`; failures
+Each run is a foreground process so the loop observes its completion and exit
+status. Successful runs print `verdict: "pass"`; failures
 preserve their case, viewport, checkpoint trace, server events, messages, inbox,
 and terminal frame in `state-machine-failure.json`.
 
@@ -359,10 +335,8 @@ for scenario in cold warm dispose selection deletion failure; do
   for cols in 44 100; do
     OPENCODE_DRIVE_MEDIA_DIR="$PWD/.drive-output" \
     OPENCODE_DRIVE_OPEN_CASE="$scenario" OPENCODE_DRIVE_COLS="$cols" \
-      bun run --cwd packages/drive drive start --daemon \
-        --name "open-picker-$scenario-$cols" \
-        --script test/manual/tui-regressions/open-picker.ts \
-        --dev "$OPENCODE_DEV" || exit 1
+      bun run --cwd packages/drive drive run \
+        test/manual/tui-regressions/open-picker.ts || exit 1
   done
 done
 ```
@@ -419,8 +393,7 @@ reconnect. `stale-running.ts` is a seeded state machine for that contract:
 
 ```sh
 OPENCODE_DRIVE_SEED=5 OPENCODE_DRIVE_STEPS=40 \
-  bun run --cwd packages/drive drive start --daemon --name stale-running \
-  --script test/manual/tui-regressions/stale-running.ts --dev "$OPENCODE_DEV"
+  bun run --cwd packages/drive drive run test/manual/tui-regressions/stale-running.ts
 ```
 
 Root sessions and prompts go through the clean SDK, so the TUI only observes.
@@ -449,8 +422,7 @@ base revision still produces a clip.
 
 ```sh
 OPENCODE_DRIVE_LABEL=AFTER OPENCODE_DRIVE_MEDIA_DIR="$PWD/.drive-output" \
-  bun run --cwd packages/drive drive start --daemon --name reconnect-child-family \
-  --script test/manual/tui-regressions/reconnect-child-family.ts --dev "$OPENCODE_DEV"
+  bun run --cwd packages/drive drive run test/manual/tui-regressions/reconnect-child-family.ts
 ```
 
 ## Probe helpers
@@ -480,9 +452,8 @@ preserves terminal frames for both prompt-priority states:
 ```sh
 bun run --cwd packages/drive drive check \
   test/manual/tui-regressions/multi-tool-interleavings.ts
-bun run --cwd packages/drive drive start --name tui-multi-tool-interleavings \
-  --script test/manual/tui-regressions/multi-tool-interleavings.ts \
-  --dev "$OPENCODE_DEV"
+bun run --cwd packages/drive drive run \
+  test/manual/tui-regressions/multi-tool-interleavings.ts
 ```
 
 This probe currently fails on V2 at or after OpenCode PR #46724
@@ -503,9 +474,8 @@ server drops or defaults undefined permission metadata.
 `plugin-registry.ts` checks that plugin registrations reach both the frontend and the model without a server restart. A discovered local plugin registers a command and a tool; the probe asserts the command through `command.list`, the tool through the captured provider request body, and the slash menu through the TUI. It then writes a second plugin into `.opencode/plugins/` at runtime, asserts both appear, removes it, and asserts it disappears. Activation is observed through `plugin.list`.
 
 ```sh
-TMPDIR=/private/tmp bun run --cwd packages/drive drive start --name tui-plugin-registry \
-  --script test/manual/tui-regressions/plugin-registry.ts \
-  --dev "$OPENCODE_DEV"
+TMPDIR=/private/tmp bun run --cwd packages/drive drive run \
+  test/manual/tui-regressions/plugin-registry.ts
 ```
 
 Set `TMPDIR` to a symlink-free directory. Under the default macOS temp root (`/var/folders` → `/private/var/folders`), OpenCode currently discovers the project `.opencode` directory under both spellings and fails plugin activation with `Duplicate plugin ID`; that is a pre-existing OpenCode bug, not a probe failure. Current V2 passes this probe.

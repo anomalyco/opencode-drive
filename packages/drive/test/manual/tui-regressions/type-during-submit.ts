@@ -19,12 +19,11 @@ import { admissions, appeared, latestSessionId, promptHistory, serveMarkers } fr
 // marker only, so the probe accepts either done marker on screen and treats
 // server admissions as ground truth.
 //
-//   bun run --cwd packages/drive drive start --name tui-type-during-submit \
-//     --script test/manual/tui-regressions/type-during-submit.ts \
-//     --dev "$OPENCODE_DEV"
+//   bun run --cwd packages/drive drive run test/manual/tui-regressions/type-during-submit.ts
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: {
       tui: tui(),

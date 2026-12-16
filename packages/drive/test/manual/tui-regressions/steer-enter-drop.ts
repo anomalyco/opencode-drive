@@ -10,14 +10,13 @@ import { admissions, appeared, pacedReply, promptHistory, serveMarkers } from ".
 // (Result: steers are never dropped on a clean network — the drop needs an
 // in-flight submit POST; see type-during-submit.ts.)
 //
-//   bun run --cwd packages/drive drive start --name tui-steer-enter-drop \
-//     --script test/manual/tui-regressions/steer-enter-drop.ts \
-//     --dev "$OPENCODE_DEV"
+//   bun run --cwd packages/drive drive run test/manual/tui-regressions/steer-enter-drop.ts
 
 const offsets = [0, 300, 700, 1_200, 1_800]
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     hosts: {
       tui: tui(),
       llm: llm({ settlementTimeout: 180_000 }),

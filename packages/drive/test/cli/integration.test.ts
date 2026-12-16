@@ -316,7 +316,7 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
 
   test("kills and relaunches the scripted server and TUIs", async () => {
     const root = await temporary()
-    const child = spawn(["run", fixture("kill-server-script.ts")], root)
+    const child = spawn(["run", fixture("kill-server-script.ts")], root, { fakeOpenCodeArgs: ["dynamic-tool"] })
     const stderr = new Response(child.stderr).text()
     expect(await child.exited).toBe(0)
     const error = await stderr
@@ -325,6 +325,13 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
     expect(Number.isInteger(result.firstServer)).toBe(true)
     expect(Number.isInteger(result.secondServer)).toBe(true)
     expect(result.secondServer).not.toBe(result.firstServer)
+    expect(result.lookupCalls).toEqual(["call_lookup", "call_lookup"])
+    const toolEvents = (await Bun.file(join(artifacts, "tool-events.jsonl")).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { method: string; params: unknown })
+    expect(toolEvents.filter((event) => event.method === "tool.attach")).toHaveLength(2)
+    expect(toolEvents.filter((event) => event.method === "tool.finish")).toHaveLength(2)
     expect(dirname(result.aliceRecording)).toBe(runOutputDirectory(root, artifacts, 0))
     expect(basename(result.aliceRecording)).toMatch(/^recording-.*\.mp4$/)
     expect(await Bun.file(result.aliceRecording).exists()).toBe(true)
@@ -446,6 +453,19 @@ export default OpenCodeDriver.use({
     expect(await Bun.file(join(artifacts, "tui-options.json")).json()).toEqual({
       primaryRecording: true,
       secondaryRecording: false,
+    })
+  })
+
+  test("requires recording for pointerOverlay and keeps recording primary-only", async () => {
+    const root = await temporary()
+    const child = spawn(["run", fixture("pointer-options-script.ts")], root)
+    const stderr = new Response(child.stderr).text()
+    expect(await child.exited).toBe(0)
+    const artifacts = artifactPath(await stderr)
+    expect(await Bun.file(join(artifacts, "pointer-options.json")).json()).toEqual({
+      primaryRecording: true,
+      secondaryRecording: false,
+      rejected: expect.stringContaining("pointerOverlay requires recording"),
     })
   })
 
@@ -717,9 +737,7 @@ function spawnIn(
 function baseEnv(root: string) {
   return {
     ...process.env,
-    DRIVE_REGISTRY_DIR: join(root, "registry"),
     OPENCODE_DRIVE_MEDIA_DIR: join(root, "output"),
-    OPENCODE_DRIVE_KEEP_ARTIFACTS: "1",
     TMPDIR: root,
     PATH: `${join(root, "bin")}:${process.env.PATH ?? ""}`,
   }
@@ -729,7 +747,6 @@ function spawn(
   args: ReadonlyArray<string>,
   root: string,
   options: {
-    readonly keepArtifacts?: boolean
     readonly fakeOpenCodeArgs?: ReadonlyArray<string>
     readonly env?: Readonly<Record<string, string>>
   } = {},
@@ -739,7 +756,6 @@ function spawn(
     FAKE_OPENCODE_ARGS: (options.fakeOpenCodeArgs ?? []).join(" "),
     ...options.env,
   }
-  if (options.keepArtifacts === false) delete env.OPENCODE_DRIVE_KEEP_ARTIFACTS
   return Bun.spawn([process.execPath, resolve("src/cli/index.ts"), ...args], {
     cwd: resolve("."),
     env,

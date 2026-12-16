@@ -13,9 +13,7 @@ import { latestSessionId, pacedReply, serveMarkers } from "./support.js"
 // the server projection, and the composer to stay actionable.
 //
 //   OPENCODE_DRIVE_SEED=42 OPENCODE_DRIVE_STEPS=24 \
-//     bun run --cwd packages/drive drive start --name tui-network-properties \
-//     --script test/manual/tui-regressions/network-properties.ts \
-//     --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/network-properties.ts
 
 const seed = readInteger("OPENCODE_DRIVE_SEED", 1, Number.MAX_SAFE_INTEGER)
 const steps = readInteger("OPENCODE_DRIVE_STEPS", 18, 1_000)
@@ -295,6 +293,7 @@ export const runNetworkProperties = ({ act, hosts, opencode, artifacts }: Networ
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: createHosts(),
   },

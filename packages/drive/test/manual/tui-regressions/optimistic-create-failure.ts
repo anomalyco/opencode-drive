@@ -8,9 +8,7 @@ import { serveMarkers } from "./support.js"
 // unwind: error toast, back to the home screen, draft restored into the
 // composer. Nothing may be silently lost and no phantom session may linger.
 //
-//   bun run --cwd packages/drive drive start --name tui-optimistic-create-failure \
-//     --script test/manual/tui-regressions/optimistic-create-failure.ts \
-//     --dev "$OPENCODE_DEV"
+//   bun run --cwd packages/drive drive run test/manual/tui-regressions/optimistic-create-failure.ts
 
 const HOME_LOGO = "█▀▀█ █▀▀█ █▀▀█"
 
@@ -19,6 +17,7 @@ const frameText = (frame: { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: 
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: {
       tui: tui(),

@@ -14,9 +14,7 @@ import { admissions, serveMarkers } from "./support.js"
 // before navigating, so with LATENCY_MS on the wire the home screen lingers
 // for at least two round trips and the probe reports REPRO.
 //
-//   bun run --cwd packages/drive drive start --name tui-optimistic-create \
-//     --script test/manual/tui-regressions/optimistic-create.ts \
-//     --dev "$OPENCODE_DEV"
+//   bun run --cwd packages/drive drive run test/manual/tui-regressions/optimistic-create.ts
 
 // A fragment of the ASCII wordmark that exists only on the home screen.
 const HOME_LOGO = "█▀▀█ █▀▀█ █▀▀█"
@@ -24,6 +22,7 @@ const LATENCY_MS = 600
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: {
       tui: tui(),

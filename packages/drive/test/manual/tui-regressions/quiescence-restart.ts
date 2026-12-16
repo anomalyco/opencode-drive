@@ -10,12 +10,11 @@ import { settled } from "./support.js"
 // spinner or busy indicator after restart is the bug this hunts.
 //
 //   OPENCODE_DRIVE_DB=quiescence.sqlite \
-//     bun run --cwd packages/drive drive start --name tui-quiescence-restart \
-//     --script test/manual/tui-regressions/quiescence-restart.ts \
-//     --dev "$OPENCODE_DEV"
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/quiescence-restart.ts
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     hosts: {
       tui: tui({ open: "manual" }),
       llm: llm({ settlementTimeout: 180_000 }),

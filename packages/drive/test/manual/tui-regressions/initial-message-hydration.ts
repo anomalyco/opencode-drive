@@ -5,6 +5,7 @@ const attempts = Number(process.env.OPENCODE_DRIVE_ATTEMPTS ?? 20)
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     hosts: {
       tui: tui({ open: "manual" }),
       llm: llm(),

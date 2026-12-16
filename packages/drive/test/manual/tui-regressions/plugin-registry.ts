@@ -31,6 +31,7 @@ const plugin = (name: string) => `export default {
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     project: {
       files: { ".opencode/plugins/alpha/index.ts": plugin("alpha") },
     },

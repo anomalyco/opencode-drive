@@ -8,6 +8,7 @@ const globCallID = "call_multi_glob"
 const question = "Which runtime should the multi-tool probe use?"
 
 export default OpenCodeDriver.use({
+  opencode: { dev: process.env.OPENCODE_DEV },
   project: {
     files: {
       "fixture.txt": "multi-tool fixture\n",

@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 
 export default OpenCodeDriver.use({
+  opencode: { dev: process.env.OPENCODE_DEV },
   hosts: {
     tui: tui(),
     llm: llm(),

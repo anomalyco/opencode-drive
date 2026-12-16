@@ -20,13 +20,11 @@ import { serveMarkers } from "./support.js"
 // Marks recorded via tui.recording.mark() become footer labels in the
 // exported mp4 (segment label bottom-left, timecode + "drive" bottom-right).
 //
-//   OPENCODE_DRIVE_MEDIA_DIR=$PWD/.drive-output bun run --cwd packages/drive \
-//     drive start --name tui-optimistic-demo \
-//     --script test/manual/tui-regressions/optimistic-create-demo.ts \
-//     --dev "$OPENCODE_DEV"
+//   OPENCODE_DRIVE_MEDIA_DIR=$PWD/.drive-output bun run --cwd packages/drive drive run test/manual/tui-regressions/optimistic-create-demo.ts
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: {
       tui: tui({ recording: true, viewport: { cols: 100, rows: 30 } }),

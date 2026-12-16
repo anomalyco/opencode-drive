@@ -6,6 +6,7 @@ const response = "delayed-model-response-arrived"
 
 export default OpenCodeDriver.use(
   {
+    opencode: { dev: process.env.OPENCODE_DEV },
     hosts: {
       tui: tui(),
       llm: llm(),
