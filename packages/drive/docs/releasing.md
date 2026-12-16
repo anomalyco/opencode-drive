@@ -1,6 +1,6 @@
 # Releasing
 
-This repository contains one public npm package and uses Changesets for versioning and publishing. Publishing runs from `.github/workflows/publish.yml` when a version tag is pushed. The workflow authenticates to npm with GitHub Actions OIDC, so it does not use a long-lived npm token. Use Bun for installation, validation, and package scripts.
+This repository contains one public npm package (`opencode-drive` under `packages/drive`) and uses Changesets for versioning and publishing. Publishing runs from `.github/workflows/publish.yml` when a `v*` version tag is pushed. The workflow authenticates to npm with GitHub Actions OIDC, so it does not use a long-lived npm token. Use Bun for installation, validation, and package scripts.
 
 ## Trusted Publisher Setup
 
@@ -17,11 +17,11 @@ The workflow requires a GitHub-hosted runner, grants only `contents: read` and `
 
 1. Run `bun run changeset` for each user-facing change and commit the generated `.changeset/*.md` file with that change.
 2. Confirm npm still reports the version in the current package manifest with `bun pm view opencode-drive version`.
-3. Run `bun run release:version`. This consumes pending changesets, updates `package.json` and `CHANGELOG.md`, and selects the next version relative to the current manifest version.
-4. Run `bun install`, then `bun run release:validate` and inspect the dry-run package contents.
-5. Run `bun pm pack`, install the generated artifact in a clean consumer, and verify its public exports before publishing. Remove the local tarball after validation.
+3. Run `bun run release:version` (which runs `changeset version`). This consumes pending changesets and updates `packages/drive/package.json` and `packages/drive/CHANGELOG.md`.
+4. Run `bun install`, then `bun run release:validate` from the repository root. It runs `check`, `test`, `bun pm pack --dry-run`, and `scripts/verify-pack.ts`, which packs `packages/drive`, imports every public export in a temporary consumer, and removes the temporary files. The publish workflow installs `ffmpeg` first because the tests need it.
+5. The pack and clean-consumer check is already part of `release:validate`; no separate manual tarball step is required. If you pack manually for inspection, run `bun pm pack` in `packages/drive` and remove the generated tarball afterward.
 6. Commit and merge the version, changelog, lockfile, and consumed changesets.
-7. Push tag `v<version>` from that exact merge commit. The publish workflow reruns release validation and publishes through Changesets with npm trusted publishing.
+7. Push tag `v<version>` from that exact merge commit. The publish workflow verifies the tag matches `packages/drive/package.json`, reruns `release:validate`, and publishes through `changeset publish` with npm trusted publishing.
 8. Watch the publish workflow, verify npm reports the new version, and install the published artifact in a clean consumer.
 
 Do not publish with `npm publish` directly.

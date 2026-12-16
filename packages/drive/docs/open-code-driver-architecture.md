@@ -33,7 +33,7 @@ Run scope
   Environment
     reserved "env" host: start/stop/restart clients and "server", network/cut/heal
   StepRecorder
-    default ReplayRecorder over ReplayStore (replay-v1)
+    default ReplayRecorder over ReplayStore (replay-v1), disabled by replay: false or a custom recorder
   HostsContext
     act, hosts, opencode, environment, directory, artifacts, fs, network?
 ```
@@ -62,18 +62,29 @@ parameters so host ids, ops, arguments, replies, and helpers infer from the
 declaration:
 
 ```ts
-interface Host<Instance, Ops, Queries, Helpers, Open, E> {
-  kind: string
-  surface?: "terminal" | "image"
-  open: Open
-  meta?: Record<string, unknown>
-  lifecycle: boolean
-  backgroundOps?: ReadonlyArray<string>
-  prepare?(ctx: PrepareContext): Effect<void>
-  start(ctx: HostContext): Effect<Instance, HostError, Scope.Scope>
-  act(i: Instance, op: K, args: Ops[K]["args"]): Effect<Ops[K]["reply"], E>
-  observe?(i: Instance): Effect<Observation>
-  stop(i: Instance): Effect<void>
+interface Host<
+  Instance,
+  Ops extends OpMap,
+  Queries,
+  Helpers,
+  Open extends "auto" | "manual" = "auto",
+  E = never,
+> {
+  readonly kind: string
+  readonly surface?: "terminal" | "image"
+  readonly open: Open
+  readonly meta?: Record<string, unknown>
+  readonly lifecycle: boolean
+  readonly backgroundOps?: ReadonlyArray<string>
+  prepare?(ctx: PrepareContext): Effect.Effect<void>
+  start(ctx: HostContext): Effect.Effect<Instance, HostError, Scope.Scope>
+  act<K extends keyof Ops & string>(
+    i: Instance,
+    op: K,
+    args: Ops[K]["args"],
+  ): Effect.Effect<Ops[K]["reply"], E>
+  observe?(i: Instance): Effect.Effect<Observation, unknown>
+  stop(i: Instance): Effect.Effect<void>
   queries(i: Instance, ctx: QueryContext): Queries
   helpers(act: BoundAct<Ops, E>): Helpers
 }
@@ -96,35 +107,36 @@ dispatcher. Parameterless ops take no `args` field.
   starts the host again. Server generations share stable endpoints so retained
   TUIs and SDK clients reconnect to the replacement service.
 - The environment owns the server start/stop state (one server per run) and
-  tracks every client slot as a `Ref<Option<Instance>>`. Acts and queries on an
+  tracks every host slot as a `Ref<Option<Instance>>`. Acts and queries on an
   unopened or closed slot fail `HostError { reason: "not-open" }`.
 - The driver races the program against backend failure `prepared.failure` and
   against any open host process that exits unexpectedly. An unexpected exit
   fails the run.
 - Settlement is one terminal operation: validate queued and active LLM answers,
-  stop active hosts, finish recording timelines, export recordings, validate
-  static tool settlement, clear dynamic tool registrations and drain
-  invocations, and finalize the replay. `OpenCodeDriver.use` wraps the program
+  drain and clear dynamic tool registrations and invocations, stop active
+  hosts, finish recording timelines and export recordings, validate static tool
+  settlement, and finalize the replay. `OpenCodeDriver.use` wraps the program
   in an uninterruptible acquire-use-release boundary so failure still settles
   and finalizes replay; `OpenCodeDriver.make` attaches scope finalizers and
   requires explicit `settle()`.
 
 ## Startup order
 
-1. Validate host ids and bind tool hosts into one static `ToolController` and
+1. Validate host ids (rejecting reserved `env`/`server` keys and duplicate
+   tool host names) and bind tool hosts into one static `ToolController` and
    one dynamic registration batch. Reject more than one `llm()` host.
 2. Prepare the isolated project: seed `project.files`, read fixture configs,
    deeply merge `config`/`tuiConfig`, run host `prepare` hooks, run `setup`,
    append static tool plugin configuration to `config.plugins` after `setup`,
    write normalized JSON, and optionally commit the Git baseline.
 3. Create the `OpenCodeInstance` (isolation env, manifest directory, optional
-   chaos proxy, free ports) and prepared driver with manual server launch.
+   chaos proxy, free ports) and prepared driver (server not started yet).
 4. Create the step recorder. With no custom `recorder` and `replay !== false`,
    create the default `ReplayRecorder` over `ReplayStore` at
    `<media>/replay`. Add scope finalizers so replay finalizes on failure.
-5. Start the server generation, attach service bindings, bind tool controls and
-   attach dynamic tool specs, then start every `open: "auto"` host in
-   declaration order.
+5. Bind tool controls, start the server generation (attaching LLM/tool service
+   bindings), attach dynamic tool specs, then start every `open: "auto"` host
+   in declaration order.
 6. Capture the boot replay observation after all auto hosts registered. Build
    the `act` runtime, per-host helper/query proxies, `network` (if enabled),
    SDK client, filesystem, and context. Run the program.
@@ -140,17 +152,18 @@ program catches it. `UiWaitTimeoutError` stays catchable.
 - `action.host === "env"` routes to the environment implementation.
 - Otherwise the host slot must be open; `host.act` runs under the foreground
   semaphore and is wrapped by `recorder.step(action, apply)`.
-- Background ops (`llm` `respond`, and tool handle callbacks via
-  `reserve`/`complete`) never take the foreground semaphore. Their hosts or
-  callbacks reserve a step when work starts and complete it when work ends.
-  Failure before a background step is reserved is still recorded as a failed
-  step.
+- Background work never takes the foreground semaphore: `llm` marks
+  `respond` in `backgroundOps` and records its answer as a reserved/completed
+  step, and tool `handle` callbacks record `progress`/`succeed`/`fail` the
+  same way. Failure before a background step is reserved is still recorded as
+  a failed step.
 - Hosts implement `act` against raw endpoint clients, never by calling their
   own helpers. `submit` is one step; tool helpers go through `act`;
   `click`/`focus` with numeric targets do one `state()` lookup rather than
   polling.
-- Error tags pass through unchanged; `HostError` adds unknown/not-open/
-  lifecycle failures.
+- Error tags pass through unchanged; `HostError` adds `not-open`,
+  `unknown-op`, `not-lifecycle`, `already-open`, and `start-failed`
+  failures.
 
 ## Host implementations
 
@@ -160,8 +173,9 @@ program catches it. `UiWaitTimeoutError` stays catchable.
 explicit server connection. It negotiates protocol compatibility, waits for
 the composer before the program starts, reports its compatibility to the run
 report, optionally starts a terminal recording, and observes unexpected process
-exit. Its `observe` captures the raw terminal frame. Queries wrap wait methods
-with the recorder's `settled` hook after success.
+exit. Its `observe` captures the raw terminal frame. `waitFor`, `getElement`,
+`getNode`, and `screenshot` capture a settle cutoff when the query begins and
+call the recorder's `settled` hook only on success; queries are not actions.
 
 Each recording has a raw timeline, optional `*.marks.jsonl` annotations,
 `*.keypresses.jsonl` semantic inputs, and `*.pointers.jsonl` real mouse
@@ -174,10 +188,10 @@ collected on the run report even for hosts stopped mid-run.
 directory under `<artifacts>/hosts/<id>/`, manifest, logs, endpoint port, and
 `RUNE_DIRS_ROOT`, keeping multiple hosts and TUIs from colliding. It builds a
 checkout with `cargo build -p opencode-desktop` when no binary is given,
-connects over the image surface, waits for the composer's configured model
-picker before the program starts, reports compatibility, and races unexpected
-exit like other hosts. Its host metadata records `viewport`, `scale`, and
-`theme`; it has no terminal recording.
+connects over the image surface, waits for the composer (and the configured
+model picker when `config.model` is set) before the program starts, reports
+compatibility, and races unexpected exit like other hosts. Its host metadata
+records `viewport`, `scale`, and `theme`; it has no terminal recording.
 
 ### LLM host
 
@@ -193,8 +207,8 @@ responses stream. Title requests use a separate handler (default
 
 If no `llm()` host is declared, an internal controller still attaches to the
 backend endpoint so protocol behavior is unchanged; settlement fails if a
-normal request arrives unanswered. Timeout options come from the `llm()` host
-and the driver's `llm` option.
+normal request arrives unanswered. Request and settlement timeouts come from
+the `llm()` host, falling back to the driver's `llm` option (30s defaults).
 
 ### Tool hosts
 
@@ -219,9 +233,10 @@ All `tool()` hosts coordinate through one pre-project `ToolController` and one
   progress/succeed/fail they perform records a reserved/completed background
   step. Cancellation or transport disconnect interrupts the handler and skips
   terminal settlement.
-- Settlement drains dynamics, clears the dynamic registration set, checks the
-  static controller for pending calls, and fails on unsettled foreground static
-  calls. Detached background shells are excluded and interrupted at shutdown.
+- Settlement drains dynamics and clears the dynamic registration set, then
+  checks the static controller for pending calls. Any pending static call fails
+  settlement except detached background shells, which are excluded and
+  interrupted at shutdown.
 
 ## Replay architecture
 
@@ -229,31 +244,48 @@ All `tool()` hosts coordinate through one pre-project `ToolController` and one
 
 - `schema.ts`: Effect Schemas and types for `replay-v1` (`Replay`, `Host`,
   `Source`, `Action`, `Round`, `StepAction`, `Observation`, `Event`,
-  `Boot`, `Step`, `Outcome`) with `decodeReplay`/`encodeReplay` helpers.
-- `hash.ts`: `maskScreenText`, `screenHash` (styled spans + masking),
-  `imageHash`, `sha256Hex`.
-- `store.ts`: `ReplayStore.make(dir, options)` — content-addressed
-  `frames/<sha>.json` and `shots/<sha>.<ext>`, serialized writes behind a
-  `Semaphore(1)`, `appendStep`, `updateStep`, `upsertHost`, `setBoot`,
-  `setOutcome`, and atomic `finalize()` returning `replay.json`.
+  `Boot`, `Step`, `Outcome`, plus `Json`/`Surface`) with sync and async
+  `decodeReplay`/`encodeReplay` helpers.
+- `hash.ts`: `maskScreenText`, `screenHash` (styled spans + masking of
+  spinners, durations, clocks, timestamps, ids, composer suggestions, and
+  devtools/startup chrome), `imageHash`, `sha256Hex`.
+- `store.ts`: `ReplayStore.make(dir, options)` (id, source, hosts) —
+  content-addressed `frames/<sha>.json` and `shots/<sha>.<ext>`, serialized
+  writes behind a `Semaphore(1)`, `writeFrame`/`writeShot`/`renderShot`,
+  `appendStep`/`updateStep`/`upsertHost`/`setBoot`/`setOutcome`, and
+  atomic `finalize()` returning `replay.json`.
 - `recorder.ts`: `ReplayRecorder` implements `StepRecorder`: registration and
-  boot, foreground `step` with observations and pending PNG rendering,
-  background `reserve`/`complete`, `settled` re-observation and wait
-  descriptions, events, and finalize with outcome/failed-step attribution.
+  boot, foreground `step` reserving its store slot before applying the action,
+  background `reserve`/`complete`, `settled` (wait cutoff captured when the
+  wait begins) re-observing and recording wait descriptions under
+  `meta.waits`, events, and finalize with outcome/failed-step attribution.
 
-The recorder observes terminal hosts through `capture()` and image hosts
-through their PNG frame, writes a frame document for each observation, and
-renders a PNG only for a step's final observation (when the next step starts or
-at finalize). Every file is content-addressed so repeated screens share bytes.
-Foreground actions and background completions can interleave, so all store
-writes serialize through the store lock while LLM streams stay unserialized on
-the foreground act lock.
+The default recorder writes to `<media>/replay`, where `<media>` is the
+instance media directory (`<media-root>/<run-id>/generation-N`, defaulting to
+`<system tmp>/opencode-drive/output` and overridable with
+`OPENCODE_DRIVE_MEDIA_DIR`). `finalize()` writes `replay.json` there and
+`RunReport.replay` carries the absolute path. `replay: false` (or supplying a
+custom `recorder`) disables the default replay recorder. Keep `frames/` and
+`shots/` next to `replay.json` when copying a replay.
 
-The replay tree viewer is a separate consumer of the format: it reads replay
-documents and builds a tree in memory keyed by parent, semantic action, and
-combined host state hashes, so repeated runs share prefixes and differing
-screens after the same action become badged sibling nodes. Drive only writes
-the format; the tree is derived from it.
+Boot observations are captured after auto hosts start with `settled: true`;
+terminal boot entries store `frame` and `screenHash` without rendering a
+screenshot, while image boot entries store `screenshot`, `screenHash`, and
+`snapshot` when available. Steps observe every live surface host after the
+action and render a terminal step's PNG screenshot only for its final
+observation (flushed when the next step starts or at finalize). Terminal
+frames are stored as content-addressed frame documents and image captures as
+content-addressed shots, so repeated screens share bytes.
+
+Foreground actions and background completions can interleave, so recorder and
+store writes serialize through their locks while LLM streams stay unserialized
+on the foreground act lock.
+
+The replay tree viewer is a separate consumer of the format (not part of this
+package): it reads `replay.json` documents and builds a tree in memory keyed
+by parent, semantic action, and combined host state hashes, so repeated runs
+share prefixes and differing screens after the same action become badged
+sibling nodes. Drive only writes the format; the tree is derived from it.
 
 ## Transport seam
 
@@ -286,25 +318,33 @@ rejects symlinks, directories, absolute paths, escapes, and `.git` writes.
 The isolated instance passes isolation variables to children
 (`OPENCODE_SIMULATE`, `OPENCODE_CONFIG_DIR`, `OPENCODE_DB`,
 `OPENCODE_TEST_HOME`, `XDG_*`, `DRIVE_REGISTRY_DIR`, `OPENCODE_DRIVE_MEDIA_DIR`,
-scripted/renderer markers). The per-run manifest in `<artifacts>/drive/` plus
-`OPENCODE_DRIVE` and `DRIVE_REGISTRY_DIR` is how the TS TUI, Rust TUI, and Rune
-learn endpoints, viewport, media directory, and recording timeline.
-`ctx.environment` exposes the isolation variables for external processes.
+scripted/renderer markers); `OPENCODE_DRIVE_DB` (default `:memory:`) selects
+the child's `OPENCODE_DB` so server generations can share a file-backed
+database. The per-run manifest in `<artifacts>/drive/<name>.json` (selected by
+`OPENCODE_DRIVE`) plus `DRIVE_REGISTRY_DIR` is how the TS TUI and Rust TUI
+learn endpoints, viewport, media directory, and recording timeline; Rune hosts
+get their own manifest under `<artifacts>/hosts/<id>/drive/` for the endpoint,
+media, viewport, and display. `ctx.environment` exposes the isolation
+variables for external processes.
 
 ## Dependency direction
 
 ```text
 project     -> Effect and Schema
 simulation  -> canonical protocol and Effect RPC
-driver      -> project + simulation + instance + recording
-host        -> driver + instance + replay
 replay      -> protocol types + recording renderer
-cli         -> driver/script tooling + simulation
+recording   -> protocol types + frame
+instance    -> process + discovery + tool controller
+tool        -> project + simulation
+driver      -> project + simulation + instance + recording + replay + tool
+host        -> driver + instance + replay + tool
+cli         -> script tooling + instance process
 ```
 
 Lower-level modules do not import the package root or driver/host barrels.
-`host` modules may reference driver types; driver modules reference host
-types/builders for hosts mode.
+`host` modules may reference driver types and driver modules reference
+host types/builders for hosts mode, so `driver` and `host` are mutually
+dependent at the directory level.
 
 ## Public entry points
 
@@ -317,4 +357,9 @@ types/builders for hosts mode.
 - `opencode-drive/client`: canonical simulation protocol schemas.
 - `opencode-drive/frame`: terminal frame utilities.
 
+The CLI exposes only `opencode-drive run <script>`, `check <script>`, and
+`script init <file>`; there are no live-instance commands or target flags.
+The OpenCode checkout or command comes from the script's `opencode` option
+(`dev`, `command`, `env`, `compatibility`), and Rune from
+`gui({ binary | checkout })`. `run` rejects arguments after `--`.
 `defineScript` and `opencode-drive/script` are removed in v3.
