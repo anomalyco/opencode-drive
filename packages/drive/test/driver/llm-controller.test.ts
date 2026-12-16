@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "@effect/vitest"
-import { Effect, Fiber } from "effect"
+import { Deferred, Effect, Fiber, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as LlmController from "../../src/driver/llm-controller.js"
 import * as Llm from "../../src/llm/index.js"
@@ -945,7 +945,6 @@ describe("LlmController", () => {
   })
 
   it.live("reports abandoned answers when the backend detaches mid-stream", () => {
-    const firstChunk = Promise.withResolvers<void>()
     const peer = startTransportPeer(({ request: frame, socket }) => {
       if (frame.method === "llm.attach") {
         socket.send(
@@ -956,11 +955,6 @@ describe("LlmController", () => {
           }),
         )
         return sendResult(socket, frame, { attached: true })
-      }
-      if (frame.method === "llm.chunk") {
-        sendResult(socket, frame, { ok: true })
-        firstChunk.resolve()
-        return
       }
       if (frame.method === "llm.pending")
         return sendResult(socket, frame, { invocations: [] })
@@ -978,6 +972,8 @@ describe("LlmController", () => {
       const backend = yield* SimulationConnector.backend(peer.url)
       const llm = yield* LlmController.make()
       const attachment = yield* llm.attach(backend)
+      const afterFirst = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
       const finished: Array<{
         call: { call: string; requestId: string }
         result: { outputs: ReadonlyArray<Llm.Output>; status: string }
@@ -989,12 +985,19 @@ describe("LlmController", () => {
             finished.push({ call, result })
           }),
       })
-      yield* llm.queue(
-        Llm.text("first", { delay: 0, chunkSize: 100 }),
-        Llm.pause(10_000),
-        Llm.text("never", { delay: 0, chunkSize: 100 }),
+      yield* llm.serve(() =>
+        Stream.make(Llm.text("first", { delay: 0, chunkSize: 100 })).pipe(
+          Stream.concat(
+            Stream.fromEffect(
+              Deferred.succeed(afterFirst, undefined).pipe(
+                Effect.andThen(Deferred.await(gate)),
+                Effect.as(Llm.pause(0)),
+              ),
+            ),
+          ),
+        ),
       )
-      yield* Effect.promise(() => firstChunk.promise)
+      yield* Deferred.await(afterFirst)
       yield* attachment.detach()
       stopPeer()
       yield* llm.settle()

@@ -234,7 +234,8 @@ it.live("injects declared tool handlers for library drivers", () =>
           tools.handle("shell", () => Effect.succeed({ output: "controlled\n" }))
         },
       },
-      (driver) => Effect.succeed(driver.artifacts),
+      (driver) =>
+        driver.llm.queue(Llm.finish()).pipe(Effect.as(driver.artifacts)),
     )
     yield* Effect.addFinalizer(() =>
       Effect.promise(() => rm(artifacts, { recursive: true, force: true })),
@@ -262,6 +263,7 @@ it.live("exposes runtime controls for tools declared by name", () =>
       (driver) =>
         Effect.gen(function* () {
           yield* driver.tools.control("shell")
+          yield* driver.llm.queue(Llm.finish())
           return driver.artifacts
         }),
     )
@@ -324,6 +326,7 @@ it.live("controls arbitrary provider-backed tools through the runtime lifecycle"
             structured: { answer: 42 },
             content: [{ type: "text", text: "42" }],
           })
+          yield* driver.llm.queue(Llm.finish())
           return driver.artifacts
         }),
     )
@@ -430,7 +433,8 @@ it.live("returns structured evidence from the safe lifecycle boundary", () =>
         keepArtifacts: true,
         opencode: { command: fakeOpenCode },
       },
-      ({ artifacts }) => Effect.succeed(artifacts),
+      (driver) =>
+        driver.llm.queue(Llm.finish()).pipe(Effect.as(driver.artifacts)),
     )
 
     expect(result.value).toBe(result.report.artifacts)
