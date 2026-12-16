@@ -1,10 +1,12 @@
-import { defineScript } from "opencode-drive"
+import { defineScript, Llm } from "opencode-drive"
 import * as Effect from "effect/Effect"
+import * as Stream from "effect/Stream"
 
 export default defineScript({
   launch: "manual",
-  run: ({ server, artifacts }) =>
+  run: ({ server, artifacts, llm }) =>
     Effect.gen(function* () {
+      yield* llm.serve(() => Stream.make(Llm.finish("stop")))
       const first = yield* server.launch().pipe(Effect.flip)
       const firstPid = yield* servicePid(artifacts)
       yield* waitUntilStopped(firstPid)

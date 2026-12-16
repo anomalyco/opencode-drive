@@ -1,9 +1,11 @@
-import { defineScript } from "opencode-drive"
+import { defineScript, Llm } from "opencode-drive"
 import * as Effect from "effect/Effect"
+import * as Stream from "effect/Stream"
 
 export default defineScript({
-  run: ({ ui }) =>
+  run: ({ ui, llm }) =>
     Effect.gen(function* () {
+      yield* llm.serve(() => Stream.make(Llm.finish("stop")))
       const appeared = yield* Effect.matchEffect(
         ui.waitFor("this text never appears", { timeout: 50 }),
         {

@@ -21,6 +21,16 @@ export class LlmControllerError extends Schema.TaggedError<LlmControllerError>()
   },
 ) {}
 
+/** Rejection of an LLM call operation against an unknown or already answered call. */
+export class LlmCallError extends Schema.TaggedError<LlmCallError>()(
+  "LlmCallError",
+  {
+    call: Schema.String,
+    reason: Schema.Literals(["unknown", "answered"]),
+    message: Schema.String,
+  },
+) {}
+
 /** Settlement ended with unused responses or unexpected requests. */
 export class LlmSettlementError extends Schema.TaggedError<LlmSettlementError>()(
   "LlmSettlementError",
