@@ -1,11 +1,14 @@
 import * as Effect from "effect/Effect"
 import * as Cause from "effect/Cause"
+import * as Deferred from "effect/Deferred"
 import * as Exit from "effect/Exit"
 import * as Layer from "effect/Layer"
-import type * as Scope from "effect/Scope"
+import * as Scope from "effect/Scope"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import * as OpenCodeInstance from "../instance/runtime.js"
 import * as SimulationConnector from "../simulation/connector.js"
+import { createScriptFileSystem } from "../script/filesystem.js"
+import { hasGitMetadata } from "../script/project.js"
 import type {
   OpenCodeConfig,
   OpenCodeTuiConfig,
@@ -23,12 +26,27 @@ import type {
 import type * as OpenCodeNetwork from "./network.js"
 import * as OpenCodeProject from "./project.js"
 import * as PreparedDriver from "./prepared.js"
+import * as SharedEffect from "./shared.js"
 import * as OpenCodeServer from "./server.js"
-import type * as OpenCodeUi from "./ui.js"
+import * as OpenCodeUi from "./ui.js"
 import type { Llm } from "./llm.js"
-import type { RunReport } from "./report.js"
+import { decodeRunReport, type RunReport } from "./report.js"
 import * as ToolController from "../tool/controller.js"
 import type * as Tool from "../tool/index.js"
+import { guardTimeout, makeAct } from "../host/act.js"
+import { makeEnvironment } from "../host/env.js"
+import {
+  noopRecorder,
+  type Host,
+  type Hosts,
+  type HostsContext,
+  type HostsDriver,
+  type HostsError,
+  type HostsSettleError,
+  type NoReservedHostKeys,
+  type QueryContext,
+  type StepRecorder,
+} from "../host/types.js"
 
 export interface Options {
   readonly project?: Project
@@ -43,6 +61,12 @@ export interface Options {
   /** Simulated LLM timeouts, e.g. a longer settlementTimeout for hang scenarios. */
   readonly llm?: LlmController.Options
   readonly keepArtifacts?: boolean
+}
+
+export interface HostsOptions<HS extends Hosts> extends Omit<Options, "tui"> {
+  readonly hosts: HS & NoReservedHostKeys<HS>
+  /** Step recorder for host actions and observations. Defaults to a no-op recorder. */
+  readonly recorder?: StepRecorder
 }
 
 export interface Driver {
@@ -126,11 +150,191 @@ const makeManaged = (
     Effect.provide(layer),
   )
 
-export const make = (options: Options = {}) =>
-  makeManaged(options).pipe(Effect.map(({ driver }) => driver))
+const isHostsOptions = (
+  options: Options | HostsOptions<Hosts> | undefined,
+): options is HostsOptions<Hosts> =>
+  options !== undefined &&
+  "hosts" in options &&
+  (options as { readonly hosts?: unknown }).hosts !== undefined
+
+const makeHostsWithServices = <const HS extends Hosts>(
+  options: HostsOptions<HS>,
+) =>
+  Effect.gen(function* () {
+    for (const key of Object.keys(options.hosts))
+      if (key === "env" || key === "server")
+        return yield* Effect.fail(
+          error("hosts", `host id "${key}" is reserved`),
+        )
+    const entries = Object.entries(options.hosts) as Array<
+      [string, Host<any, any, any, any, any, any>]
+    >
+    const toolController = yield* ToolController.make(options.tools)
+    const project = yield* OpenCodeProject.make({
+      project: options.project,
+      config: options.config,
+      tui: options.tuiConfig,
+      setup: ToolController.composeSetup(toolController, options.setup),
+      keepArtifacts: options.keepArtifacts,
+      prepare: entries.flatMap(([hostId, host]) =>
+        host.prepare === undefined
+          ? []
+          : [{ hostId, prepare: host.prepare }],
+      ),
+    })
+    const instance = yield* OpenCodeInstance.make({
+      artifacts: project.artifacts,
+      directory: project.directory,
+      name: `library-${crypto.randomUUID().slice(0, 12)}`,
+      command: options.opencode?.command,
+      dev: options.opencode?.dev,
+      env: options.opencode?.env,
+      network: options.network,
+      visible: options.opencode?.visible,
+    }, toolController).pipe(
+      Effect.mapError((cause) => error("server.prepare", cause)),
+    )
+    const prepared = yield* PreparedDriver.makeWithServices(instance, {
+      visible: options.opencode?.visible,
+      launch: "manual",
+      artifactsRetained: options.keepArtifacts ?? false,
+      compatibility: options.opencode?.compatibility,
+      ...(options.llm === undefined ? {} : { llm: options.llm }),
+    })
+    const recorder = options.recorder ?? noopRecorder
+    const operationFailure = yield* Deferred.make<
+      never,
+      OpenCodeUi.UiTimeoutError
+    >()
+    const hostExitFailure = yield* Deferred.make<never, OpenCodeDriverError>()
+    const onTimeout = (timeout: OpenCodeUi.UiTimeoutError) =>
+      Deferred.fail(operationFailure, timeout).pipe(Effect.asVoid)
+    const guard = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      guardTimeout(effect, onTimeout)
+    const parentScope = yield* Scope.Scope
+    const controller = yield* makeEnvironment({
+      hosts: entries.map(([id, host]) => ({ id, host })),
+      instance,
+      parentScope,
+      artifacts: instance.artifacts,
+      compatibility: options.opencode?.compatibility ?? "preferred",
+      llm: prepared.llmController,
+      recorder,
+      server: {
+        launch: () => prepared.server.launch(),
+        kill: () => prepared.server.kill(),
+      },
+      network: prepared.network,
+      guard,
+      reportUnexpectedExit: (hostId, status) =>
+        Deferred.fail(
+          hostExitFailure,
+          error(
+            "tui.exit",
+            `OpenCode TUI "${hostId}" exited with status ${status}`,
+          ),
+        ).pipe(Effect.asVoid),
+    })
+    const opencode = (yield* controller.startServer()) as OpenCodeSdk.OpenCode
+    yield* controller.startAuto()
+    const actRuntime = yield* makeAct({
+      slots: controller.slots,
+      environment: { act: (op, args) => controller.act(op, args) },
+      recorder,
+      onTimeout,
+    })
+    const queryContext: QueryContext = {
+      settled: (description) => recorder.settled(description),
+    }
+    const hosts: Record<string, unknown> = {}
+    for (const [id] of entries) {
+      const boundAct = (op: string, ...args: unknown[]) =>
+        actRuntime({
+          host: id,
+          op,
+          ...(args.length > 0 && args[0] !== undefined
+            ? { args: args[0] }
+            : {}),
+        })
+      hosts[id] = controller.hostApi(id, boundAct, queryContext)
+    }
+    const protectGit = yield* Effect.promise(() =>
+      hasGitMetadata(instance.directory),
+    )
+    const fs = createScriptFileSystem(instance.directory, { git: protectGit })
+    const network = options.network
+      ? { connections: () => prepared.network.connections() }
+      : undefined
+    const context = {
+      act: actRuntime,
+      hosts,
+      ...(network === undefined ? {} : { network }),
+      opencode,
+      environment: instance.environment,
+      directory: instance.directory,
+      artifacts: instance.artifacts,
+      fs,
+    } as HostsContext<HS>
+    const settle = yield* SharedEffect.make(
+      Effect.gen(function* () {
+        yield* controller.stopAll()
+        const hostRecordings = yield* controller.settleRecordings()
+        const base = yield* prepared.settle()
+        const recordings = [
+          ...new Set([...base.recordings, ...hostRecordings]),
+        ]
+        const compatibility = [
+          ...base.compatibility,
+          ...controller.compatibility(),
+        ]
+        return yield* decodeRunReport({
+          artifacts: base.artifacts,
+          retained: base.retained,
+          recordings,
+          compatibility,
+        }).pipe(Effect.mapError((cause) => error("report.make", cause)))
+      }),
+    )
+    return {
+      context,
+      failure: Effect.raceFirst(prepared.failure, Deferred.await(hostExitFailure)),
+      operationFailure,
+      settle: () =>
+        Effect.raceFirst(
+          Deferred.await(operationFailure),
+          Effect.raceFirst(Deferred.await(hostExitFailure), settle),
+        ) as Effect.Effect<RunReport, HostsSettleError>,
+    }
+  })
+
+const makeHostsManaged = <const HS extends Hosts>(options: HostsOptions<HS>) =>
+  makeHostsWithServices(options).pipe(Effect.provide(layer))
+
+export function make<const HS extends Hosts>(
+  options: HostsOptions<HS>,
+): Effect.Effect<HostsDriver<HS>, HostsError, Scope.Scope>
+export function make(
+  options?: Options,
+): Effect.Effect<
+  Driver,
+  Effect.Error<ReturnType<typeof makeManaged>>,
+  Scope.Scope
+>
+export function make(options?: Options | HostsOptions<Hosts>) {
+  if (isHostsOptions(options)) {
+    return makeHostsManaged(options).pipe(
+      Effect.map(({ context, settle }) => ({ ...context, settle })),
+    )
+  }
+  return makeManaged(options).pipe(Effect.map(({ driver }) => driver))
+}
 
 type Program<A, E, R> = (
   driver: Driver,
+) => Effect.Effect<A, E, R>
+
+type HostsProgram<HS extends Hosts, A, E, R> = (
+  context: HostsContext<HS>,
 ) => Effect.Effect<A, E, R>
 
 const runReport = <A, E, R>(
@@ -157,6 +361,50 @@ const runReport = <A, E, R>(
     ),
   )
 
+const runHostsReport = <const HS extends Hosts, A, E, R>(
+  options: HostsOptions<HS>,
+  program: HostsProgram<HS, A, E, R>,
+): Effect.Effect<
+  { readonly value: A; readonly report: RunReport },
+  E | HostsError | HostsSettleError,
+  R
+> =>
+  Effect.scoped(
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const runtime = yield* makeHostsManaged(options)
+        const useExit = yield* Effect.exit(
+          restore(
+            Effect.raceFirst(
+              program(runtime.context),
+              Effect.raceFirst(
+                runtime.failure,
+                Deferred.await(runtime.operationFailure),
+              ),
+            ),
+          ),
+        )
+        const settlement = yield* Effect.exit(runtime.settle())
+        if (Exit.isFailure(useExit) && Exit.isFailure(settlement))
+          return yield* Effect.failCause(
+            Cause.combine(useExit.cause, settlement.cause),
+          )
+        if (Exit.isFailure(useExit)) return yield* Effect.failCause(useExit.cause)
+        if (Exit.isFailure(settlement))
+          return yield* Effect.failCause(settlement.cause)
+        return { value: useExit.value, report: settlement.value }
+      }),
+    ),
+  )
+
+export function useReport<const HS extends Hosts, A, E, R>(
+  options: HostsOptions<HS>,
+  program: HostsProgram<HS, A, E, R>,
+): Effect.Effect<
+  { readonly value: A; readonly report: RunReport },
+  E | HostsError | HostsSettleError,
+  R
+>
 export function useReport<A, E, R>(
   f: Program<A, E, R>,
 ): ReturnType<typeof runReport<A, E, R>>
@@ -164,20 +412,45 @@ export function useReport<A, E, R>(
   options: Options,
   f: Program<A, E, R>,
 ): ReturnType<typeof runReport<A, E, R>>
-export function useReport<A, E, R>(
-  optionsOrProgram: Options | Program<A, E, R>,
-  program?: Program<A, E, R>,
-) {
+export function useReport(
+  optionsOrProgram:
+    | Options
+    | HostsOptions<Hosts>
+    | Program<unknown, unknown, unknown>
+    | HostsProgram<Hosts, unknown, unknown, unknown>,
+  program?: Program<unknown, unknown, unknown> | HostsProgram<Hosts, unknown, unknown, unknown>,
+): Effect.Effect<
+  { readonly value: unknown; readonly report: RunReport },
+  unknown,
+  unknown
+> {
   if (typeof optionsOrProgram === "function")
-    return runReport({}, optionsOrProgram)
+    return runReport({}, optionsOrProgram as Program<unknown, unknown, unknown>)
   if (program === undefined)
     return Effect.die(new Error("OpenCodeDriver.useReport requires a program"))
-  return runReport(optionsOrProgram, program)
+  if (isHostsOptions(optionsOrProgram))
+    return runHostsReport(
+      optionsOrProgram,
+      program as HostsProgram<Hosts, unknown, unknown, unknown>,
+    )
+  return runReport(
+    optionsOrProgram,
+    program as Program<unknown, unknown, unknown>,
+  )
 }
 
 const run = <A, E, R>(options: Options, program: Program<A, E, R>) =>
   runReport(options, program).pipe(Effect.map(({ value }) => value))
 
+const runHosts = <const HS extends Hosts, A, E, R>(
+  options: HostsOptions<HS>,
+  program: HostsProgram<HS, A, E, R>,
+) => runHostsReport(options, program).pipe(Effect.map(({ value }) => value))
+
+export function use<const HS extends Hosts, A, E, R>(
+  options: HostsOptions<HS>,
+  program: HostsProgram<HS, A, E, R>,
+): Effect.Effect<A, E | HostsError | HostsSettleError, R>
 export function use<A, E, R>(
   f: Program<A, E, R>,
 ): ReturnType<typeof run<A, E, R>>
@@ -185,15 +458,27 @@ export function use<A, E, R>(
   options: Options,
   f: Program<A, E, R>,
 ): ReturnType<typeof run<A, E, R>>
-export function use<A, E, R>(
-  optionsOrProgram: Options | Program<A, E, R>,
-  program?: Program<A, E, R>,
-) {
-  return typeof optionsOrProgram === "function"
-    ? run({}, optionsOrProgram)
-    : program === undefined
-      ? Effect.die(new Error("OpenCodeDriver.use requires a program"))
-      : run(optionsOrProgram, program)
+export function use(
+  optionsOrProgram:
+    | Options
+    | HostsOptions<Hosts>
+    | Program<unknown, unknown, unknown>
+    | HostsProgram<Hosts, unknown, unknown, unknown>,
+  program?: Program<unknown, unknown, unknown> | HostsProgram<Hosts, unknown, unknown, unknown>,
+): Effect.Effect<unknown, unknown, unknown> {
+  if (typeof optionsOrProgram === "function")
+    return run({}, optionsOrProgram as Program<unknown, unknown, unknown>)
+  if (program === undefined)
+    return Effect.die(new Error("OpenCodeDriver.use requires a program"))
+  if (isHostsOptions(optionsOrProgram))
+    return runHosts(
+      optionsOrProgram,
+      program as HostsProgram<Hosts, unknown, unknown, unknown>,
+    )
+  return run(
+    optionsOrProgram,
+    program as Program<unknown, unknown, unknown>,
+  )
 }
 
 export { OpenCodeDriverError } from "./error.js"
