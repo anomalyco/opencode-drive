@@ -12,6 +12,7 @@ import type {
   Setup,
 } from "../project.js"
 import type { PrepareContext } from "../host/types.js"
+import { logSuccess } from "../log.js"
 import { error } from "./error.js"
 
 export interface Options {
@@ -49,6 +50,7 @@ export const make = Effect.fn("OpenCodeProject.make")(function* (
             catch: () => undefined,
           }).pipe(Effect.ignore),
   )
+  yield* Effect.sync(() => logSuccess(`using artifacts ${artifacts}`))
   yield* prepareInstanceProject({
     artifacts,
     project: options.project,

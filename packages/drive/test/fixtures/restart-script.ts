@@ -1,11 +1,17 @@
-import { defineScript, Llm } from "opencode-drive"
+import { OpenCodeDriver, Llm, llm, tui } from "opencode-drive"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 
-export default defineScript({
-  run: ({ artifacts, llm, ui }) =>
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      tui: tui(),
+      llm: llm(),
+    },
+  },
+  ({ artifacts, hosts }) =>
     Effect.gen(function* () {
-      yield* llm.serve(() =>
+      yield* hosts.llm.serve(() =>
         Stream.fromEffect(
           Effect.sleep(500).pipe(Effect.as(Llm.text("late response"))),
         ),
@@ -18,11 +24,11 @@ export default defineScript({
       const screenshots = yield* Effect.promise(() =>
         Bun.file(screenshotFile).text().catch(() => ""),
       )
-      const screenshot = yield* ui.screenshot("restart-shared")
+      const screenshot = yield* hosts.tui.screenshot("restart-shared")
       yield* Effect.tryPromise(() =>
         Bun.write(screenshotFile, `${screenshots}${screenshot}\n`),
       )
       yield* Effect.tryPromise(() => Bun.write(file, `${previous}run\n`))
       yield* Effect.never
     }),
-})
+)

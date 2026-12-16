@@ -2,7 +2,7 @@ import { readFile, readdir, rm, stat } from "node:fs/promises"
 import { resolve } from "node:path"
 import { expect, it } from "@effect/vitest"
 import { Cause, Effect, Exit } from "effect"
-import { Llm, OpenCodeDriver } from "../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tool, tui } from "../../src/index.js"
 
 const fakeOpenCode = [
   process.execPath,
@@ -36,31 +36,33 @@ it.live("runs and settles a complete scoped driver", () =>
             expect(tuiConfig.theme).toEqual({ name: "catppuccin", mode: "dark" })
             tuiConfig.theme = { name: "opencode", mode: "light" }
           }),
-        tui: {
-          recording: true,
-          viewport: { cols: 96, rows: 32 },
+        hosts: {
+          tui: tui({
+            recording: true,
+            viewport: { cols: 96, rows: 32 },
+          }),
+          secondary: tui({ open: "manual" }),
+          llm: llm(),
         },
         opencode: { command: fakeOpenCode },
       },
-      (driver) =>
+      ({ act, artifacts, hosts, opencode }) =>
         Effect.gen(function* () {
-          expect(yield* driver.opencode.server.info()).toMatchObject({
+          expect(yield* opencode.server.info()).toMatchObject({
             version: "test",
             urls: [],
           })
-          yield* driver.llm.queue(
+          yield* hosts.llm.queue(
             Llm.text("library response", { delay: 0, chunkSize: 100 }),
           )
-          yield* driver.ui.submit("hello from library")
-          yield* driver.ui.waitFor("hello from library")
-          const secondary = yield* driver.tuis.launch({
-            viewport: { cols: 120, rows: 40 },
-          })
-          yield* secondary.ui.submit("hello from secondary")
-          yield* secondary.ui.waitFor("hello from secondary")
+          yield* hosts.tui.submit("hello from library")
+          yield* hosts.tui.waitFor("hello from library")
+          yield* act({ host: "env", op: "start", args: { host: "secondary" } })
+          yield* hosts.secondary.submit("hello from secondary")
+          yield* hosts.secondary.waitFor("hello from secondary")
           return {
-            artifacts: driver.artifacts,
-            recording: driver.tui.recording?.path,
+            artifacts,
+            recording: hosts.tui.recording?.path,
           }
         }),
     )
@@ -126,10 +128,25 @@ it.live("runs and settles a complete scoped driver", () =>
   }),
 )
 
+it.live("rejects missing hosts at runtime", () =>
+  Effect.gen(function* () {
+    const failure = yield* OpenCodeDriver.use({} as never, () => Effect.void).pipe(
+      Effect.flip,
+    )
+
+    expect(failure).toMatchObject({
+      _tag: "OpenCodeDriverError",
+      operation: "hosts",
+      message: "hosts option is required",
+    })
+  }),
+)
+
 it.live("rejects a setup callback that does not return an Effect", () =>
   Effect.gen(function* () {
     const failure = yield* OpenCodeDriver.use(
       {
+        hosts: {},
         setup() {},
         opencode: { command: fakeOpenCode },
       },
@@ -144,28 +161,14 @@ it.live("rejects a setup callback that does not return an Effect", () =>
   }),
 )
 
-it.live("rejects recording for a visible TUI", () =>
-  Effect.gen(function* () {
-    const failure = yield* OpenCodeDriver.make({
-      tui: { recording: true },
-      opencode: { command: fakeOpenCode, visible: true },
-    }).pipe(Effect.scoped, Effect.flip)
-
-    expect(failure).toMatchObject({
-      _tag: "OpenCodeDriverError",
-      operation: "tui.launch",
-      message: "recording requires a headless OpenCode TUI",
-    })
-  }),
-)
-
 it.live("rejects pointer overlays on endpoints without recorded input evidence", () => Effect.gen(function* () {
   const failure = yield* OpenCodeDriver.make({
-    tui: { recording: true, pointerOverlay: true },
+    hosts: { tui: tui({ recording: true, pointerOverlay: true }) },
     opencode: { command: [...fakeOpenCode, "omit-pointer-capability"] },
   }).pipe(Effect.scoped, Effect.flip)
   expect(failure).toMatchObject({
-    _tag: "OpenCodeDriverError", operation: "tui.launch",
+    _tag: "HostError",
+    reason: "start-failed",
     message: "pointerOverlay requires an OpenCode endpoint with ui.recording.pointer",
   })
 }))
@@ -176,10 +179,14 @@ it.live("supports explicit terminal settlement with make", () =>
     yield* Effect.scoped(
       Effect.gen(function* () {
         const driver = yield* OpenCodeDriver.make({
+          hosts: {
+            tui: tui(),
+            llm: llm(),
+          },
           opencode: { command: fakeOpenCode },
         })
         artifacts = driver.artifacts
-        yield* driver.llm.queue(
+        yield* driver.hosts.llm.queue(
           Llm.text("explicit settlement", { delay: 0, chunkSize: 100 }),
         )
         const settlement = yield* driver.settle()
@@ -192,10 +199,11 @@ it.live("supports explicit terminal settlement with make", () =>
           ],
           recordings: [],
         })
-        const error = yield* driver.tuis.launch().pipe(Effect.flip)
+        const error = yield* driver.hosts.tui.state().pipe(Effect.flip)
         expect(error).toMatchObject({
-          _tag: "OpenCodeDriverError",
-          operation: "tui.launch",
+          _tag: "HostError",
+          host: "tui",
+          reason: "not-open",
         })
       }),
     )
@@ -208,6 +216,7 @@ it.live("supports explicit terminal settlement with make", () =>
 it.live("rolls back a failed initial tool connection", () =>
   Effect.gen(function* () {
     const failure = yield* OpenCodeDriver.make({
+      hosts: {},
       opencode: { command: [...fakeOpenCode, "reject-tool-handshake"] },
     }).pipe(
       Effect.scoped,
@@ -230,12 +239,15 @@ it.live("injects declared tool handlers for library drivers", () =>
       {
         keepArtifacts: true,
         opencode: { command: fakeOpenCode },
-        tools(tools) {
-          tools.handle("shell", () => Effect.succeed({ output: "controlled\n" }))
+        hosts: {
+          shell: tool("shell", {
+            handle: () => Effect.succeed({ output: "controlled\n", exit: 0 }),
+          }),
+          llm: llm(),
         },
       },
-      (driver) =>
-        driver.llm.queue(Llm.finish()).pipe(Effect.as(driver.artifacts)),
+      ({ artifacts, hosts }) =>
+        hosts.llm.queue(Llm.finish()).pipe(Effect.as(artifacts)),
     )
     yield* Effect.addFinalizer(() =>
       Effect.promise(() => rm(artifacts, { recursive: true, force: true })),
@@ -258,13 +270,15 @@ it.live("exposes runtime controls for tools declared by name", () =>
       {
         keepArtifacts: true,
         opencode: { command: fakeOpenCode },
-        tools: ["shell"],
+        hosts: {
+          shell: tool("shell"),
+          llm: llm(),
+        },
       },
-      (driver) =>
+      ({ artifacts, hosts }) =>
         Effect.gen(function* () {
-          yield* driver.tools.control("shell")
-          yield* driver.llm.queue(Llm.finish())
-          return driver.artifacts
+          yield* hosts.llm.queue(Llm.finish())
+          return artifacts
         }),
     )
     yield* Effect.addFinalizer(() =>
@@ -290,44 +304,42 @@ it.live("controls arbitrary provider-backed tools through the runtime lifecycle"
         opencode: {
           command: [...fakeOpenCode, "dynamic-tool", "reconnect-tool"],
         },
-      },
-      (driver) =>
-        Effect.gen(function* () {
-          yield* driver.tools.attach({
-            tools: [
-              {
-                name: "lookup",
-                description: "Look up a value",
-                inputSchema: {
-                  type: "object",
-                  properties: { query: { type: "string" } },
-                  required: ["query"],
-                },
-                outputSchema: {
-                  type: "object",
-                  properties: { answer: { type: "number" } },
-                  required: ["answer"],
-                },
-                options: { codemode: false },
-              },
-            ],
-          })
-          const call = yield* driver.tools.take("call_lookup")
-          expect(call).toMatchObject({
+        hosts: {
+          lookup: tool({
             name: "lookup",
+            description: "Look up a value",
+            inputSchema: {
+              type: "object",
+              properties: { query: { type: "string" } },
+              required: ["query"],
+            },
+            outputSchema: {
+              type: "object",
+              properties: { answer: { type: "number" } },
+              required: ["answer"],
+            },
+            options: { codemode: false },
+          }),
+          llm: llm(),
+        },
+      },
+      ({ artifacts, hosts }) =>
+        Effect.gen(function* () {
+          const call = yield* hosts.lookup.take("call_lookup")
+          expect(call).toMatchObject({
+            id: "call_lookup",
             input: { query: "meaning" },
-            context: { sessionID: "ses_dynamic", id: "call_lookup" },
           })
-          yield* call.progress({
+          yield* hosts.lookup.progress(call.id, {
             phase: "searching",
             output: "Searching",
           })
-          yield* call.finish({
+          yield* hosts.lookup.succeed(call.id, {
             structured: { answer: 42 },
             content: [{ type: "text", text: "42" }],
           })
-          yield* driver.llm.queue(Llm.finish())
-          return driver.artifacts
+          yield* hosts.llm.queue(Llm.finish())
+          return artifacts
         }),
     )
     yield* Effect.addFinalizer(() =>
@@ -383,20 +395,18 @@ it.live("surfaces a permanent tool reconnect failure", () =>
               "reject-tool-reconnect",
             ],
           },
+          hosts: {
+            lookup: tool({
+              name: "lookup",
+              description: "Look up a value",
+              inputSchema: { type: "object" },
+              options: { codemode: false },
+            }),
+          },
         },
-        (driver) =>
+        ({ artifacts: current }) =>
           Effect.gen(function* () {
-            artifacts = driver.artifacts
-            yield* driver.tools.attach({
-              tools: [
-                {
-                  name: "lookup",
-                  description: "Look up a value",
-                  inputSchema: { type: "object" },
-                  options: { codemode: false },
-                },
-              ],
-            })
+            artifacts = current
             return yield* Effect.never
           }),
       ).pipe(
@@ -431,10 +441,14 @@ it.live("returns structured evidence from the safe lifecycle boundary", () =>
     const result = yield* OpenCodeDriver.useReport(
       {
         keepArtifacts: true,
+        hosts: {
+          tui: tui(),
+          llm: llm(),
+        },
         opencode: { command: fakeOpenCode },
       },
-      (driver) =>
-        driver.llm.queue(Llm.finish()).pipe(Effect.as(driver.artifacts)),
+      ({ artifacts, hosts }) =>
+        hosts.llm.queue(Llm.finish()).pipe(Effect.as(artifacts)),
     )
 
     expect(result.value).toBe(result.report.artifacts)
@@ -459,12 +473,15 @@ it.live("settles and exports recordings when the user program fails", () =>
       OpenCodeDriver.use(
         {
           keepArtifacts: true,
-          tui: { recording: true },
+          hosts: {
+            tui: tui({ recording: true }),
+            llm: llm(),
+          },
           opencode: { command: fakeOpenCode },
         },
-        (driver) => {
-          artifacts = driver.artifacts
-          recording = driver.tui.recording?.path ?? ""
+        ({ artifacts: current, hosts }) => {
+          artifacts = current
+          recording = hosts.tui.recording?.path ?? ""
           return Effect.fail("user program failed")
         },
       ),
@@ -497,14 +514,18 @@ it.live("preserves user and settlement failures", () =>
       OpenCodeDriver.use(
         {
           keepArtifacts: true,
-          tui: { recording: true },
+          hosts: {
+            tui: tui({ recording: true }),
+            llm: llm(),
+          },
           opencode: { command: fakeOpenCode },
         },
-        (driver) =>
+        ({ artifacts: current, hosts }) =>
           Effect.gen(function* () {
-            artifacts = driver.artifacts
+            artifacts = current
+            yield* hosts.llm.queue(Llm.finish())
             yield* Effect.promise(async () => {
-              const directory = `${driver.artifacts}/drive`
+              const directory = `${current}/drive`
               for (const file of await readdir(directory)) {
                 if (!file.endsWith(".json")) continue
                 const manifest: unknown = JSON.parse(
@@ -552,24 +573,15 @@ it.live("interrupts use when the backend disconnects", () =>
       OpenCodeDriver.use(
         {
           keepArtifacts: true,
+          hosts: {},
           opencode: { command: fakeOpenCode },
         },
-        (driver) =>
+        ({ artifacts: current }) =>
           Effect.gen(function* () {
-            artifacts = driver.artifacts
-            yield* driver.tools.attach({
-              tools: [
-                {
-                  name: "lookup",
-                  description: "Look up a value",
-                  inputSchema: { type: "object" },
-                  options: { codemode: false },
-                },
-              ],
-            })
+            artifacts = current
             const pid = Number(
               yield* Effect.promise(() =>
-                readFile(`${artifacts}/service.pid`, "utf8"),
+                readFile(`${current}/service.pid`, "utf8"),
               ),
             )
             process.kill(pid, "SIGKILL")
@@ -603,16 +615,19 @@ it.live("closes TUIs and exports recordings after LLM settlement fails", () =>
       Effect.gen(function* () {
         const driver = yield* OpenCodeDriver.make({
           keepArtifacts: true,
-          tui: { recording: true },
+          hosts: {
+            tui: tui({ recording: true }),
+            llm: llm(),
+          },
           opencode: { command: fakeOpenCode },
         })
         artifacts = driver.artifacts
-        recording = driver.tui.recording?.path ?? ""
-        yield* driver.llm.queue(
+        recording = driver.hosts.tui.recording?.path ?? ""
+        yield* driver.hosts.llm.queue(
           Llm.finish(),
           Llm.text("too late", { delay: 0 }),
         )
-        yield* driver.ui.submit("trigger invalid response")
+        yield* driver.hosts.tui.submit("trigger invalid response")
         const failure = yield* driver.settle().pipe(Effect.flip)
         expect(failure).toMatchObject({
           _tag: "LlmControllerError",
@@ -620,8 +635,8 @@ it.live("closes TUIs and exports recordings after LLM settlement fails", () =>
         })
         expect(yield* exists(recording)).toBe(true)
         expect(
-          (yield* driver.tuis.launch().pipe(Effect.flip)).operation,
-        ).toBe("tui.launch")
+          (yield* driver.hosts.tui.state().pipe(Effect.flip)).reason,
+        ).toBe("not-open")
       }),
     )
 
@@ -648,14 +663,18 @@ it.live("force kills unresponsive processes and preserves their logs", () =>
     const artifacts = yield* OpenCodeDriver.use(
       {
         keepArtifacts: true,
+        hosts: {
+          tui: tui(),
+          llm: llm(),
+        },
         opencode: {
           command: [...fakeOpenCode, "ignore-sigterm", "write-stdio"],
         },
       },
-      (driver) =>
-        driver.llm.queue(
+      ({ artifacts, hosts }) =>
+        hosts.llm.queue(
           Llm.text("shutdown response", { delay: 0, chunkSize: 100 }),
-        ).pipe(Effect.as(driver.artifacts)),
+        ).pipe(Effect.as(artifacts)),
     )
     const elapsed = Date.now() - started
 
@@ -670,7 +689,7 @@ it.live("force kills unresponsive processes and preserves their logs", () =>
     ).toContain("fake opencode service stdout")
     expect(
       yield* Effect.promise(() =>
-        readFile(`${artifacts}/logs/tui-0.stderr.log`, "utf8"),
+        readFile(`${artifacts}/logs/tui-tui.stderr.log`, "utf8"),
       ),
     ).toContain("fake opencode client stderr")
     expect(elapsed).toBeGreaterThanOrEqual(900)

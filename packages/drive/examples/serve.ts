@@ -1,23 +1,28 @@
 import { Effect, Stream } from "effect"
-import { defineScript, Llm } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
-export default defineScript({
-  setup: ({ fs }) => fs.writeFile(
-    "src/greeting.ts",
-    [
-      "export function greeting(name: string) {",
-      '  return `Welcome, ${name}!`',
-      "}",
-      "",
-    ].join("\n"),
-  ),
-
-  run: ({ llm, ui }) =>
+export default OpenCodeDriver.use(
+  {
+    setup: ({ fs }) => fs.writeFile(
+      "src/greeting.ts",
+      [
+        "export function greeting(name: string) {",
+        '  return `Welcome, ${name}!`',
+        "}",
+        "",
+      ].join("\n"),
+    ),
+    hosts: {
+      tui: tui(),
+      llm: llm(),
+    },
+  },
+  ({ hosts }) =>
     Effect.gen(function* () {
       let turn = 0
 
-      yield* llm.title(() => Effect.succeed("Understanding the greeting"))
-      yield* llm.serve(() => {
+      yield* hosts.llm.title(() => Effect.succeed("Understanding the greeting"))
+      yield* hosts.llm.serve(() => {
         if (turn++ === 0)
           return Stream.make(
             Llm.reasoning(
@@ -43,7 +48,7 @@ export default defineScript({
         )
       })
 
-      yield* ui.submit("Read src/greeting.ts and explain what it does.")
-      yield* ui.waitFor("adds an exclamation mark")
+      yield* hosts.tui.submit("Read src/greeting.ts and explain what it does.")
+      yield* hosts.tui.waitFor("adds an exclamation mark")
     }),
-})
+)

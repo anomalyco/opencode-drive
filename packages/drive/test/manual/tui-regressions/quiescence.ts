@@ -1,4 +1,5 @@
-import { defineScript } from "../../../src/index.js"
+import { OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { TerminalUi } from "../../../src/index.js"
 import { Effect } from "effect"
 import { pacedReply, serveMarkers, settled } from "./support.js"
 
@@ -14,13 +15,19 @@ import { pacedReply, serveMarkers, settled } from "./support.js"
 //     --script test/manual/tui-regressions/quiescence.ts \
 //     --dev "$OPENCODE_DEV"
 
-export default defineScript({
-  network: true,
-  llm: { settlementTimeout: 180_000 },
-
-  run: ({ ui, llm, network, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    network: true,
+    hosts: {
+      tui: tui(),
+      llm: llm({ settlementTimeout: 180_000 }),
+    },
+  },
+  ({ hosts, act }) =>
     Effect.gen(function* () {
-      const router = yield* serveMarkers(llm, {
+      const ui = hosts.tui
+      const llm = hosts.llm
+      const router = yield* serveMarkers(llm as unknown as Parameters<typeof serveMarkers>[0], {
         title: "Quiescence probe",
         reply: pacedReply,
       })
@@ -32,7 +39,7 @@ export default defineScript({
 
       const requireQuiescence = (scenario: string) =>
         Effect.gen(function* () {
-          const report = yield* settled(ui)
+          const report = yield* settled(ui as unknown as TerminalUi)
           if (report.stable) {
             console.error(
               JSON.stringify({ scenario, quiescent: true, waitedMs: report.waitedMs }),
@@ -77,7 +84,7 @@ export default defineScript({
       router.track("M2X")
       yield* ui.submit("M2X kill my connection")
       yield* ui.waitFor("M2X_WORKING", { timeout: 30_000 })
-      yield* network.killConnections()
+      yield* act({ host: "env", op: "cut" })
       yield* ui.waitFor("M2X_DONE", { timeout: 60_000 })
       yield* requireQuiescence("killed-mid-stream")
 
@@ -85,9 +92,9 @@ export default defineScript({
       router.track("M3X")
       yield* ui.submit("M3X ride out the partition")
       yield* ui.waitFor("M3X_WORKING", { timeout: 30_000 })
-      yield* network.set({ blackhole: true })
+      yield* act({ host: "env", op: "network", args: { blackhole: true } })
       yield* Effect.sleep(4_000)
-      yield* network.clear()
+      yield* act({ host: "env", op: "heal" })
       yield* ui.waitFor("M3X_DONE", { timeout: 60_000 })
       yield* requireQuiescence("blackhole-heal")
 
@@ -107,4 +114,4 @@ export default defineScript({
           new Error(`UI failed to settle after: ${failures.map((f) => f.scenario).join(", ")}`),
         )
     }),
-})
+)

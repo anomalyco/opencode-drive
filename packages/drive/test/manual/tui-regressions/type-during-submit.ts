@@ -1,4 +1,5 @@
-import { defineScript } from "../../../src/index.js"
+import { OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { TerminalUi } from "../../../src/index.js"
 import { Effect } from "effect"
 import { admissions, appeared, latestSessionId, promptHistory, serveMarkers } from "./support.js"
 
@@ -22,13 +23,19 @@ import { admissions, appeared, latestSessionId, promptHistory, serveMarkers } fr
 //     --script test/manual/tui-regressions/type-during-submit.ts \
 //     --dev "$OPENCODE_DEV"
 
-export default defineScript({
-  network: true,
-  llm: { settlementTimeout: 120_000 },
-
-  run: ({ ui, llm, network, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    network: true,
+    hosts: {
+      tui: tui(),
+      llm: llm({ settlementTimeout: 120_000 }),
+    },
+  },
+  ({ hosts, act, opencode, artifacts }) =>
     Effect.gen(function* () {
-      const model = yield* serveMarkers(llm, { title: "Type during submit probe" })
+      const ui = hosts.tui
+      const llm = hosts.llm
+      const model = yield* serveMarkers(llm as unknown as Parameters<typeof serveMarkers>[0], { title: "Type during submit probe" })
       model.track("FIRST")
       model.track("SECOND")
 
@@ -36,13 +43,13 @@ export default defineScript({
       yield* Effect.sleep(1500)
 
       // Slow the wire down so the create/submit window is wide open.
-      yield* network.set({ latencyMs: 800 })
+      yield* act({ host: "env", op: "network", args: { latencyMs: 800 } })
       yield* ui.submit("FIRST probe")
       // Type the second prompt while the create round trip is in flight.
       yield* Effect.sleep(250)
       yield* ui.screenshot("mid-flight")
       yield* ui.submit("SECOND probe")
-      yield* network.clear()
+      yield* act({ host: "env", op: "heal" })
 
       // Either marker may answer first (single batched turn replies with the
       // last marker only).
@@ -63,7 +70,7 @@ export default defineScript({
         survivedInComposer = yield* ui.matches("SECOND probe")
         if (survivedInComposer) {
           yield* ui.enter()
-          yield* appeared(ui, "SECOND_DONE")
+          yield* appeared(ui as unknown as TerminalUi, "SECOND_DONE")
         }
       }
       yield* ui.screenshot("settled")
@@ -102,4 +109,4 @@ export default defineScript({
       )
       if (!ok) return yield* Effect.fail(new Error("typed-during-submit contract violated"))
     }),
-})
+)

@@ -1,12 +1,17 @@
-import { defineScript, Llm } from "../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui } from "../../src/index.js"
 import { Config, Effect, Option, Schedule, Schema, Stream } from "effect"
 
 const Registration = Schema.Struct({ pid: Schema.Number, url: Schema.String })
 const decodeRegistration = Schema.decodeUnknownEffect(Schema.fromJsonString(Registration))
 
-export default defineScript({
-  launch: "manual",
-  run: ({ server, tuis, llm, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      ownership: tui({ open: "manual" }),
+      llm: llm(),
+    },
+  },
+  ({ act, hosts, opencode, artifacts }) =>
     Effect.gen(function* () {
       const cycles = yield* Config.Int("OPENCODE_DRIVE_RESTART_CYCLES").pipe(Config.withDefault(1))
       const outage = yield* Config.Int("OPENCODE_DRIVE_RESTART_GATE_MS").pipe(Config.withDefault(10_000))
@@ -16,13 +21,13 @@ export default defineScript({
       const evidence: Array<unknown> = []
       const save = () =>
         Effect.promise(() => Bun.write(`${artifacts}/restart-ownership.json`, JSON.stringify(evidence, null, 2)))
-      const original = yield* server.launch()
+      const original = opencode
       const initial = yield* original.server.info()
       let response = "restart-ownership-ready"
-      yield* llm.serve(() => Stream.make(Llm.text(response)))
-      const tui = yield* tuis.launch("ownership")
-      yield* tui.ui.submit("Establish the restart ownership fixture")
-      yield* tui.ui.waitFor("restart-ownership-ready")
+      yield* hosts.llm.serve(() => Stream.make(Llm.text(response)))
+      yield* act({ host: "env", op: "start", args: { host: "ownership" } })
+      yield* hosts.ownership.submit("Establish the restart ownership fixture")
+      yield* hosts.ownership.waitFor("restart-ownership-ready")
 
       yield* Effect.forEach(
         Array.from({ length: cycles }, (_, index) => index),
@@ -30,8 +35,8 @@ export default defineScript({
           Effect.gen(function* () {
             const before = yield* original.server.info()
             const registered = yield* registration
-            yield* server.kill()
-            yield* tui.ui.waitFor("Connection lost", { timeout: 5_000 })
+            yield* act({ host: "env", op: "stop", args: { host: "server" } })
+            yield* hosts.ownership.waitFor("Connection lost", { timeout: 5_000 })
             // Hold the Drive replacement at a known boundary while reconnects run.
             const elected = yield* registration.pipe(
               Effect.filterOrFail((value) => Option.isSome(value) && value.value.pid !== before.pid),
@@ -49,8 +54,8 @@ export default defineScript({
               yield* save()
               return yield* Effect.fail(new Error("TUI elected a replacement while the script server was stopped"))
             }
-            const replacement = yield* server.launch()
-            const current = yield* replacement.server.info()
+            yield* act({ host: "env", op: "start", args: { host: "server" } })
+            const current = yield* original.server.info()
             const oldClient = yield* original.server.info()
             const after = yield* registration
             evidence.push({
@@ -66,12 +71,12 @@ export default defineScript({
               return yield* Effect.fail(new Error("SDK did not reach the owned replacement server"))
             if (Option.isNone(registered) || Option.isNone(after) || registered.value.url !== after.value.url)
               return yield* Effect.fail(new Error("script server endpoint changed across restart"))
-            yield* tui.ui.waitFor((state) => state.focused.editor, {
+            yield* hosts.ownership.waitFor((state) => state.focused.editor, {
               timeout: 20_000,
             })
             response = `owned-replacement-${cycle}`
-            yield* tui.ui.submit(`Verify owned replacement ${cycle}`)
-            yield* tui.ui.waitFor(response)
+            yield* hosts.ownership.submit(`Verify owned replacement ${cycle}`)
+            yield* hosts.ownership.waitFor(response)
           }),
       )
       console.log(
@@ -84,4 +89,4 @@ export default defineScript({
         }),
       )
     }),
-})
+)

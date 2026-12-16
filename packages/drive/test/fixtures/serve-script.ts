@@ -1,13 +1,19 @@
-import { defineScript, Llm } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm } from "opencode-drive"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 
-export default defineScript({
-  run: ({ llm }) =>
+export default OpenCodeDriver.use(
+  {
+    keepArtifacts: true,
+    hosts: {
+      llm: llm(),
+    },
+  },
+  ({ hosts }) =>
     Effect.gen(function* () {
       const completed = yield* Deferred.make<void>()
-      yield* llm.serve(() =>
+      yield* hosts.llm.serve(() =>
         Stream.make(
           Llm.reasoning("thinking", { delay: 0, chunkSize: 2 }),
           Llm.pause(1),
@@ -17,4 +23,4 @@ export default defineScript({
       )
       yield* Deferred.await(completed)
     }),
-})
+)

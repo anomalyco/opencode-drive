@@ -7,7 +7,6 @@ import * as Scope from "effect/Scope"
 import * as Exit from "effect/Exit"
 import * as OpenCodeInstance from "../instance/runtime.js"
 import * as SimulationConnector from "../simulation/connector.js"
-import * as OpenCodeTui from "./client.js"
 import * as OpenCodeSdk from "./opencode.js"
 import { error, type OpenCodeDriverError } from "./error.js"
 import * as LlmController from "./llm-controller.js"
@@ -20,7 +19,6 @@ export interface Target {
   readonly command?: ReadonlyArray<string>
   readonly dev?: string
   readonly env?: Readonly<Record<string, string>>
-  readonly visible?: boolean
   readonly compatibility?: SimulationConnector.CompatibilityPolicy
 }
 
@@ -43,7 +41,6 @@ export interface Server {
   readonly llm: LlmController.Controller
   readonly tools: Tool.Controls
   readonly settleTools: ToolProducer.Controller["settle"]
-  readonly tuis: OpenCodeTui.Control
   readonly launch: () => Effect.Effect<
     OpenCodeSdk.OpenCode,
     | OpenCodeDriverError
@@ -69,12 +66,6 @@ export const make = Effect.fn("OpenCodeServer.make")(function* (
     ...instance.tools,
     ...toolProducer.controls,
   }
-  const tuis = yield* OpenCodeTui.makeTuis(
-    instance,
-    target.visible ?? false,
-    connector,
-    target.compatibility,
-  )
   const parentScope = yield* Scope.Scope
   const generation = yield* Ref.make<
     {
@@ -232,7 +223,6 @@ export const make = Effect.fn("OpenCodeServer.make")(function* (
     llm,
     tools,
     settleTools: toolProducer.settle,
-    tuis,
     launch,
     kill,
     failure: Effect.raceFirst(

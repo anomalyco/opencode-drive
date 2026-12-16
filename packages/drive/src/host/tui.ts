@@ -268,7 +268,6 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
           const connector = yield* SimulationConnectorLayer.Service
           return yield* OpenCodeTui.make(
             ctx.instance,
-            false,
             ctx.hostId,
             launchOptions,
             connector,

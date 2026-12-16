@@ -1,8 +1,12 @@
-import { defineScript, Llm, type Ui } from "../../src/index.js"
+import { Llm, OpenCodeDriver, llm, tui, type TuiHelpers } from "../../src/index.js"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 
-export default defineScript({
+export default OpenCodeDriver.use({
+  hosts: {
+    tui: tui(),
+    llm: llm(),
+  },
   setup: ({ fs }) => fs.writeFile(
     "src/garden.ts",
     [
@@ -12,12 +16,12 @@ export default defineScript({
     ].join("\n"),
   ),
 
-  run: ({ llm, ui }) =>
+}, ({ hosts }) =>
     Effect.gen(function* () {
       let phase = 0
       let title = 0
 
-      yield* llm.serve((request) => {
+      yield* hosts.llm.serve((request) => {
         if (isTitleRequest(request.body)) {
           return Stream.make(
             Llm.text(title++ === 0 ? "Garden inventory" : "Project follow-up"),
@@ -75,38 +79,38 @@ export default defineScript({
         )
       })
 
-      yield* ui.submit("Read src/garden.ts and list every flower.")
-      yield* ui.waitFor("Session one complete", { timeout: 20_000 })
-      yield* ui.screenshot("sessions-first")
+      yield* hosts.tui.submit("Read src/garden.ts and list every flower.")
+      yield* hosts.tui.waitFor("Session one complete", { timeout: 20_000 })
+      yield* hosts.tui.screenshot("sessions-first")
 
-      yield* leader(ui, "n")
-      yield* ui.waitFor((state) => state.focused.editor)
-      yield* ui.submit("Find where the project exports count.")
-      yield* ui.waitFor("Session two complete", { timeout: 20_000 })
-      yield* ui.screenshot("sessions-second")
+      yield* leader(hosts.tui, "n")
+      yield* hosts.tui.waitFor((state) => state.focused.editor)
+      yield* hosts.tui.submit("Find where the project exports count.")
+      yield* hosts.tui.waitFor("Session two complete", { timeout: 20_000 })
+      yield* hosts.tui.screenshot("sessions-second")
 
-      yield* ui.press("tab", { ctrl: true })
-      yield* ui.waitFor("Session one complete")
+      yield* hosts.tui.press("tab", { ctrl: true })
+      yield* hosts.tui.waitFor("Session one complete")
 
-      yield* ui.press("down", { meta: true })
-      yield* ui.waitFor("Session two complete")
-      yield* ui.submit("ALT_DOWN_ROUTE_PROBE")
-      yield* ui.waitFor("Alt-down route probe complete", { timeout: 20_000 })
+      yield* hosts.tui.press("down", { meta: true })
+      yield* hosts.tui.waitFor("Session two complete")
+      yield* hosts.tui.submit("ALT_DOWN_ROUTE_PROBE")
+      yield* hosts.tui.waitFor("Alt-down route probe complete", { timeout: 20_000 })
 
-      yield* leader(ui, "l")
-      yield* ui.waitFor("Sessions")
-      yield* ui.arrow("down")
-      yield* ui.enter()
-      yield* ui.waitFor("Session one complete")
+      yield* leader(hosts.tui, "l")
+      yield* hosts.tui.waitFor("Sessions")
+      yield* hosts.tui.arrow("down")
+      yield* hosts.tui.enter()
+      yield* hosts.tui.waitFor("Session one complete")
 
-      yield* ui.submit("How many flowers were there?")
-      yield* ui.waitFor("exactly three flowers", { timeout: 20_000 })
-      yield* ui.screenshot("sessions-returned")
+      yield* hosts.tui.submit("How many flowers were there?")
+      yield* hosts.tui.waitFor("exactly three flowers", { timeout: 20_000 })
+      yield* hosts.tui.screenshot("sessions-returned")
     }),
-})
+)
 
 const leader = Effect.fn("leader")(function* (
-  ui: Ui,
+  ui: TuiHelpers,
   key: string,
 ) {
   yield* ui.press("x", { ctrl: true })

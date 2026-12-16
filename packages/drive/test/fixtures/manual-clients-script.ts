@@ -1,42 +1,52 @@
-import { defineScript, Llm } from "opencode-drive"
+import { OpenCodeDriver, Llm, llm, tui } from "opencode-drive"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 
-export default defineScript({
-  launch: "manual",
-  run: ({ ui, server, tuis, artifacts, llm }) =>
+export default OpenCodeDriver.use(
+  {
+    keepArtifacts: true,
+    hosts: {
+      alice: tui({ open: "manual" }),
+      bob: tui({ open: "manual" }),
+      llm: llm(),
+    },
+  },
+  ({ act, artifacts, hosts, opencode }) =>
     Effect.gen(function* () {
-      if (ui !== null)
-        return yield* Effect.fail(
-          new Error("manual scripts must not receive a default UI"),
-        )
-      yield* llm.serve(() => Stream.make(Llm.finish("stop")))
+      yield* hosts.llm.serve(() => Stream.make(Llm.finish("stop")))
+      yield* act({ host: "env", op: "stop", args: { host: "server" } })
       const tuiBeforeServer = yield* Effect.matchEffect(
-        tuis.launch("too-early"),
+        act({ host: "env", op: "start", args: { host: "alice" } }),
         {
           onFailure: (error) => Effect.succeed(errorMessage(error)),
           onSuccess: () => Effect.succeed("unexpected success"),
         },
       )
-      const opencode = yield* server.launch()
+      yield* act({ host: "env", op: "start", args: { host: "server" } })
       const status = yield* opencode.server.info()
-      const duplicateServer = yield* Effect.matchEffect(server.launch(), {
-        onFailure: (error) => Effect.succeed(errorMessage(error)),
-        onSuccess: () => Effect.succeed("unexpected success"),
-      })
-      const [alice, bob] = yield* Effect.all(
-        [tuis.launch("alice"), tuis.launch("bob")],
+      const duplicateServer = yield* Effect.matchEffect(
+        act({ host: "env", op: "start", args: { host: "server" } }),
+        {
+          onFailure: (error) => Effect.succeed(errorMessage(error)),
+          onSuccess: () => Effect.succeed("unexpected success"),
+        },
+      )
+      yield* Effect.all(
+        [
+          act({ host: "env", op: "start", args: { host: "alice" } }),
+          act({ host: "env", op: "start", args: { host: "bob" } }),
+        ],
         { concurrency: "unbounded" },
       )
-      yield* alice.ui.submit("from alice")
-      yield* bob.ui.submit("from bob")
+      yield* hosts.alice.submit("from alice")
+      yield* hosts.bob.submit("from bob")
       const [aliceMatches, bobMatches, aliceScreenshot, bobScreenshot, aliceFrame] =
         yield* Effect.all([
-        alice.ui.matches("tui-alice"),
-        bob.ui.matches("tui-bob"),
-        alice.ui.screenshot("alice"),
-        bob.ui.screenshot("bob"),
-        alice.ui.capture(),
+          hosts.alice.matches("tui-alice"),
+          hosts.bob.matches("tui-bob"),
+          hosts.alice.screenshot("alice"),
+          hosts.bob.screenshot("bob"),
+          hosts.alice.capture(),
         ], { concurrency: "unbounded" })
       yield* Effect.tryPromise(() =>
         Bun.write(
@@ -54,7 +64,7 @@ export default defineScript({
         ),
       )
     }),
-})
+)
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)

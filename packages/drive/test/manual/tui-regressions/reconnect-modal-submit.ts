@@ -1,16 +1,28 @@
 import assert from "node:assert/strict"
-import { defineScript } from "../../../src/index.js"
+import { OpenCodeDriver, llm, tui } from "../../../src/index.js"
+import type { TerminalUi as Ui } from "../../../src/index.js"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 import { Effect } from "effect"
-import { latestSessionId, serveMarkers, settled } from "./support.js"
+import { failAfterMarker, latestSessionId, serveMarkers, settled } from "./support.js"
 import { saveFailure } from "./state-machine.js"
 
 // A refused connection cannot admit input. Rejection must preserve the draft,
 // and an explicit resend after healing must admit it exactly once.
-export default defineScript({
-  network: true,
-  run: ({ ui, llm, network, opencode, artifacts }) =>
+export default OpenCodeDriver.use(
+  {
+    network: true,
+    hosts: {
+      tui: tui(),
+      llm: llm(),
+    },
+  },
+  ({ act, hosts, opencode, artifacts }) =>
     Effect.gen(function* () {
-      const model = yield* serveMarkers(llm, { title: "Reconnect submission" })
+      const ui = hosts.tui as unknown as Ui
+      const llm = hosts.llm as unknown as LlmControl
+      const guardMarker = process.env.OPENCODE_DRIVE_GUARD_MARKER
+      const served = guardMarker === undefined ? llm : failAfterMarker(llm, guardMarker)
+      const model = yield* serveMarkers(served, { title: "Reconnect submission" })
       model.track("FIRST")
       model.track("SECOND")
       const trace: string[] = []
@@ -37,8 +49,8 @@ export default defineScript({
         )
 
         checkpoint("refuse-connections-and-show-overlay")
-        yield* network.set({ refuseNew: true })
-        assert((yield* network.killConnections()) > 0)
+        yield* act({ host: "env", op: "network", args: { refuseNew: true } })
+        assert((yield* act({ host: "env", op: "cut" })) > 0)
         yield* ui.waitFor("Connection lost", { timeout: 10_000 })
         yield* ui.screenshot("reconnect-overlay")
         yield* ui.submit("SECOND probe")
@@ -47,7 +59,7 @@ export default defineScript({
         yield* ui.screenshot("reconnect-rejected")
 
         checkpoint("heal-and-check-restored-composer")
-        yield* network.clear()
+        yield* act({ host: "env", op: "heal" })
         yield* ui.waitFor(() => ui.matches("Connection lost").pipe(Effect.map((visible) => !visible)), {
           timeout: 30_000,
         })
@@ -92,7 +104,7 @@ export default defineScript({
             { trace, cause: String(cause) },
           ).pipe(Effect.andThen(Effect.failCause(cause))),
         ),
-        Effect.ensuring(network.clear().pipe(Effect.orDie)),
+        Effect.ensuring(act({ host: "env", op: "heal" }).pipe(Effect.orDie)),
       )
     }),
-})
+)

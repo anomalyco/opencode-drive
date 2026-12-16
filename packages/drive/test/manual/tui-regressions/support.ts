@@ -1,7 +1,7 @@
 import { Effect, Stream } from "effect"
 import { Llm } from "../../../src/index.js"
 import type { OpenCode, TerminalUi as Ui } from "../../../src/index.js"
-import type { Llm as LlmControl } from "../../../src/driver/llm.js"
+import type { LlmQueries as LlmControl } from "../../../src/index.js"
 
 /**
  * Shared helpers for the tui-regressions probes. These encode the gotchas the
@@ -55,6 +55,31 @@ export const serveMarkers = (
       },
     }
   })
+
+/** Wraps an LLM controller so a marker reply is followed by a content-filter finish. */
+export const failAfterMarker = (
+  llm: Pick<LlmControl, "serve">,
+  marker: string,
+): Pick<LlmControl, "serve"> => ({
+  serve: (handler) =>
+    llm.serve((request, index) => {
+      let emitted = false
+      return handler(request, index).pipe(
+        Stream.tap((output) =>
+          Effect.sync(() => {
+            if (output.type === "text" && output.text === marker) emitted = true
+          }),
+        ),
+        Stream.concat(
+          Stream.unwrap(
+            Effect.sync(() =>
+              emitted ? Stream.make(Llm.finish("content-filter")) : Stream.empty,
+            ),
+          ),
+        ),
+      )
+    }),
+})
 
 /** A reply paced over ~2.5s so faults can land mid-stream. */
 export const pacedReply = (marker: string) =>

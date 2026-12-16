@@ -52,10 +52,24 @@ const api = role === "service"
       },
     })
   : undefined
+let omitServiceRegistration = process.argv.includes("omit-service-registration")
+if (
+  process.argv.includes("omit-service-registration-after-first") &&
+  process.env.OPENCODE_TEST_HOME
+) {
+  const countFile = `${process.env.OPENCODE_TEST_HOME}/service-launch-count`
+  let count = 0
+  try {
+    count = Number(await Bun.file(countFile).text()) || 0
+  } catch {}
+  count += 1
+  await Bun.write(countFile, String(count))
+  omitServiceRegistration = count > 1
+}
 if (
   api !== undefined &&
   process.env.XDG_STATE_HOME &&
-  !process.argv.includes("omit-service-registration")
+  !omitServiceRegistration
 ) {
   const directory = `${process.env.XDG_STATE_HOME}/opencode`
   await mkdir(directory, { recursive: true })

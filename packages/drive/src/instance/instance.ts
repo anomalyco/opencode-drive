@@ -3,12 +3,12 @@ import { mkdir, rename, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import * as Effect from "effect/Effect"
-import { createScriptFileSystem } from "../script/filesystem.js"
+import { createScriptFileSystem } from "./filesystem.js"
 import {
   commitScriptProject,
   hasGitMetadata,
   initializeScriptProject,
-} from "../script/project.js"
+} from "./project.js"
 import type {
   OpenCodeConfig,
   OpenCodeTuiConfig,
