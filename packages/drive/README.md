@@ -1,25 +1,31 @@
 # opencode-drive
 
-This project gives your agents control over OpenCode:
+OpenCode Drive launches an isolated OpenCode instance and drives its terminal TUI
+or the Rune desktop, its simulated LLM, and its simulated tools from a single
+TypeScript script. Every run can record MP4 videos and writes a `replay-v1`
+document by default.
 
-- Run it during development and let your agents see and poke at the running instance
-- Allow your agents to run it in headless mode and drive it to test things
+v3 is **script-only**: there is no live-instance CLI and no `defineScript`.
+Scripts are default-exported `OpenCodeDriver.use` Effects that declare
+Tear-style hosts up front and drive them with typed helpers, queries, and one
+raw `act({ host, op, args })` action.
 
 ## Requirements
 
-OpenCode Drive requires [Bun](https://bun.sh/) 1.3.14 or newer. MP4 recording export also requires `ffmpeg` on `PATH`.
-Repository development, CI, and releases use Bun 1.4.2.
+OpenCode Drive requires [Bun](https://bun.sh/) 1.3.14 or newer. MP4 recording
+export also requires `ffmpeg` on `PATH`. Repository development, CI, and
+releases use Bun 1.4.2.
 
-Effect programs must use `effect@4.0.1`, Drive's exact peer dependency.
-The platform and test packages use the same release as the V2 client.
-The exact `@opencode/client` version is pinned in
-[`package.json`](package.json), which also selects its matching protocol and
-schema packages. Install the exact `effect@4.0.1` peer so its types match the bundled V2 client.
+Effect programs must use `effect@4.0.1`, Drive's exact peer dependency. The
+exact `@opencode/client` version is pinned in [`package.json`](package.json),
+which also selects its matching protocol and schema packages.
 
 Drive does not download or pin an OpenCode executable: it runs `opencode2` from
-`PATH` unless the script's `opencode` option (`dev` or `command`) selects another target. New mouse
-controls require a target advertising `ui.mouse` and `ui.recording.pointer`;
-upgrading Drive's SDK dependency alone does not upgrade that executable.
+`PATH` unless the script's `opencode` option selects a checkout with `dev` or
+an explicit command with `command`. Drive prefers
+`simulation.handshake` and reports explicit legacy fallback. Set
+`opencode.compatibility` to `"required"` when protocol skew must fail before
+the program runs.
 
 Install dependencies with:
 
@@ -33,37 +39,15 @@ bun install
 npx skills add anomalyco/opencode-drive --agent opencode --skill opencode-drive
 ```
 
-## Effect programs
+## Quick start
 
-The primary way to automate OpenCode is a default-exported, fully provided
-Effect. Drive type-checks the module contract, compiles the script and its local
-imports against the launching Drive toolchain, then validates and runs the
-export in an isolated Bun process:
+Write `drive.ts` as a default-exported, fully provided Effect. Declare the
+hosts the script will drive, then use their typed helpers and queries:
 
 ```ts
 // drive.ts
-import { OpenCodeDriver } from "opencode-drive"
-
-export default OpenCodeDriver.use(({ ui }) =>
-  ui.screenshot("home"),
-)
-```
-
-```sh
-opencode-drive run ./drive.ts
-```
-
-`run` accepts exactly one module path. It rejects `--command.*` flags, other
-command flags, and application arguments after `--`. Backend and UI behavior
-belongs in the Effect program.
-
-`OpenCodeDriver.use` is the safe default. It owns the scope, observes backend
-failure, settles queued LLM work, closes every TUI, and exports recordings
-whether the program succeeds or fails:
-
-```ts
 import { Effect } from "effect"
-import { Llm, OpenCodeDriver } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
 export default OpenCodeDriver.use(
   {
@@ -71,764 +55,1000 @@ export default OpenCodeDriver.use(
       git: true,
       files: { "src/value.ts": "export const value = 1\n" },
     },
+    hosts: {
+      alice: tui({ viewport: { cols: 118, rows: 34 } }),
+      llm: llm(),
+    },
   },
-  ({ ui, llm }) =>
+  ({ hosts }) =>
     Effect.gen(function* () {
-      yield* llm.queue(Llm.text("The value is 1."))
-      yield* ui.submit("Read src/value.ts")
-      yield* ui.waitFor("The value is 1.")
+      yield* hosts.llm.queue(Llm.text("The value is 1."))
+      yield* hosts.alice.submit("Read src/value.ts")
+      yield* hosts.alice.waitFor("The value is 1.")
+      yield* hosts.alice.screenshot("result")
     }),
 )
 ```
 
-Use `OpenCodeDriver.useReport` when the program also needs structured evidence.
-It returns the program value plus a schema-validated report containing branded
-artifact and recording paths, retention, and the negotiated or legacy
-compatibility of every simulation endpoint:
-
-```ts
-const result = yield* OpenCodeDriver.useReport(options, program)
-yield* Effect.log(result.report)
-```
-
-Drive prefers `simulation.handshake` and explicitly records legacy fallback.
-Require negotiation when protocol skew must fail before the program runs:
-
-```ts
-OpenCodeDriver.use({
-  opencode: { compatibility: "required" },
-}, program)
-```
-
-Additional TUIs share the same server and LLM controller:
-
-```ts
-import { Effect } from "effect"
-import { OpenCodeDriver } from "opencode-drive"
-
-export default OpenCodeDriver.use((oc) =>
-  Effect.gen(function* () {
-    const secondary = yield* oc.tuis.launch({
-      viewport: { cols: 120, rows: 40 },
-    })
-    yield* oc.ui.screenshot("primary")
-    yield* secondary.ui.screenshot("secondary")
-  }),
-)
-```
-
-The generated OpenCode SDK client is exposed as `opencode`; launched frontend
-processes are `tui` and `tuis`. This keeps SDK calls distinct from terminal UI
-control:
-
-```ts
-const info = yield* opencode.server.info()
-const frame = yield* tui.ui.capture()
-```
-
-Other processes can join the same isolated OpenCode. `environment` holds the
-variables that point `opencode run`, an SDK script using service discovery, or
-any other client at the driver's private service and configuration. Spread it
-over `process.env` and run the process in `directory`, the isolated project:
-
-```ts
-import { Effect } from "effect"
-import { Llm, OpenCodeDriver } from "opencode-drive"
-
-export default OpenCodeDriver.use(({ llm, directory, environment }) =>
-  Effect.gen(function* () {
-    yield* llm.queue(Llm.text("Fixed the flaky test."))
-    const run = Bun.spawn(["opencode2", "run", "Fix the flaky test"], {
-      cwd: directory,
-      env: { ...process.env, ...environment },
-    })
-    yield* Effect.promise(() => run.exited)
-  }),
-)
-```
-
-`environment` contains no Drive control variables, so these processes are
-ordinary OpenCode clients. They share the service, sessions, and simulated LLM
-with the TUIs, but Drive does not control or record their terminals.
-
-Enable recording per TUI. Settlement finishes each timeline and exports its
-video automatically:
-
-```ts
-import { Effect } from "effect"
-import { OpenCodeDriver } from "opencode-drive"
-
-export default OpenCodeDriver.use(
-  { tui: { recording: true } },
-  (oc) =>
-    Effect.gen(function* () {
-      yield* oc.ui.screenshot("recorded-home")
-      yield* Effect.log(
-        `recording will be exported to ${oc.tui.recording?.path}`,
-      )
-    }),
-)
-```
-
-Set `keypressOverlay: true` alongside `recording: true` to show the latest
-`press`, `enter`, and `arrow` operations as KeyCastr-style pills in screenshots
-and the exported video:
-
-```ts
-OpenCodeDriver.use(
-  { tui: { recording: true, keypressOverlay: true } },
-  ({ ui }) => ui.press("p", { ctrl: true }),
-)
-```
-
-For a named live recording, use
-`opencode-drive start --name demo --record --keypress-overlay`. The overlay
-represents Drive's semantic input operations; batched `ui.type` text is not
-misrepresented as physical keystrokes.
-
-Settlement errors are program failures. For example, output after a terminal
-LLM event fails the run while `use` still closes TUIs and attempts recording
-export:
-
-```ts
-import { Effect } from "effect"
-import { Llm, OpenCodeDriver } from "opencode-drive"
-
-export default OpenCodeDriver.use(({ ui, llm }) =>
-  Effect.gen(function* () {
-    yield* llm.queue(Llm.finish(), Llm.text("too late"))
-    yield* ui.submit("trigger a response")
-  }),
-)
-```
-
-Use `OpenCodeDriver.make` only when the program needs explicit terminal
-settlement. It requires a scope, and `driver.settle()` must run before leaving
-that scope:
-
-```ts
-import { Effect } from "effect"
-import { OpenCodeDriver } from "opencode-drive"
-
-export default Effect.scoped(
-  Effect.gen(function* () {
-    const driver = yield* OpenCodeDriver.make()
-    yield* driver.ui.screenshot("home")
-    yield* driver.settle()
-  }),
-)
-```
-
-Use `opencode-drive check ./drive.ts` and `start --script` for the Effect-native
-`defineScript` workflow described below.
-
-## OpenCode development
-
-Run this:
-
 ```sh
-OPENCODE_DRIVE=1 bun run dev
+opencode-drive run ./drive.ts
 ```
 
-If you installed the skill file, OpenCode will be able to see and interact with the running instance.
+`run` type-checks the module contract, compiles the script and its local
+imports, executes the default export in an isolated Bun process, and exits with
+its status. It accepts exactly one module path: no flags beyond help/version,
+no `--command.*`, no arguments after `--`.
 
-## Using with agents
-
-Install the skill file above and ask the agent to test various flows with the app. Start with `--record` when you want a video; `opencode-drive stop` then exports the complete session and prints its path.
-
-Screenshots and videos are written beneath `<system temp>/opencode-drive/output/<run-id>/<generation-id>`, so named outputs cannot overwrite media from earlier runs or restarts. Set `OPENCODE_DRIVE_MEDIA_DIR` to use a different media root.
-
-Captured frames use the official full Commit Mono v1.143 faces at 16px with bundled Noto Symbols, Symbols 2, and Math fallbacks in a fixed 10x20 cell grid. Set `OPENCODE_DRIVE_FONT` to a comma-separated list of font files (for example regular, bold, italic, and bold-italic faces) to use a different primary capture font without changing the symbol fallback or cell geometry.
-
-## UI development
-
-### Mouse control and recorded pointer
-
-`ui.mouse` dispatches real mouse input through OpenCode's renderer. Coordinates
-are zero-based terminal cells, absolute within the current viewport. Moves run
-native hover/leave handlers; a move while a button is down drags. Existing
-`ui.click(element, { x, y })` remains target-relative.
-
-```ts
-yield* ui.mouse({ action: "move", x: 20, y: 8 })
-yield* ui.mouse({ action: "down", x: 20, y: 8, button: "left" })
-yield* ui.mouse({ action: "move", x: 30, y: 8 })
-yield* ui.mouse({ action: "up", x: 30, y: 8, button: "left" })
-yield* ui.mouse({ action: "scroll", x: 30, y: 8, direction: "down" })
-```
-
-Buttons are `left` (default), `middle`, or `right`. Mouse modifiers use
-`{ shift, alt, ctrl }`; keyboard modifiers retain their existing `meta` spelling.
-The CLI takes the same protocol parameters with `--command.ui.mouse`.
-`ui.mouse` requires the optional `ui.mouse` endpoint capability. Unsupported
-endpoints fail with `UiCapabilityError` before input is sent; older endpoints
-remain usable for existing operations.
-
-Enable a minimal spring-animated cursor in exported videos:
-
-```ts
-OpenCodeDriver.use({
-  tui: {
-    recording: true,
-    pointerOverlay: { leadMs: 180, lingerMs: 700, motionMs: 500, curve: 0.06 },
-  },
-}, ({ ui }) => ui.mouse({ action: "move", x: 20, y: 8 }))
-```
-
-`pointerOverlay: true` uses those defaults. Live CLI runs use
-`start --record --pointer-overlay`. This requires an OpenCode build advertising
-`ui.recording.pointer`; Drive does not silently manufacture mouse evidence for
-older endpoints. The overlay is off by default and affects videos, not the
-terminal text caret or raw screenshots.
-
-OpenCode records actual input positions in `*.pointers.jsonl` beside the terminal
-timeline using the same monotonic clock. Keep this sidecar when copying a
-recording. `exportRecording(timeline, output, { pointerOverlay: true })` can
-re-render it, including trimmed, sped-up, or held clips. Holds freeze the whole
-composition. Keypress labels still use their own output-time display duration.
-Visibility windows are bounded by retained recording time: export does not add
-extra pre/post-roll. Clips crop the raw composition, so an approach to an input
-just outside the clip may still be visible.
-
-The pointer appears before input, follows a small arc to the recorded cell with
-a critically damped Motion spring, and lingers after it. It arrives exactly at
-the input time without overshooting; nearby interactions stay connected.
-`curve` controls the arc height as a fraction of the pixel distance (capped at
-24px); set it to `0` for straight travel. Held drags always follow straight
-segments between recorded points. Motion's sampler runs without React or a browser.
-This is presentation-only: enabling it
-does not delay a script or send extra moves. To test hover along a path, send
-real intermediate `ui.mouse` moves. The runnable
-[`test/manual/pointer-demo.ts`](test/manual/pointer-demo.ts) checks production
-hover/leave and click behavior and exports a wide/narrow recording.
-
-If you are doing UI development in OpenCode, you might want to run it in a simulated mode. This allows `opencode-drive` to drive it and always put it into a state that you want to see.
-
-Run it in visible mode:
-
-```sh
-opencode-drive start --visible --dev ~/projects/opencode
-```
-
-Initialize first when you need to customize the isolated environment before OpenCode starts:
-
-```sh
-artifacts=$(opencode-drive init --name demo)
-cp -R ./fixtures/home/. "$artifacts/"
-cp -R ./fixtures/project/. "$artifacts/files/"
-opencode-drive start --name demo --visible --dev ~/projects/opencode
-```
-
-`start` reuses the prepared artifacts for that name. If `init` was not run, `start` initializes them automatically.
-
-Drive uses an in-memory OpenCode database by default. Set
-`OPENCODE_DRIVE_DB` when a test restarts the OpenCode service and needs sessions
-to survive the replacement process. Relative paths resolve inside the isolated
-run's OpenCode data directory:
-
-```sh
-OPENCODE_DRIVE_DB=restart.sqlite \
-  opencode-drive start --name restart-demo --script ./restart.ts
-```
-
-Remove artifact directories left by sessions that are no longer active:
-
-```sh
-opencode-drive prune
-```
-
-Prune one inactive instance's artifacts by instance name, or force removal of all artifact directories:
-
-```sh
-opencode-drive prune --name demo
-opencode-drive prune --force
-```
-
-While developing, you can run `opencode-drive restart` to restart only the UI (the server will persist as a separate process). Do this with agents, and they will always restart and get the UI where you want it to be automatically.
-
-View the [skills file](https://github.com/anomalyco/opencode-drive/blob/main/skills/opencode-drive/SKILL.md) for more details about the CLI.
-
-## Effect script API
-
-Scripted runs use one fully typed, Effect-only definition. `setup` and `run`
-return Effects; Promise callbacks are not part of the API:
+Create a starter and type-check scripts with:
 
 ```sh
 opencode-drive script init ./drive.ts
+opencode-drive check ./drive.ts
 ```
 
-This creates a canonical starter without overwriting an existing file. The
-generated script is ready for `opencode-drive check ./drive.ts` and
-`start --script ./drive.ts`.
+`script init` writes an `OpenCodeDriver.use` starter and refuses to overwrite
+an existing file. `check` resolves Drive's API, Effect, Bun declarations, and
+`tsgo` from the launching installation without modifying the script's
+directory.
+
+## Scripts, hosts, and `act`
+
+`OpenCodeDriver.use(options, program)` is the normal lifecycle boundary. It
+creates the isolated project, starts the server, attaches the simulated LLM and
+tools, starts every `open: "auto"` host, races the program against backend or
+host failure, settles queued LLM answers and tool calls, closes hosts, exports
+recordings, and finalizes the replay. It removes the artifact directory unless
+`keepArtifacts: true` is set. `hosts` is required and cannot use the reserved
+ids `"env"` or `"server"`.
 
 ```ts
 import { Effect } from "effect"
-import { defineScript, Llm } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
-export default defineScript({
-  config: {
-    autoupdate: false,
-  },
-  tuiConfig: {
-    theme: { name: "opencode", mode: "dark" },
-  },
-  project: {
-    git: true,
-    files: {
-      "src/example.ts": "export const value = 1\n",
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      alice: tui({ viewport: { cols: 100, rows: 30 } }),
+      bob: tui({ open: "manual" }),
+      llm: llm(),
     },
   },
-  setup: ({ config, tuiConfig }) =>
-    Effect.sync(() => {
-      config.username = "Drive"
-      tuiConfig.scroll = { speed: 1 }
-    }),
-  run: ({ ui, llm }) =>
+  ({ act, hosts }) =>
     Effect.gen(function* () {
-      yield* ui.submit("Read src/example.ts")
-      yield* llm.send(Llm.text("The value is 1."))
-      yield* ui.waitFor("The value is 1.")
+      yield* hosts.llm.queue(Llm.text("Hello from the simulated model."))
+
+      // Helper: calls act({ host: "alice", op: "submit", args: { text } })
+      yield* hosts.alice.submit("Read src/value.ts")
+      yield* hosts.alice.waitFor("Hello from the simulated model.")
+
+      // Raw act: open the manual host, then press a key on it.
+      yield* act({ host: "env", op: "start", args: { host: "bob" } })
+      yield* act({ host: "bob", op: "submit", args: { text: "Hello from Bob" } })
+      yield* hosts.bob.waitFor("Hello from the simulated model.")
+      yield* act({ host: "bob", op: "press", args: { key: "escape" } })
     }),
-})
+)
 ```
 
-`project.name` names the isolated project directory, which OpenCode shows as
-`~/<name>` in the prompt footer and next to every session; it defaults to
-`files`. Read the resulting path from `directory` on the driver or script
-context instead of joining it onto `artifacts`.
+The program context has:
 
-`project.files` seeds the isolated project before `setup` runs. With
-`project.git: true`, Drive creates a fresh repository and commits the complete
-pre-launch state, including files written in `setup`. A prepared repository is
-never replaced; omit `project.git` when an `init` step supplies Git history.
-Declared `config` and `tuiConfig` values are deeply merged over fixture
-`.opencode/opencode.jsonc` and `.opencode/cli.json` files. Arrays replace
-instead of merging, and mutations made in `setup` take final precedence.
+| Field | What it is |
+| --- | --- |
+| `act` | Typed raw action dispatcher: `act({ host, op, args })`. Every action goes through it. |
+| `hosts` | One entry per declared host, combining action helpers (which call `act`) and queries (which inspect state). |
+| `opencode` | Generated `@opencode/client` SDK connected to this run's private service. |
+| `environment` | Variables pointing another process at this isolated instance; spread over `process.env`. |
+| `directory` | Absolute path of the isolated project. |
+| `artifacts` | Absolute path of the run's isolated artifact root. |
+| `fs` | `Effect`-returning file writer rooted inside the project. |
+| `network` | Only when `network: true`: `connections()` returns the number of live proxied connections. |
 
-`tuiConfig` retains its public option name and contains current V2 CLI settings.
-Drive's isolated `OPENCODE_CONFIG_DIR` points to the fixture's `.opencode`
-directory, so `cli.json` is consumed as global terminal configuration without
-changing the installed client's files. Legacy `tui.jsonc` is not emitted.
-
-The simulated model is an ordinary provider in the fixture configuration, so
-screenshots and recordings can show a realistic name. Requests reach Drive's
-LLM controller for any model of the `simulation` provider, so `config` can
-rename the provider, add a model under any ID, and select it:
+### Options
 
 ```ts
-OpenCodeDriver.use({
-  config: {
-    model: "simulation/claude-opus-5-5",
-    providers: {
-      simulation: {
-        name: "Anthropic",
-        models: {
-          "claude-opus-5-5": {
-            name: "Claude Opus 5.5",
-            capabilities: { tools: true, input: ["text"], output: ["text"] },
-            limit: { context: 128_000, output: 16_000 },
-          },
-        },
-      },
+OpenCodeDriver.use(
+  {
+    project: {
+      name: "value-app", // default "files"; shown as ~/value-app in OpenCode
+      git: true,
+      files: { "src/value.ts": "export const value = 1\n" },
+    },
+    config: { autoupdate: false, username: "Drive" },
+    tuiConfig: { theme: { name: "opencode", mode: "dark" }, scroll: { speed: 1 } },
+    setup: ({ fs, config, tuiConfig }) =>
+      Effect.gen(function* () {
+        yield* fs.writeFile("src/setup.ts", "export const ready = true\n")
+        config.username = "Setup wins"
+        tuiConfig.scroll = { speed: 2 }
+      }),
+    opencode: {
+      compatibility: "preferred", // or "required"
+      // dev: "/path/to/opencode",        // development checkout
+      // command: ["opencode2"],          // explicit executable and args
+      // env: { EXTRA_AGENT: "1" },       // extra child environment
+    },
+    network: true, // enables env network/cut/heal and ctx.network
+    llm: { settlementTimeout: 60_000 }, // default timeouts for the LLM host
+    keepArtifacts: true, // keep the artifact directory after the run
+    replay: true, // default true; false opts out of replay-v1
+    hosts: {
+      alice: tui({ viewport: { cols: 118, rows: 34 } }),
+      llm: llm(),
     },
   },
-}, program)
+  program,
+)
 ```
 
-The prompt footer then reads `Claude Opus 5.5 Anthropic`. Deep merging keeps
-the default `gpt-sim-model` available.
+### Reports and settlement
 
-Scripted TUIs connect explicitly to Drive's owned server endpoint. The endpoint
-and existing registered credential remain usable across manual server restarts;
-the TUI does not elect a competing managed service during an outage. Network
-chaos routes this same explicit connection through the proxy. Non-scripted live
-launches keep their existing managed-service behavior.
-
-Attach arbitrary provider-backed tools at runtime with their JSON schemas, then
-take and settle native OpenCode invocations by model call ID. `attach` replaces
-the complete dynamic set atomically; it does not affect the built-in adapters
-configured through the driver or script `tools` option.
+Use `OpenCodeDriver.useReport` when the program also needs the schema-validated
+`RunReport`:
 
 ```ts
 import { Effect } from "effect"
-import { Llm, OpenCodeDriver } from "opencode-drive"
+import { OpenCodeDriver, tui } from "opencode-drive"
 
-export default OpenCodeDriver.use(({ tools, llm, ui }) =>
+export default OpenCodeDriver.useReport(
+  { hosts: { home: tui() } },
+  ({ hosts }) =>
+    Effect.gen(function* () {
+      yield* hosts.home.screenshot("home")
+      return "done"
+    }),
+).pipe(
+  Effect.tap(({ report }) =>
+    Effect.log(
+      `artifacts=${report.artifacts} replay=${report.replay ?? "disabled"} recordings=${report.recordings.length}`,
+    ),
+  ),
+  Effect.asVoid,
+)
+```
+
+`RunReport` contains:
+
+- `artifacts`: branded absolute path to the isolated artifact root.
+- `retained`: whether `keepArtifacts: true` kept the artifact directory.
+- `recordings`: absolute paths of every exported TUI recording, including ones from hosts stopped mid-run.
+- `compatibility`: negotiated or legacy `EndpointCompatibility` records for the server and every frontend host.
+- `replay`: absolute path to `replay.json` when replay recording ran; absent with `replay: false`.
+
+```ts
+import { Effect } from "effect"
+import { OpenCodeDriver, tui } from "opencode-drive"
+
+export default Effect.scoped(
   Effect.gen(function* () {
-    yield* tools.attach({
-      tools: [
-        {
-          name: "lookup",
-          description: "Look up a value",
-          inputSchema: {
-            type: "object",
-            properties: { query: { type: "string" } },
-            required: ["query"],
-          },
-          outputSchema: {
-            type: "object",
-            properties: { answer: { type: "number" } },
-            required: ["answer"],
-          },
-          options: { codemode: false },
-        },
-      ],
+    const driver = yield* OpenCodeDriver.make({
+      hosts: { alice: tui() },
     })
-    yield* llm.queue(
-      Llm.toolCall({
-        index: 0,
-        id: "call_lookup",
-        name: "lookup",
-        input: { query: "meaning" },
-      }),
-      Llm.finish("tool-calls"),
-    )
-    yield* ui.submit("Look up the meaning")
-
-    const lookup = yield* tools.take("call_lookup")
-    yield* lookup.progress({
-      phase: "searching",
-      output: "Searching",
-    })
-    yield* lookup.finish({
-      structured: { answer: 42 },
-      content: [{ type: "text", text: "42" }],
-    })
+    yield* driver.hosts.alice.submit("Hello")
+    yield* driver.hosts.alice.waitFor("Hello")
+    const report = yield* driver.settle()
+    yield* Effect.log(`replay: ${report.replay}`)
   }),
 )
 ```
 
-Drive owns progress sequence numbers and retries uncertain operations without
-rerunning a claimed call. `awaitCancelled()` completes when OpenCode interrupts
-the native invocation before `finish` or `fail`. Dynamic registrations survive
-the tool-only controller reconnecting; an intentional server generation change
-cancels unresolved calls and reapplies the desired set after launch.
+`OpenCodeDriver.make` returns the same context plus `settle()`. It requires a
+scope, and the program must call `settle()` before leaving that scope.
+`settle()` is terminal: it rejects new work, validates queued and pending work,
+stops hosts, finishes recordings, and finalizes the replay.
 
-Dynamic tool progress follows the current V2 protocol: pass a JSON metadata
-record directly, not a `{ structured, content }` wrapper. The model call ID is
-`lookup.context.id`; `lookup.id` remains the producer invocation ID. Terminal
-`finish({ structured, content })` is unchanged.
+Settlement failures are program failures. Settlement fails when a normal LLM
+request is unanswered, when a static tool call remains unsettled, or when an
+export fails. An unexpected host process exit fails the run. Timeout severity
+is split: `UiWaitTimeoutError` (a wait or immediate numeric-target deadline) is
+catchable and safe to branch on; `UiTimeoutError` (an unanswered UI RPC) aborts
+the whole run even when caught.
 
-Declare which built-in tools Drive should intercept with `tools`, then control
-their invocations inside `run`. Each tool controller accepts calls in arrival
-order or by the stable call ID chosen in `Llm.toolCall`:
+## Hosts
+
+Hosts are declared in `options.hosts`. Host ids use 1–64 letters, numbers,
+dots, underscores, or dashes, starting with a letter or number. `"env"` and
+`"server"` are reserved. Only one `llm()` host may be declared per run.
+
+| Builder | Kind / surface | Open | Purpose |
+| --- | --- | --- | --- |
+| `tui(options?)` | `opencode-tui` / `terminal` | `auto` or `manual` | Headless OpenCode TUI with terminal frame observations and optional recording. |
+| `gui(options?)` | `opencode-desktop` / `image` | `auto` or `manual` | Rune desktop app; screenshots are Rune's own pixels and coordinates are points. |
+| `llm(options?)` | `service` | `auto` | Simulated model provider control; answers stream on background fibers. |
+| `tool(nameOrSpec, options?)` | `tool` | `auto` | Static adapter or dynamic tool with a JSON schema; optional `handle` callback. |
+
+A host that is not open fails acts and queries with
+`HostError { reason: "not-open" }`. Queries and acts on `llm()` and `tool()`
+hosts are available as soon as they start at run start. Only client hosts
+(`tui`, `gui`) have lifecycle: `env` `start` accepts manual client hosts or
+`"server"`; `env` `stop` accepts any open client host or `"server"`. A
+stopped manual host can be started again. Auto hosts cannot be started by
+`env`.
+
+### `tui` hosts
+
+`tui(options?)` starts a headless OpenCode TUI connected to the run's server.
+Options: `viewport?: { cols, rows }`, `recording?: boolean`,
+`keypressOverlay?: boolean`, `pointerOverlay?: boolean | PointerOverlayOptions`,
+`open?: "auto" | "manual"`.
+
+`hosts.<id>` action helpers call `act`:
+
+| Helper | Raw op and args |
+| --- | --- |
+| `submit(text)` | `submit { text }` (one step; types text then presses Enter) |
+| `type(text)` | `type { text }` |
+| `press(key, modifiers?)` | `press { key, modifiers? }` |
+| `enter()` | `enter` (parameterless) |
+| `arrow(direction)` | `arrow { direction }` |
+| `focus(target)` | `focus { target }` |
+| `click(target, position?)` | `click { target, position? }` |
+| `mouse(params)` | `mouse { action, x, y, button?, direction?, modifiers? }` |
+| `resize({ cols, rows })` | `resize { cols, rows }` |
+
+Queries read state and are not recorded as actions:
+
+- `waitFor(textOrPredicate, options?)` polls until a match; default timeout 5000 ms, interval 50 ms.
+- `getElement(query, options?)` polls for one interactive element; fails `UiElementAmbiguousError` when ambiguous.
+- `getNode(query, options?)` polls for one exact semantic node; fails `UiNodeAmbiguousError` when ambiguous.
+- `state()` returns the current renderer element state.
+- `snapshot()` returns the versioned semantic tree (`opencode-ui-snapshot-v1`).
+- `matches(text)` reports whether text is currently visible.
+- `capture()` returns the raw terminal frame as data.
+- `screenshot(name?)` captures the current frame, renders it to a PNG, and returns its absolute path.
+- `recording` is typed only on hosts created with `recording: true`; it exposes `mark(label)`, `finish()`, `path`, and `timeline`.
+
+Successful `waitFor`, `getElement`, `getNode`, and `screenshot` queries mark
+the current step's replay observation as settled and refresh every observed
+host.
+
+### `gui` hosts
+
+`gui(options?)` launches the Rune desktop app
+([`anomalyco/rune-desktop`](https://github.com/anomalyco/rune-desktop))
+headless against the run's server. Options: `binary?: string` (a built
+`opencode-desktop` executable), `checkout?: string` (a rune-desktop checkout
+Drive builds with `cargo build -p opencode-desktop`; ignored when `binary` is
+set), `viewport?: { width, height }` (points; default 1280×800), `open?:
+"auto" | "manual"`, `env?: Record<string, string>`, and `timeout?: number`
+(startup deadline in milliseconds, including a checkout build). One of
+`binary` or `checkout` is required.
+
+`gui()` accepts the same UI action helpers and raw ops as `tui()`. Its queries
+are the same minus `capture`, plus `captureImage()` returning Rune's PNG frame.
+`screenshot(name?)` saves that image. Coordinates and sizes (mouse, click
+positions, element bounds, resize) are logical points. On macOS the Cmd key is
+`super`; elsewhere Rune maps `ctrl` to the shortcut modifier. Rune renders with
+Mesa lavapipe on Linux when `VK_ICD_FILENAMES` is unset, needs no GPU or display,
+and does not support recording.
 
 ```ts
 import { Effect } from "effect"
-import { defineScript, Llm } from "opencode-drive"
+import { Llm, OpenCodeDriver, gui, llm } from "opencode-drive"
 
-export default defineScript({
-  tools: ["shell"],
-  run: ({ ui, llm, tools }) =>
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      desktop: gui({
+        binary: "/path/to/opencode-desktop",
+        viewport: { width: 1280, height: 800 },
+      }),
+      llm: llm(),
+    },
+  },
+  ({ hosts }) =>
     Effect.gen(function* () {
-      const shells = yield* tools.control("shell")
-      yield* llm.queue(
+      yield* hosts.llm.queue(Llm.text("Hello from Rune"))
+      yield* hosts.desktop.submit("Say hello")
+      yield* hosts.desktop.waitFor("Hello from Rune")
+      yield* hosts.desktop.screenshot("rune-hello")
+    }),
+)
+```
+
+### `llm` hosts
+
+`llm(options?)` attaches the simulated model controller to the run's backend
+endpoint and records answers. Options: `requestTimeout?: number` (per backend
+RPC, milliseconds) and `settlementTimeout?: number` (time allowed for queued
+and active responses to settle, milliseconds).
+
+`hosts.<id>` queries:
+
+- `queue(...outputs)` declares the next model response without waiting. One
+  call is one future response; outputs are ordered events within it, and a
+  response without a terminal output gets `finish("stop")`.
+- `send(...outputs)` waits for the next model request and completes its response.
+- `serve(handler)` registers a handler `(request, index) => Stream<Llm.Output>`
+  used for every request; it must be the only response mode.
+- `title(handler)` customizes background session-title requests. Without it
+  titles are `"OpenCode Drive"`. Title requests do not consume queued
+  responses and are recorded as replay events, not steps.
+- `calls()` lists pending unanswered normal requests as
+  `{ call, requestId, request }`.
+- `take(call?)` waits for the next pending request or one named call id.
+
+Every normal request gets an arrival-time call id `llm#1`, `llm#2`, … A raw
+`act({ host: "llm", op: "respond", args: { call, outputs } })` or the
+`hosts.llm.respond(call, outputs)` helper answers a specific pending request.
+Answers stream outside the foreground act lock, and the replay records one
+background `llm` `respond` step per answer when it starts and completes it with
+the outputs actually sent (including a synthetic `finish("stop")`) and status
+`completed`, `interrupted`, or `abandoned`.
+
+```ts
+import { Effect } from "effect"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
+
+export default OpenCodeDriver.use(
+  { hosts: { alice: tui(), llm: llm() } },
+  ({ hosts }) =>
+    Effect.gen(function* () {
+      yield* hosts.llm.queue(
+        Llm.reasoning("Checking the fixture"),
+        Llm.pause(20),
+        Llm.text("The value is 1.", { delay: 2, chunkSize: 15 }),
+      )
+      yield* hosts.alice.submit("Read src/value.ts")
+      yield* hosts.alice.waitFor("The value is 1.")
+    }),
+)
+```
+
+Answer a specific pending request by arrival id:
+
+```ts
+import { Effect } from "effect"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
+
+export default OpenCodeDriver.use(
+  { hosts: { alice: tui(), llm: llm() } },
+  ({ hosts }) =>
+    Effect.gen(function* () {
+      yield* hosts.alice.submit("Read src/value.ts")
+      const call = yield* hosts.llm.take()
+      yield* hosts.llm.respond(call.call, [
+        Llm.text("The value is 1.", { delay: 0, chunkSize: 100 }),
+      ])
+      yield* hosts.alice.waitFor("The value is 1.")
+    }),
+)
+```
+
+A run with no `llm()` host still attaches an internal controller to the
+backend endpoint; settlement fails if a normal LLM request arrives unanswered.
+Use `llm: { settlementTimeout }` in the driver options when a scenario
+intentionally holds a response open longer than the default.
+
+### `tool` hosts
+
+`tool(nameOrSpec, options?)` declares one intercepted tool. Static names are
+`"shell"`, `"webfetch"`, `"websearch"`, and `"write"`, with canonical typed
+inputs and results. Dynamic tools take a `Tool.DynamicRegistration`
+(`{ name, description, inputSchema, outputSchema?, options?, ... }`). Every
+tool host may set `handle` to let Drive run a fixed callback for each call:
+
+```ts
+import { Effect } from "effect"
+import { Llm, OpenCodeDriver, Tool, llm, tool, tui } from "opencode-drive"
+
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      alice: tui(),
+      llm: llm(),
+      shell: tool("shell", {
+        handle: ({ input, progress }) =>
+          Effect.gen(function* () {
+            yield* progress(`Running ${input.command}\n`)
+            if (input.command === "fail")
+              return yield* new Tool.Failure({ message: "refused" })
+            return { output: "Controlled success\n", exit: 0 }
+          }),
+      }),
+    },
+  },
+  ({ hosts }) =>
+    Effect.gen(function* () {
+      yield* hosts.llm.queue(
         Llm.toolCall({
           index: 0,
           id: "call_shell",
           name: "shell",
-          input: { command: "deploy production" },
+          input: { command: "compile" },
         }),
         Llm.finish("tool-calls"),
       )
-      yield* ui.submit("Deploy production")
-      const shell = yield* shells.take("call_shell")
-      yield* shell.progress(`Running: ${shell.input.command}...\n`)
-      yield* shell.succeed({ output: "Controlled output\n", exit: 0 })
+      yield* hosts.alice.submit("Compile the project")
+      yield* hosts.alice.waitFor("Controlled success")
     }),
-})
+)
 ```
 
-Use `calls.take(id)` to coordinate known parallel calls independently, or
-`calls.take()` to accept the next unclaimed invocation. A controlled call can
-emit progress and then succeed or fail exactly once. `awaitInterrupted()`
-observes OpenCode interruption or transport disconnection. Drive interrupts
-all unresolved calls when it shuts down.
+Without `handle`, the script controls calls through `hosts.<id>`:
 
-The original `tools(registry)` callback remains available for fixed handlers
-that do not need orchestration from `run`. Foreground handler Effects are
-interrupted when OpenCode interrupts the session, the transport disconnects,
-or Drive shuts down. Detached background shell handlers continue after their
-launch response and are interrupted when Drive shuts down.
-
-Only declared or registered tools are replaced. Unhandled tools continue to
-use OpenCode's real implementations. Each `progress` value replaces the
-visible tool output; send accumulated output when earlier lines should remain
-visible.
-Supported adapters are `shell`, `webfetch`, `websearch`, and `write`; each handler
-receives its canonical typed V2 input and maintains an independent call index.
-When a shell call sets `background: true`, Drive returns immediately with the
-OpenCode tool call ID as `shellID`, keeps the handler running, and injects the
-terminal `completed`, `error`, or `cancelled` result into the session
-automatically. Background handlers are cancelled when Drive shuts down.
-
-Type-check every new or edited script before running it:
-
-```sh
-opencode-drive check ./drive.ts
-```
-
-Drive resolves its script API, Effect, Bun declarations, and `tsgo` from the
-launching installation without installing packages or modifying the script's
-directory. When it detects an old Promise-style `setup`, `run`, or `ui.waitFor`
-callback, it prints the equivalent Effect shape after the TypeScript
-diagnostics. Use `Effect.sleep(milliseconds)` for unconditional delays.
-
-The `fs`, `ui`, `llm`, `tools`, `server`, and `tuis` capabilities expose
-Effect-returning operations. Compose them with `yield*`, `Effect.flatMap`, or
-other Effect operators. Scripts receive the same `TerminalUi`, `Tui`, `Tuis`, and TUI
-options as `OpenCodeDriver`; `defineScript` does not define a second
-programmatic interface. Predicates passed to `ui.waitFor` may return a boolean
-or an Effect.
-
-Set `launch: "gui"` to drive OpenCode Desktop instead of a TUI. Drive starts
-the shared server, launches Desktop against it, and passes the Desktop window
-as `gui`, a Playwright `Page`; `tui` and `ui` are undefined. With `opencode: { dev }`, Drive runs
-`bun run dev:desktop` from that checkout. Otherwise it launches a packaged app,
-`/Applications/OpenCode.app` by default on macOS, and serves with that app's
-bundled CLI:
+- `calls()` returns pending unclaimed calls as `{ id, input }`.
+- `take(call?)` claims the next call or a named call id and returns
+  `{ id, input, awaitCancelled() }`. `awaitCancelled` completes if OpenCode
+  interrupts the session or the transport disconnects before settlement.
+- Raw ops (and helpers `progress(call, value)`, `succeed(call, result)`,
+  `fail(call, error)`):
+  - `progress { call, value }` replaces the visible tool output; send
+    accumulated text when earlier lines should remain visible. Static progress
+    accepts `string | StaticToolResult`; dynamic progress takes the JSON
+    metadata record `Tool.Progress`.
+  - `succeed { call, result }` settles the call. Static result is the canonical
+    result type (for `shell`: `{ output, exit?, ... }`); dynamic result is
+    `Tool.Output` (`{ structured, content }`), sent as the provider-backed
+    `finish`.
+  - `fail { call, error }` commits a failed tool result.
 
 ```ts
 import { Effect } from "effect"
-import { defineScript, Llm } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tool, tui } from "opencode-drive"
 
-export default defineScript({
-  launch: "gui",
-  gui: { app: "/Applications/OpenCode.app" },
-  run: ({ gui, llm }) =>
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      alice: tui(),
+      llm: llm(),
+      shell: tool("shell"),
+    },
+  },
+  ({ hosts }) =>
     Effect.gen(function* () {
-      yield* llm.queue(Llm.text("Hello from Desktop"))
-      yield* Effect.promise(async () => {
-        const editor = gui.locator('[data-component="composer-editor"]')
-        await editor.fill("Say hello")
-        await editor.press("Enter")
-        await gui.getByText("Hello from Desktop").waitFor()
+      yield* hosts.llm.queue(
+        Llm.toolCall({
+          index: 0,
+          id: "call_shell",
+          name: "shell",
+          input: { command: "compile" },
+        }),
+        Llm.finish("tool-calls"),
+      )
+      yield* hosts.alice.submit("Compile the project")
+      const shell = yield* hosts.shell.take("call_shell")
+      yield* hosts.shell.progress(shell.id, `Running ${shell.input.command}\n`)
+      yield* hosts.shell.succeed(shell.id, { output: "Controlled success\n", exit: 0 })
+    }),
+)
+```
+
+All `tool()` hosts are coordinated through one controller and one dynamic
+attachment batch. Static adapters change OpenCode's project configuration
+before the project is written (through each host's `prepare` hook), and
+undeclared tools keep their real OpenCode implementations. Each call may emit
+progress and then succeed or fail exactly once. Handle callbacks are recorded
+as background `progress`/`succeed`/`fail` steps; raw acts and helpers are
+foreground steps. Settlement fails if a static tool call remains unsettled, and
+clears dynamic registrations on the server.
+
+Dynamic tools use the current V2 protocol: pass `Tool.Progress` metadata
+directly (not a `{ structured, content }` wrapper), and settle with
+`Tool.Output` `{ structured, content }`. Dynamic effective names including a
+namespace may not collide with the configured static adapters.
+
+```ts
+import { Effect } from "effect"
+import { OpenCodeDriver, tool } from "opencode-drive"
+
+const lookup = {
+  name: "lookup",
+  description: "Look up a value",
+  inputSchema: {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+  },
+  options: { codemode: false },
+} as const
+
+export default OpenCodeDriver.use(
+  { hosts: { lookup: tool(lookup) } },
+  ({ act, hosts }) =>
+    Effect.gen(function* () {
+      const call = yield* hosts.lookup.take("call_lookup")
+      yield* act({
+        host: "lookup",
+        op: "progress",
+        args: { call: call.id, value: { phase: "searching", output: "Searching" } },
+      })
+      yield* act({
+        host: "lookup",
+        op: "succeed",
+        args: {
+          call: call.id,
+          result: {
+            structured: { answer: 42 },
+            content: [{ type: "text", text: "42" }],
+          },
+        },
       })
     }),
-})
+)
 ```
 
-Desktop runs with an isolated profile and never touches your installed app's
-data.
+## Raw `act`
 
-Set `launch: "gui-rune"` to drive the Rune desktop app
-([`anomalyco/rune-desktop`](https://github.com/anomalyco/rune-desktop)) headless.
-Drive starts the shared server, launches Rune with no window against it, and
-connects to Rune's simulation UI endpoint. Rune declares the protocol's image
-surface, so `run` gets an `ImageUi`: the core every surface shares (`type`,
-`press`, `submit`, `click` by element or semantic node, `mouse`, `resize`,
-`state`, `snapshot` of Rune's element tree with ids, roles, labels and bounds,
-`matches`, `waitFor`, `getNode`, `screenshot`) plus `ui.captureImage()`, Rune's
-own pixels rendered offscreen as a PNG (`ui.captureImage` on the wire).
-`ui.screenshot` saves that PNG. Coordinates and sizes are logical points rather
-than terminal cells. `tui` and `gui` are undefined.
+Every action is `{ host, op, args? }`. Ops with no arguments (UI `enter` and
+environment `cut`/`heal`) omit `args` entirely; supplying `args` is a type
+error.
 
-The surfaces are typed apart: a TUI script's `ui` is a `TerminalUi` with
-`ui.capture()` (the cell frame) and no `captureImage`, and a Rune script's `ui`
-has `captureImage` and no `capture`. `ui.screenshot(name)` is the one way to
-get an image from either.
+```ts
+yield* act({ host: "alice", op: "submit", args: { text: "Read src/value.ts" } })
+yield* act({ host: "alice", op: "press", args: { key: "escape" } })
+yield* act({ host: "alice", op: "enter" })
+yield* act({ host: "env", op: "stop", args: { host: "bob" } })
+yield* act({ host: "env", op: "cut" })
+```
 
-Upgrading: these are breaking type moves. The terminal frame's schemas moved from
-`Frontend` to the `Terminal` module (`Frontend.CapturedFrame`,
-`Frontend.CapturedImage`, `Frontend.Color` and `Frontend.RecordingFinish` are
-now `Terminal.CapturedFrame`, `Terminal.CapturedImage`, `Terminal.Color` and
-`Terminal.RecordingFinish`), and the UI type that has `capture()` is now
-`TerminalUi`; `Ui` is the core every surface shares, without `capture`.
+- **Types follow the hosts.** `act` is generated from the declared host op maps:
+  wrong host, op, or args fail type-checking, and replies follow the op.
+- **No implicit waiting.** `act` returns once the host applied the action.
+  Waiting is a query (`waitFor`, `getElement`, `getNode`). Numeric `focus`
+  and `click` targets use one `state()` lookup and fail
+  `UiWaitTimeoutError` when absent; they do not poll.
+- **One step per action.** A helper like `submit` is one act, not `type` plus
+  `enter`. Hosts call the raw UI endpoint so actions are never double-recorded.
+- **Foreground acts are serialized.** One foreground act runs at a time.
+  Background answers from the `llm` host and tool handle callbacks stream
+  outside that lock; their replay steps are reserved and completed separately.
+- **Errors keep their tags.** `act` fails with the host's tagged errors (for
+  example `UiPressError`, `UiCapabilityError`, `UiWaitTimeoutError`,
+  `Tool.ControlError`, `Tool.LifecycleError`, `LlmCallError`) plus
+  `HostError` for unknown/unopened hosts. `Effect.catchTag` works.
+- **`HostError` reasons**: `"not-open"`, `"unknown-op"`, `"not-lifecycle"`,
+  `"already-open"`, `"start-failed"`.
 
-On an image surface every coordinate and size is in logical points:
-`ui.mouse`, `ui.click` positions, element bounds, and `ui.resize({ cols, rows })`,
-whose `cols` and `rows` are the width and height in points. Rune maps
-`ctrl` to the shortcut modifier off macOS; on macOS the Cmd key is `super`
-(`ui.press("k", { super: true })` is Cmd+K).
+Ambiguous element queries, semantic capability gaps, and waits are all typed.
+`UiTimeoutError` remains run-fatal even when caught. A successful wait records
+the wait description in the current replay step's `meta.waits`.
+
+## Environment operations
+
+`env` is the built-in host for host lifecycle and system-wide conditions. It
+is not declared in `hosts`. `"server"` is a reserved id usable only in `env`
+acts.
+
+| Op | Args | Effect |
+| --- | --- | --- |
+| `start` | `{ host: <manual tui/gui host> \| "server" }` | Starts a manual client host, or relaunches the server after a stop. Fails on auto hosts and non-client hosts. |
+| `stop` | `{ host: <open tui/gui host> \| "server" }` | Stops a client host (its recording is kept for `RunReport.recordings`) or kills the server while TUIs stay up showing their reconnect state. |
+| `restart` | `{ host: "server" }` | Stop then start the server. |
+| `network` | `{ latencyMs?, jitterMs?, blackhole?, refuseNew? }` | Replaces the chaos proxy conditions; omitted fields reset. Requires `network: true`. |
+| `cut` | none | Drops every open proxied connection; reply is the number dropped. Requires `network: true`. |
+| `heal` | none | Clears network conditions; buffered blackholed bytes flush. Requires `network: true`. |
 
 ```ts
 import { Effect } from "effect"
-import { defineScript, Llm } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
-export default defineScript({
-  launch: "gui-rune",
-  rune: { viewport: { width: 1280, height: 800 }, scale: 2, theme: "dark" },
-  run: ({ ui, llm }) =>
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      alice: tui({ recording: true }),
+      bob: tui({ open: "manual" }),
+      llm: llm(),
+    },
+  },
+  ({ act, hosts }) =>
     Effect.gen(function* () {
-      yield* llm.queue(Llm.text("Hello from Rune"))
-      yield* ui.submit("Say hello")
-      yield* ui.waitFor("Hello from Rune")
-      yield* ui.screenshot("hello")
+      yield* act({ host: "env", op: "start", args: { host: "bob" } })
+      yield* hosts.llm.queue(Llm.text("Hi alice"), Llm.text("Hi bob"))
+      yield* hosts.alice.submit("Hello from Alice")
+      yield* hosts.bob.submit("Hello from Bob")
+      yield* hosts.alice.waitFor("Hi alice")
+      yield* hosts.bob.waitFor("Hi bob")
+
+      const dropped = yield* act({ host: "env", op: "cut" })
+      yield* Effect.log(`dropped ${dropped} connections`)
+
+      yield* act({ host: "env", op: "stop", args: { host: "bob" } })
+      yield* act({ host: "env", op: "stop", args: { host: "server" } })
+      // TUIs stay up; screenshots show their reconnect/outage state.
+      yield* hosts.alice.screenshot("server-down")
+      yield* act({ host: "env", op: "start", args: { host: "server" } })
+      yield* act({ host: "env", op: "restart", args: { host: "server" } })
     }),
-})
+)
 ```
 
-Pick the app with `rune.binary` (an `opencode-desktop` executable) or
-`rune.checkout` (a rune-desktop checkout that Drive builds with
-`cargo build -p opencode-desktop`; `rune.dev` is an alias):
+### Network chaos
+
+Set `network: true` to route every launched TUI through a controllable chaos
+TCP proxy (each TUI is pinned to `--server` through the proxy, so reconnects
+always cross it). The Drive control plane and `opencode` SDK stay clean; only
+the TUI's HTTP and SSE traffic degrades.
+
+```ts
+import { Effect } from "effect"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
+
+export default OpenCodeDriver.use(
+  {
+    network: true,
+    hosts: { alice: tui(), llm: llm() },
+  },
+  ({ act, hosts, network }) =>
+    Effect.gen(function* () {
+      yield* hosts.llm.queue(Llm.text("Recovered."))
+      yield* act({
+        host: "env",
+        op: "network",
+        args: { latencyMs: 400, jitterMs: 200 },
+      })
+      yield* hosts.alice.submit("How slow is this?")
+      yield* act({ host: "env", op: "network", args: { blackhole: true } })
+      const dropped = yield* act({ host: "env", op: "cut" })
+      yield* act({ host: "env", op: "heal" })
+      yield* hosts.alice.waitFor("Recovered.")
+      yield* Effect.log(`${yield* network.connections()} connections, dropped ${dropped}`)
+    }),
+)
+```
+
+A quiet blackhole does not raise the TUI's reconnect overlay; that needs a cut
+or dropped connection while traffic is pending. Calling network ops without
+`network: true` fails with an `OpenCodeDriverError`.
+
+Stopping the server mid-stream abandons the in-flight served reply (a
+deliberate detach, recorded with status `abandoned`, not a run failure).
+`env` `start` on `"server"` attaches the LLM stub to the replacement service.
+Set `OPENCODE_DRIVE_DB` to a file name when both generations must share a
+database; relative paths resolve inside the isolated OpenCode data directory.
 
 ```sh
-# In the script: rune: { binary: "..." } or rune: { checkout: "..." }
-opencode-drive run ./rune.ts
+OPENCODE_DRIVE_DB=restart.sqlite opencode-drive run ./restart.ts
 ```
 
-Rune connects with the server's credential, runs in folders of its own under the
-run's artifacts (`RUNE_DIRS_ROOT`), skips onboarding and opens a new session in
-the script's project with its composer focused before `run` starts. On Linux
-it renders with Mesa's lavapipe (`VK_ICD_FILENAMES`) unless that variable is
-already set, so it needs no GPU or display. Captures land moving animations
-first, so screenshots are repeatable apart from looping indicators and
-run-specific text such as the artifacts path. Before `run` starts Drive also
-waits for the composer's model picker to show the configured model's provider
-and name, so the first screenshot doesn't depend on how fast the catalog
-arrived. Rune serves the instance's UI endpoint, so
-`opencode-drive send --name <name> --command.ui.captureImage` (or any other
-`--command.ui.*`) reaches it; TUIs a gui-rune script launches get endpoints of
-their own. Rune always runs headless: `--visible` is rejected. Recording (`--record`,
-`ui.recording.finish`) belongs to the terminal surface and is not available for
-Rune yet. Wait timeouts on Rune carry no `error.frame`.
+## Deterministic project DSL
 
-Set `launch: "manual"` to launch the shared OpenCode server and every TUI
-explicitly:
+The isolated project and configuration are applied in a fixed order:
+
+1. `project.name` (default `files`) names the isolated project directory shown
+   as `~/<name>`; `project.files` is written into it. Read the final path from
+   `directory` on the context.
+2. `.opencode/opencode.jsonc` and `.opencode/cli.json` fixture values are read.
+   Declared `config` and `tuiConfig` are deeply merged over them: objects merge
+   recursively, arrays and scalar values replace.
+3. Host `prepare` hooks run and may mutate the merged config (for example tool
+   hosts install their plugin configuration).
+4. `setup` runs and may write project files or mutate `config` and
+   `tuiConfig`; its mutations take final precedence.
+5. Drive writes both configs as stable formatted JSON. With `project.git: true`,
+   it creates a repository and commits the complete pre-launch state with fixed
+   Git identity and timestamps. Existing Git metadata is never replaced.
+
+`fs.writeFile` is rooted inside the simulated project, creates parent
+directories, rejects absolute paths, `..` escapes, symlinks, directories, and
+`.git` writes.
+
+`tuiConfig` contains current V2 CLI settings under its public option name.
+Drive pins `OPENCODE_CONFIG_DIR` to the isolated project's `.opencode`, so
+`cli.json` is global terminal configuration for the fixture. Do not write
+`tui.jsonc`, or write `cli.json` manually in `setup` instead of mutating
+`tuiConfig`; the normalized object is written after setup.
+
+### Simulated model naming
+
+To show a realistic provider and model in screenshots or recordings, rename the
+`simulation` provider and add a model under `config.providers.simulation.models`,
+then select it with `config.model`:
 
 ```ts
-import { Effect } from "effect"
-import { defineScript } from "opencode-drive"
+OpenCodeDriver.use(
+  {
+    config: {
+      model: "simulation/claude-opus-5-5",
+      providers: {
+        simulation: {
+          name: "Anthropic",
+          models: {
+            "claude-opus-5-5": {
+              name: "Claude Opus 5.5",
+              capabilities: { tools: true, input: ["text"], output: ["text"] },
+              limit: { context: 128_000, output: 16_000 },
+            },
+          },
+        },
+      },
+    },
+    hosts: { alice: tui() },
+  },
+  ({ hosts }) => hosts.alice.screenshot("home"),
+)
+```
 
-export default defineScript({
-  launch: "manual",
-  run: ({ ui, server, tuis }) =>
+Drive's LLM controller answers every model of that provider. Deep merging keeps
+the default `gpt-sim-model` available.
+
+## LLM response descriptions
+
+`Llm` is a pure data module of Effect Schemas; `llm()` is the host that
+controls responses.
+
+```ts
+import { Effect, Stream } from "effect"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
+
+export default OpenCodeDriver.use(
+  { hosts: { alice: tui(), llm: llm() } },
+  ({ hosts }) =>
     Effect.gen(function* () {
-      // ui is null in manual mode.
-      yield* server.launch()
-      const alice = yield* tuis.launch("alice")
-      const bob = yield* tuis.launch("bob")
-      yield* alice.ui.submit("Hello from Alice")
-      yield* bob.ui.screenshot("bob-view")
+      yield* hosts.llm.queue(
+        Llm.reasoning("Inspecting the file"),
+        Llm.pause(20),
+        Llm.text("The value is 1.", { delay: 2, chunkSize: 15 }),
+        Llm.finish("stop"),
+      )
+      yield* hosts.alice.submit("What is the value?")
+      yield* hosts.alice.waitFor("The value is 1.")
     }),
-})
+)
 ```
 
-Only one server may be launched per script. All TUIs share its LLM backend. TUI
-processes and compiled script artifacts are cleaned up when the script ends.
-
-`yield* server.kill()` stops the server so it can be launched again later.
-`yield* tui.close()` closes a TUI, after which its name may be reused.
-
-Pass `{ recording: true }` to record an individual TUI:
-
 ```ts
-const alice = yield* tuis.launch("alice", { recording: true })
-yield* alice.ui.submit("Hello")
-yield* alice.close()
-```
-
-Recordings are exported when the script settles. Call
-`alice.recording.finish()` only when the video is needed before settlement.
-
-Background title requests receive `OpenCode Drive` by default and do not
-consume `llm.queue`, `llm.send`, or `llm.serve` responses. Manual-launch
-scripts can customize them before starting the server:
-
-```ts
-yield* llm.title(() => Effect.succeed("Custom title"))
-yield* server.launch()
-```
-
-Use `yield* llm.send(...)` to wait for and complete the next request or `yield*
-llm.queue(...)` to declare future responses upfront. For ongoing responses,
-the handler passed to `llm.serve` returns an Effect `Stream`:
-
-```ts
-import { Stream } from "effect"
+import { Effect, Stream } from "effect"
 import { Llm } from "opencode-drive"
 
-yield* llm.serve((_request, index) =>
+yield* hosts.llm.serve((_request, index) =>
   Stream.make(Llm.text(`Response ${index + 1}`)),
 )
 ```
 
-The backend connection, default `finish("stop")`, and cleanup are automatic.
-Cancellation is represented by Effect interruption: interrupting the script or
-the fiber running an operation interrupts its in-flight work and runs scoped
-finalizers. There is no Promise compatibility shim or separate cancellation
-API. All public script types are canonically defined in
-[`src/script/types.ts`](./src/script/types.ts), which can be provided directly
-to an authoring agent.
+Outputs: `Llm.text`, `Llm.reasoning`, `Llm.pause`,
+`Llm.toolCall({ index, id, name, input }, options?)`, `Llm.raw(chunk)`,
+`Llm.finish(reason?)`, `Llm.disconnect()`. `text` and `reasoning` default to a
+2 ms delay and target chunk size 15 characters; pass `{ delay, chunkSize }` to
+change pacing. `toolCall` emits atomically when options are omitted, or
+streams partial JSON input when given options. Raw schema-compatible values
+remain accepted.
 
-`Llm.text()` streams text in randomized chunks. It defaults to a 2 ms delay and
-a target chunk size of 15 characters, varied by plus or minus 5 per chunk:
+Title requests are separate from normal responses: the `llm` host answers
+them with `"OpenCode Drive"` by default or a `title(handler)` you register
+before the request arrives. Titles are recorded as replay events on the LLM
+host.
 
-```ts
-Llm.text("A deliberately slower response", { delay: 20, chunkSize: 10 })
-```
+## Recording TUI hosts
 
-`Llm.reasoning()` accepts the same streaming options. Use
-`Llm.pause(milliseconds)` to add timing between any two outputs.
-
-`Llm.toolCall()` emits a complete call atomically by default. Pass the same
-streaming options to expose partial JSON input while it is generated:
-
-```ts
-Llm.toolCall(
-  {
-    index: 0,
-    id: "call_patch",
-    name: "patch",
-    input: { patchText: "*** Begin Patch\n*** End Patch" },
-  },
-  { delay: 40, chunkSize: 12 },
-)
-```
-
-Finish a tool-calling response with `Llm.finish("tool-calls")`. Streamed calls
-drive OpenCode's normal tool-input start, delta, and end lifecycle; `Llm.raw()`
-remains available for provider-wire scenarios not covered by these helpers.
-
-Current OpenCode simulation endpoints expose a semantic UI tree alongside
-renderer state and terminal capture. Use `ui.snapshot()` for the complete
-versioned tree or `ui.getNode()` to poll for one exact semantic match. Semantic
-nodes carry stable IDs, optional occurrence identity, role, label, hierarchy,
-component-owned state, and a transient element handle that `ui.click()` can
-resolve safely:
-
-```ts
-const allow = yield* ui.getNode({
-  role: "option",
-  label: "Allow once",
-  selected: true,
-  disabled: false,
-})
-
-yield* ui.click(allow)
-```
-
-`ui.snapshot` and atomic semantic clicks are negotiated as optional
-capabilities so ordinary operations remain compatible with older OpenCode
-checkouts. Calling `ui.snapshot()`, `ui.getNode()`, or `ui.click(node)` when its
-required capability is unavailable fails locally with `UiCapabilityError`.
-
-Capability errors are typed and the concrete classes are grouped under
-`Errors`. The two timeout classes differ in severity: `UiTimeoutError` means a
-UI RPC went unanswered — the control plane is unresponsive — and remains
-owner-fatal even when caught. `UiWaitTimeoutError` means a wait deadline
-(`ui.waitFor`, `ui.getElement`, `ui.getNode`) passed while the control plane
-stayed responsive; scripts may catch it to branch on "did X appear in time?".
-Recover locally only from errors for which the script has a truthful fallback:
-
-Wait timeouts on a terminal make one best-effort, bounded `ui.capture` request. When it
-succeeds, the resulting normalized terminal frame is available as
-`error.frame` without creating or retaining a screenshot file. RPC-level
-timeouts and failed diagnostic captures leave `error.frame` undefined.
+Enable recording per `tui` host. Settlement finishes each timeline and exports
+its MP4 automatically:
 
 ```ts
 import { Effect } from "effect"
-import { Errors } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
-yield* ui.getElement({ editor: true }).pipe(
-  Effect.catchTag("UiElementAmbiguousError", (error) =>
-    Effect.logWarning(`Matched ${error.count} editors`),
-  ),
+export default OpenCodeDriver.use(
+  {
+    hosts: {
+      alice: tui({
+        recording: true,
+        keypressOverlay: true,
+        pointerOverlay: { leadMs: 180, lingerMs: 700, motionMs: 500, curve: 0.06 },
+        viewport: { cols: 118, rows: 34 },
+      }),
+      llm: llm(),
+    },
+  },
+  ({ hosts }) =>
+    Effect.gen(function* () {
+      yield* hosts.llm.queue(Llm.text("The value is 1."))
+      yield* hosts.alice.recording.mark("typing a prompt")
+      yield* hosts.alice.submit("Read src/value.ts")
+      yield* hosts.alice.waitFor("The value is 1.")
+      yield* hosts.alice.recording.mark("")
+      const video = yield* hosts.alice.recording.finish()
+      yield* Effect.log(`recording exported to ${video}`)
+    }),
 )
-
-const isFileSystemError = (error: unknown) =>
-  error instanceof Errors.FileSystemError
 ```
+
+- `recording: true` is required for `keypressOverlay` and `pointerOverlay`.
+- `keypressOverlay: true` briefly renders the latest semantic `press`,
+  `enter`, and `arrow` operations as KeyCastr-style pills over screenshots and
+  recording frames. Batched `type` text is deliberately omitted.
+- `pointerOverlay` animates real mouse input with an eased cursor in exported
+  videos. A configuration object accepts `leadMs` (180), `lingerMs` (700),
+  `motionMs` (500), and `curve` (0.06). Travel arrives exactly at input time
+  along a bounded arc; `curve: 0` is straight. It requires an OpenCode build
+  advertising `ui.recording.pointer`, does not send input or delay the script,
+  and reads actual positions from the `*.pointers.jsonl` sidecar (keep that
+  sidecar with the terminal recording). To exercise hover, send real
+  intermediate `mouse` moves and use state-based waits.
+- `recording.mark(label)` labels the current instant; marks become burned-in
+  footer labels in the exported video (`""` clears). `recording.finish()`
+  exports early; otherwise settlement exports. `RunReport.recordings` includes
+  recordings of hosts stopped mid-run.
+- `exportRecording(timeline, output, options)` from
+  `opencode-drive/recording` accepts `annotations` (labelled raw-timeline
+  instants), `clips` (`{ fromMs, toMs, speed?, holdMs?, label? }` segments
+  concatenated in order), `footer` (`false` suppresses it; `{ brand }`
+  overrides branding), and the same `pointerOverlay` option.
+- `gui()` hosts do not record; use `screenshot()` for their image surface.
+- Captures use the bundled Commit Mono v1.143 faces at 16px with Noto symbol
+  fallbacks in a fixed 10×20 cell grid. Set `OPENCODE_DRIVE_FONT` to a
+  comma-separated list of font files (for example regular, bold, italic, and
+  bold-italic) to override the primary capture font.
+
+## Replay-v1 recordings
+
+Every hosts run records `replay-v1` by default. Opt out with `replay: false`
+(or supply a custom `recorder`), and read the created path from
+`RunReport.replay`.
+
+```text
+<media>/replay/
+  replay.json
+  frames/<sha256>.json          # terminal frames: opencode-terminal-frame-v1
+  shots/<sha256>.<ext>          # PNG screenshots, content-addressed and shared
+```
+
+The default media directory is
+`<system tmp>/opencode-drive/output/<run-id>/generation-0`; set
+`OPENCODE_DRIVE_MEDIA_DIR` to a stable directory. Screenshots and recordings
+use the same media root.
+
+A replay is one run: a list of hosts, a boot observation, steps, and an
+outcome. Each step is one action `{ host, op, args }` plus what every live host
+with a surface looked like afterwards.
+
+```jsonc
+{
+  "format": "replay-v1",
+  "id": "run-7f3a",
+  "source": { "tool": "drive", "version": "3.0.0" },
+  "hosts": [
+    { "id": "alice", "kind": "opencode-tui", "surface": "terminal",
+      "meta": { "viewport": { "cols": 118, "rows": 34 } } },
+    { "id": "bob", "kind": "opencode-tui", "surface": "terminal" },
+    { "id": "llm", "kind": "service" }
+  ],
+  "boot": {
+    "observe": {
+      "alice": { "screenshot": "shots/a1.png", "frame": "frames/0c.json",
+                 "screenHash": "sha256:11…", "settled": false }
+    }
+  },
+  "steps": [
+    {
+      "action": { "host": "env", "op": "start", "args": { "host": "bob" } },
+      "observe": {
+        "alice": { "screenshot": "shots/b2.png", "frame": "frames/1d.json", "screenHash": "sha256:22…" },
+        "bob": { "screenshot": "shots/b3.png", "frame": "frames/1e.json", "screenHash": "sha256:33…" }
+      },
+      "tStartNs": "120000000",
+      "tEndNs": "180000000"
+    }
+  ],
+  "outcome": { "status": "pass" }
+}
+```
+
+- **Steps**: each foreground act becomes a step. After the act, the recorder
+  observes every live surface host with `settled: false`. A successful
+  `waitFor`, `getElement`, `getNode`, or `screenshot` refreshes the last
+  step's observations with `settled: true`, records the wait descriptions in
+  `meta.waits`, and writes the final PNG for that step. Frames written for
+  every observation are content-addressed, so identical frames are stored once.
+- **LLM answers** are background steps: reserved as
+  `{ host: "llm", op: "respond", args: { call: "llm#1" } }` when the answer
+  starts, then completed with the actual `outputs` and `meta.status`
+  (`completed`, `interrupted`, or `abandoned`).
+- **Tool handles** reserve and complete background
+  `progress`/`succeed`/`fail` steps; raw tool acts are foreground steps.
+- **Client lifecycle**: auto hosts are observed in `boot`; manual hosts join
+  observations from their `env` `start` step onward and leave after `env`
+  `stop`. Stopped host recordings are still exported.
+- **Outcome**: `pass` or `fail` with optional `failure` and `failedStep`. A
+  caught `UiWaitTimeoutError` can still end in a passing run (the step keeps its
+  `failures` entry). A failing program attributes its active step; errors
+  outside any act do not set `failedStep`.
+- **Screen hash**: terminal `screenHash` is `sha256:` over styled spans after
+  trailing blank cells are trimmed and volatile text is masked: spinner glyphs,
+  durations (`12ms`, `3s`, `1m 2s`), clock times, ISO timestamps, and ids
+  (`ses_`, `msg_`, `call_`, `prt_`, `per_`, `inv_`, `tool_`). Image hosts
+  hash the PNG bytes.
+- **Replay tree viewer concept**: each run is one path through the tree. The
+  viewer reads every `*/replay/replay.json` under a root (or receives replay
+  documents directly) and builds the tree in memory with a pure `buildTree`:
+  roots group by host signature (sorted host ids, kinds, and rendering meta such
+  as viewport/surface/renderer), and node keys combine `parentId`, a semantic
+  action key, and the state key of all keyed hosts' `screenHash`/`stateHash`.
+  The same action reaching different screens creates sibling nodes, badged as
+  divergent with the differing hosts named; all-unsettled steps use a fixed
+  `"unsettled"` state key so mid-flight frames do not split the tree. LLM
+  streaming pacing (`delay`, `chunkSize`, `pause`) is dropped from semantic
+  action keys. Every replay retains its node's panel per host for side-by-side
+  comparison.
+
+## UI control, mouse, and semantic nodes
+
+UI actions are the canonical simulation protocol ops plus the Drive-local
+`submit` convenience. Terminal `mouse` coordinates are zero-based absolute
+cells; image host coordinates are logical points:
+
+```ts
+yield* hosts.alice.mouse({ action: "move", x: 20, y: 8 })
+yield* hosts.alice.mouse({ action: "down", x: 20, y: 8, button: "left" })
+yield* hosts.alice.mouse({ action: "move", x: 30, y: 8 })
+yield* hosts.alice.mouse({ action: "up", x: 30, y: 8, button: "left" })
+yield* hosts.alice.mouse({ action: "scroll", x: 30, y: 8, direction: "down" })
+```
+
+Buttons are `left` (default), `middle`, or `right`. Mouse modifiers are
+`{ shift, alt, ctrl }`; keyboard modifiers are `{ ctrl, shift, meta, super,
+hyper }`. `mouse` requires the optional `ui.mouse` endpoint capability and
+fails `UiCapabilityError` before sending input on older endpoints.
+
+Predicates passed to `waitFor` may return a boolean or an Effect. Semantic
+queries use the versioned tree (stable ids, occurrence identity, role, label,
+hierarchy, component state):
+
+```ts
+const allow = yield* hosts.alice.getNode({
+  role: "option",
+  label: "Allow once",
+  selected: true,
+})
+yield* hosts.alice.click(allow)
+```
+
+`snapshot`, semantic nodes, and identity-checked semantic clicks are
+negotiated optional capabilities; unsupported endpoints fail locally with
+`UiCapabilityError`. `getElement`/`getNode` fail with ambiguous match errors
+when more than one element matches. Concrete error classes are exported as
+named classes and under `Errors`.
+
+## OpenCode targets, SDK, and external processes
+
+- `opencode: { dev: "/path/to/opencode" }` runs the V2 development checkout's
+  `packages/cli/src/index.ts` with its installed `@opentui/solid` preload and
+  simulation support.
+- `opencode: { command: ["opencode2", ...args] }` selects an explicit executable.
+- Without either, Drive runs `opencode2` from `PATH`.
+- `opencode: { env: { ... } }` adds child environment variables.
+- `opencode: { compatibility: "required" | "preferred" }` controls protocol
+  negotiation; the default `"preferred"` negotiates when supported and reports
+  legacy fallback in `RunReport.compatibility`.
+
+`ctx.opencode` is the generated SDK client connected to the isolated service:
+
+```ts
+const info = yield* ctx.opencode.server.info()
+```
+
+`ctx.environment` points another process (for example `opencode2 run`) at the
+isolated service and configuration. Spread it over `process.env` and run in
+`ctx.directory`:
+
+```ts
+import { Effect } from "effect"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
+
+export default OpenCodeDriver.use(
+  { hosts: { alice: tui(), llm: llm() } },
+  ({ directory, environment, hosts }) =>
+    Effect.gen(function* () {
+      yield* hosts.llm.queue(Llm.text("Fixed the flaky test."))
+      const run = Bun.spawn(["opencode2", "run", "Fix the flaky test"], {
+        cwd: directory,
+        env: { ...process.env, ...environment },
+      })
+      yield* Effect.promise(() => run.exited)
+    }),
+)
+```
+
+The environment contains the isolation variables (simulation, registry,
+config, DB, home/XDG paths), not Drive control variables. External processes
+share the service, sessions, and simulated LLM, but Drive does not drive or
+record their terminals.
+
+## Cancellation
+
+Cancellation uses Effect interruption. Interrupting the script or an
+operation's fiber interrupts in-flight work and runs scoped finalizers; do not
+introduce `AbortSignal` or Promise cancellation wrappers. There is no Promise
+API or compatibility shim.
 
 ## Release validation
 
