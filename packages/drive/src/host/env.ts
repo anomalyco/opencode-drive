@@ -28,7 +28,6 @@ export interface EnvironmentHostSlot extends HostSlot {
   readonly id: string
   readonly scopes: Ref.Ref<Option.Option<Scope.Closeable>>
   current: unknown | undefined
-  readonly knownQueryKinds: Map<string, "method" | "value">
   readonly queries: Map<unknown, Record<string, unknown>>
 }
 
@@ -100,7 +99,6 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
       instances: yield* Ref.make<Option.Option<unknown>>(Option.none()),
       scopes: yield* Ref.make<Option.Option<Scope.Closeable>>(Option.none()),
       current: undefined,
-      knownQueryKinds: new Map(),
       queries: new Map(),
     })
   }
@@ -113,6 +111,7 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
           hostError(slot.id, "not-open", `host "${slot.id}" is not open`),
         )
       yield* Ref.set(slot.instances, Option.none())
+      slot.queries.delete(current.value)
       slot.current = undefined
       const scope = yield* Ref.get(slot.scopes)
       yield* Ref.set(slot.scopes, Option.none())
@@ -200,8 +199,14 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
       }
       if (slot.host.observe === undefined)
         yield* options.recorder.register(slot.id, meta)
-      else
-        yield* options.recorder.register(slot.id, meta, slot.host.observe(started))
+      else {
+        const observe = slot.host.observe(started)
+        yield* options.recorder.register(
+          slot.id,
+          meta,
+          options.guard === undefined ? observe : options.guard(observe),
+        )
+      }
       return undefined
     })
 
@@ -366,6 +371,19 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
     return value
   }
 
+  const cachedQueries = (
+    slot: EnvironmentHostSlot,
+    current: unknown,
+    queryContext: QueryContext,
+  ): Record<string, unknown> => {
+    let cached = slot.queries.get(current)
+    if (cached === undefined) {
+      cached = slot.host.queries(current, queryContext) as Record<string, unknown>
+      slot.queries.set(current, cached)
+    }
+    return cached
+  }
+
   const hostApi = (
     id: string,
     boundAct: BoundActRuntime,
@@ -396,20 +414,7 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
           if (Object.hasOwn(helpers, property)) return helpers[property]
           const current = slot.current
           if (current === undefined) return notOpen
-          let cached = slot.queries.get(current)
-          if (cached === undefined) {
-            cached = slot.host.queries(current, queryContext) as Record<
-              string,
-              unknown
-            >
-            for (const [key, value] of Object.entries(cached))
-              if (!slot.knownQueryKinds.has(key))
-                slot.knownQueryKinds.set(
-                  key,
-                  typeof value === "function" ? "method" : "value",
-                )
-            slot.queries.set(current, cached)
-          }
+          const cached = cachedQueries(slot, current, queryContext)
           if (Object.hasOwn(cached, property))
             return wrapValue(cached[property])
           return undefined
@@ -419,10 +424,7 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
           if (Object.hasOwn(helpers, property)) return true
           const current = slot.current
           if (current === undefined) return false
-          return Object.hasOwn(
-            slot.host.queries(current, queryContext) as Record<string, unknown>,
-            property,
-          )
+          return Object.hasOwn(cachedQueries(slot, current, queryContext), property)
         },
       },
     )

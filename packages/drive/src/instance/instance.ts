@@ -33,7 +33,7 @@ export function realPath(path: string) {
 }
 
 const defaultProjectName = "files"
-const reservedProjectNames = new Set(["drive", "home", "logs", "script-runtime"])
+const reservedProjectNames = new Set(["drive", "home", "hosts", "logs", "script-runtime"])
 
 /** The isolated project directory inside an instance's artifacts. */
 export function projectDirectory(artifacts: string, name = defaultProjectName) {
@@ -110,6 +110,13 @@ export const prepareInstanceProject = Effect.fn("OpenCodeInstance.prepareProject
     readonly project?: Project
   readonly config?: OpenCodeConfig
   readonly tui?: OpenCodeTuiConfig
+  readonly prepare?: ReadonlyArray<{
+    readonly hostId: string
+    readonly prepare: (ctx: {
+      readonly config: Record<string, unknown>
+      readonly hostId: string
+    }) => Effect.Effect<void>
+  }>
     readonly setup?: Setup
 }) {
   const project = options.project
@@ -127,6 +134,11 @@ export const prepareInstanceProject = Effect.fn("OpenCodeInstance.prepareProject
   ], { concurrency: "unbounded" })
   deepMerge(config, options.config)
   deepMerge(tui, options.tui)
+  for (const step of options.prepare ?? [])
+    yield* step.prepare({
+      config,
+      hostId: step.hostId,
+    })
   if (options.setup !== undefined) {
     const protectGit =
       Boolean(options.project?.git) || (yield* promise(() => hasGitMetadata(files)))

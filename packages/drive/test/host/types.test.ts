@@ -28,13 +28,28 @@ const service: Host<unknown, NoOps, NoQueries, NoHelpers> = {
   helpers: () => ({}),
 }
 
+const manualService: Host<unknown, NoOps, NoQueries, NoHelpers, "manual"> = {
+  kind: "service",
+  open: "manual",
+  lifecycle: false,
+  start: () => Effect.succeed(undefined),
+  act: () => Effect.die(new Error("manual service host has no ops")),
+  stop: () => Effect.void,
+  queries: () => ({}),
+  helpers: () => ({}),
+}
+
 const hosts = {
   alice: tui(),
   bob: tui({ open: "manual", recording: true }),
   service,
+  manualService,
 }
 
 type Ctx = HostsContext<typeof hosts>
+
+declare const element: Frontend.Element
+declare const semanticNode: Frontend.SemanticNode
 
 describe("hosts core types", () => {
   it("keeps literal open and typed recording queries", () => {
@@ -72,16 +87,48 @@ describe("hosts core types", () => {
     expectTypeOf(ctx.hosts.alice.click(1, { x: 2, y: 3 })).toExtend<
       Effect.Effect<void, TuiError | HostError>
     >()
+    expectTypeOf(ctx.hosts.alice.focus(element)).toExtend<
+      Effect.Effect<void, TuiError | HostError>
+    >()
+    expectTypeOf(ctx.hosts.alice.click(element)).toExtend<
+      Effect.Effect<void, TuiError | HostError>
+    >()
+    expectTypeOf(ctx.hosts.alice.click(semanticNode)).toExtend<
+      Effect.Effect<void, TuiError | HostError>
+    >()
+    expectTypeOf(ctx.act({ host: "alice", op: "focus", args: { target: element } })).toExtend<
+      Effect.Effect<void, TuiError | HostError>
+    >()
+    expectTypeOf(ctx.act({ host: "alice", op: "click", args: { target: semanticNode } })).toExtend<
+      Effect.Effect<void, TuiError | HostError>
+    >()
     expectTypeOf(ctx.hosts.alice.mouse({ action: "move", x: 1, y: 2 })).toExtend<
       Effect.Effect<void, TuiError | HostError>
     >()
     expectTypeOf(ctx.hosts.alice.resize({ cols: 80, rows: 24 })).toExtend<
       Effect.Effect<void, TuiError | HostError>
     >()
-    expectTypeOf<Ctx["network"]>().toEqualTypeOf<HostNetwork | undefined>()
+    expectTypeOf<"network" extends keyof Ctx ? true : false>().toEqualTypeOf<false>()
     }
     void check
-    expectTypeOf<Ctx["network"]>().toEqualTypeOf<HostNetwork | undefined>()
+    expectTypeOf<"network" extends keyof Ctx ? true : false>().toEqualTypeOf<false>()
+    const withNetwork = (ctx: HostsContext<typeof hosts, true>) => {
+      expectTypeOf(ctx.network).toEqualTypeOf<HostNetwork>()
+    }
+    void withNetwork
+    const networkUse = () =>
+      OpenCodeDriver.use({ hosts, network: true }, (ctx) => {
+        expectTypeOf(ctx.network).toEqualTypeOf<HostNetwork>()
+        return Effect.void
+      })
+    const noNetworkUse = () =>
+      OpenCodeDriver.use({ hosts }, (ctx) => {
+        // @ts-expect-error network is unavailable unless network: true
+        void ctx.network
+        return Effect.void
+      })
+    void networkUse
+    void noNetworkUse
   })
 
   it("rejects invalid hosts, ops, args and env actions", () => {
@@ -100,12 +147,19 @@ describe("hosts core types", () => {
       ctx.act({ host: "env", op: "cut", args: {} })
       // @ts-expect-error env start of an auto host
       ctx.act({ host: "env", op: "start", args: { host: "alice" } })
+      // @ts-expect-error env start of a non-lifecycle manual host
+      ctx.act({ host: "env", op: "start", args: { host: "manualService" } })
       // @ts-expect-error env stop of a non-lifecycle host
       ctx.act({ host: "env", op: "stop", args: { host: "service" } })
+      // @ts-expect-error env stop of a non-lifecycle manual host
+      ctx.act({ host: "env", op: "stop", args: { host: "manualService" } })
       // @ts-expect-error restart only accepts server
       ctx.act({ host: "env", op: "restart", args: { host: "bob" } })
       // @ts-expect-error wrong helper argument
       ctx.hosts.alice.focus("prompt")
+      // focus accepts elements but not semantic nodes
+      // @ts-expect-error wrong focus argument
+      ctx.hosts.alice.focus(semanticNode)
       // @ts-expect-error wrong click argument
       ctx.hosts.alice.click("1")
       // @ts-expect-error manual host cannot be queried as recording

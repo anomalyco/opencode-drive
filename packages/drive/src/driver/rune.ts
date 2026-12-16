@@ -118,26 +118,43 @@ export interface RuneLaunchLayout {
   readonly media: string
 }
 
+const launchPaths = (
+  instance: OpenCodeInstance.Instance,
+  options: Pick<RuneOptions, "id"> = {},
+) =>
+  Effect.gen(function* () {
+    const id = options.id ?? "gui"
+    if (id === "" || id === "." || id === ".." || id.includes("/") || id.includes("\\"))
+      return yield* new RuneLaunchError({
+        operation: "allocate",
+        message: `invalid Rune host id: ${JSON.stringify(id)}`,
+      })
+    const directory = join(instance.artifacts, "hosts", id)
+    const logsDirectory = join(directory, "logs")
+    const registry = join(directory, "drive")
+    return {
+      id,
+      directory,
+      logsDirectory,
+      stdout: join(logsDirectory, "rune.stdout.log"),
+      stderr: join(logsDirectory, "rune.stderr.log"),
+      registry,
+      runeDirsRoot: join(directory, "rune"),
+    }
+  })
+
 /** Allocates a free UI endpoint and writes the per-host launch manifest under `<artifacts>/hosts/<id>/`. */
 export const allocate = Effect.fn("OpenCodeRune.allocate")(function* (
   instance: OpenCodeInstance.Instance,
   options: Pick<RuneOptions, "id" | "viewport" | "scale" | "theme"> = {},
 ) {
-  const id = options.id ?? "gui"
-  if (id === "" || id === "." || id === ".." || id.includes("/") || id.includes("\\"))
-    return yield* new RuneLaunchError({
-      operation: "allocate",
-      message: `invalid Rune host id: ${JSON.stringify(id)}`,
-    })
-  const directory = join(instance.artifacts, "hosts", id)
-  const logsDirectory = join(directory, "logs")
-  const registry = join(directory, "drive")
+  const paths = yield* launchPaths(instance, options)
   const port = yield* freePort.pipe(Effect.mapError((cause) => error("port", cause)))
   const endpoint = `ws://127.0.0.1:${port}`
   const endpoints = { ui: endpoint, backend: instance.endpoints.backend }
   const name = `rune-${crypto.randomUUID()}`
   const media = yield* instance.media
-  const manifest = yield* writeManifest(registry, name, {
+  const manifest = yield* writeManifest(paths.registry, name, {
     endpoints,
     media,
     viewport: options.viewport,
@@ -145,15 +162,9 @@ export const allocate = Effect.fn("OpenCodeRune.allocate")(function* (
     theme: options.theme,
   })
   return {
-    id,
+    ...paths,
     name,
-    directory,
-    logsDirectory,
-    stdout: join(logsDirectory, "rune.stdout.log"),
-    stderr: join(logsDirectory, "rune.stderr.log"),
-    registry,
     manifest,
-    runeDirsRoot: join(directory, "rune"),
     endpoint,
     endpoints,
     media,
@@ -173,16 +184,19 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
     })
   const timeout = options.timeout ?? (target._tag === "Checkout" ? 900_000 : 120_000)
   const deadline = Date.now() + timeout
-  const layout = yield* allocate(instance, options)
+  const paths = yield* launchPaths(instance, options)
   yield* Effect.tryPromise({
-    try: () => mkdir(layout.logsDirectory, { recursive: true }),
+    try: () => mkdir(paths.logsDirectory, { recursive: true }),
     catch: (cause) => error("logs", cause),
   })
-  const binary = target._tag === "Checkout" ? yield* build(target.path, layout.logsDirectory, deadline) : target.path
+  const binary = target._tag === "Checkout" ? yield* build(target.path, paths.logsDirectory, deadline) : target.path
   const env = instance.environment
   const registration = yield* Effect.promise(() => discoverRegistration(env.XDG_STATE_HOME ?? join(instance.artifacts, "home", ".local", "state")))
   if (registration === undefined)
     return yield* new RuneLaunchError({ operation: "server", message: "the OpenCode service registration was not found" })
+  // Allocate the UI endpoint and write the manifest only once the build and service
+  // registration are ready, so a long build never reserves an endpoint that could go stale.
+  const layout = yield* allocate(instance, options)
   const endpoint = layout.endpoint
   const name = layout.name
   const media = layout.media
