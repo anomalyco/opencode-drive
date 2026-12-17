@@ -34,7 +34,6 @@ async function mediaDirectory(artifacts: string): Promise<string> {
 }
 
 function run(exports?: ReadonlyArray<ExportKind>) {
-  let recordingPath: string | undefined
   const result = OpenCodeDriver.useReport(
     {
       keepArtifacts: true,
@@ -45,12 +44,11 @@ function run(exports?: ReadonlyArray<ExportKind>) {
       Effect.gen(function* () {
         yield* ctx.hosts.alice.waitFor((state) => Effect.succeed(state.focused.editor))
         yield* ctx.hosts.alice.resize({ cols: 82, rows: 26 })
-        recordingPath = ctx.hosts.alice.recording.path
-        return { artifacts: ctx.artifacts, recording: ctx.hosts.alice.recording }
+        return { artifacts: ctx.artifacts }
       }),
     exports === undefined ? undefined : { export: exports },
   )
-  return { result, recordingPath: () => recordingPath }
+  return { result }
 }
 
 async function artifactsAndMedia(artifacts: string) {
@@ -67,7 +65,7 @@ const cleanup = (artifacts: string, media: string) =>
 describe("run exports", () => {
   it.live("defaults to exporting nothing", () =>
     Effect.gen(function* () {
-      const { result, recordingPath } = run()
+      const { result } = run()
       const value = yield* result
       const media = yield* Effect.promise(() => mediaDirectory(value.value.artifacts))
       yield* Effect.addFinalizer(() => cleanup(value.value.artifacts, media))
@@ -79,13 +77,12 @@ describe("run exports", () => {
       expect(entries.some((entry) => entry === "replay")).toBe(false)
       expect(entries.some((entry) => entry.endsWith(".mp4"))).toBe(false)
       expect(entries.some((entry) => entry.endsWith(".replay.zip"))).toBe(false)
-      expect(recordingPath()).toBeUndefined()
     }),
   )
 
   it.live("exports only the replay with --export replay", () =>
     Effect.gen(function* () {
-      const { result, recordingPath } = run(["replay"])
+      const { result } = run(["replay"])
       const value = yield* result
       const media = yield* Effect.promise(() => mediaDirectory(value.value.artifacts))
       yield* Effect.addFinalizer(() => cleanup(value.value.artifacts, media))
@@ -97,7 +94,6 @@ describe("run exports", () => {
       expect(value.report.recordings).toEqual([])
       expect(entries).toEqual([`replay-${basename(value.value.artifacts)}.replay.zip`])
       expect(entries).not.toContain("replay")
-      expect(recordingPath()).toBeUndefined()
       const archive = yield* readReplay(value.report.replay!)
       expect(archive.replay.outcome).toEqual({ status: "pass" })
       expect(archive.replay.steps.map((step) => step.action)).toEqual([
@@ -124,8 +120,6 @@ describe("run exports", () => {
       expect(entries.sort()).toEqual(["recording-alice.jsonl", "recording-alice.mp4"])
       expect(entries.some((entry) => entry === "replay")).toBe(false)
       expect(yield* exists(value.report.recordings[0]!)).toBe(true)
-      expect(value.value.recording.path).toBe(value.report.recordings[0])
-      expect(value.value.recording.timeline).toBeDefined()
     }),
   )
 
@@ -149,6 +143,40 @@ describe("run exports", () => {
       const archive = yield* readReplay(value.report.replay!)
       expect(archive.replay.outcome).toEqual({ status: "pass" })
       expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
+    }),
+  )
+
+  it.live("ignores runner options passed to use", () =>
+    Effect.gen(function* () {
+      let artifacts = ""
+      const use = OpenCodeDriver.use as unknown as (
+        options: {
+          readonly keepArtifacts: boolean
+          readonly hosts: { readonly alice: ReturnType<typeof tui> }
+          readonly opencode: { readonly command: ReadonlyArray<string> }
+        },
+        program: (ctx: { readonly artifacts: string }) => Effect.Effect<void>,
+        runnerOptions: { readonly export: ReadonlyArray<ExportKind> },
+      ) => Effect.Effect<void>
+      yield* use(
+        {
+          keepArtifacts: true,
+          hosts: { alice: tui() },
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) =>
+          Effect.sync(() => {
+            artifacts = ctx.artifacts
+          }),
+        { export: ["video"] },
+      )
+      const media = yield* Effect.promise(() => mediaDirectory(artifacts))
+      yield* Effect.addFinalizer(() => cleanup(artifacts, media))
+      const { entries } = yield* Effect.promise(() =>
+        artifactsAndMedia(artifacts),
+      )
+      expect(entries.some((entry) => entry.endsWith(".mp4"))).toBe(false)
+      expect(entries.some((entry) => entry.endsWith(".replay.zip"))).toBe(false)
     }),
   )
 })

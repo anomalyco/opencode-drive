@@ -95,12 +95,12 @@ recording exports.
 | `keepArtifacts` | Keeps the isolated artifact directory after the scope closes. Default `false` (removes it). |
 | `recorder` | Overrides the `StepRecorder`. Supplying one disables the default replay recorder. |
 
-There is no `replay` or per-host `recording` script option. Exports are runner
-options: `OpenCodeDriver.make` takes `export?: ReadonlyArray<"replay" | "video">`
-on its options object (default none), and `useReport`/`use` take the same
-runner options as an optional argument after `program` (the CLI passes
-`--export` this way). `make`'s `export` never appears in the script options
-type accepted by `OpenCodeDriver.use({ hosts, ... })`.
+There is no `replay` or per-host `recording` script option. Exports are
+CLI-only for scripts: `OpenCodeDriver.use(options, program)` takes no runner
+options and the CLI supplies `--export` to the runner. Programmatic
+`OpenCodeDriver.make` takes `export?: ReadonlyArray<"replay" | "video">` on
+its options object (default none), and `OpenCodeDriver.useReport` accepts the
+same runner options as an optional argument after `program`.
 
 Only one `llm()` host may be declared. Auto hosts start in declaration order
 after the server and dynamic tools are ready.
@@ -241,7 +241,7 @@ Queries:
 | `matches(text)` | `boolean` for current screen text. |
 | `capture()` | Raw terminal frame (`Terminal.CapturedFrame`). |
 | `screenshot(name?)` | Captures, renders a PNG into the media directory, returns its absolute path. |
-| `recording` | Always present: `Recording`. Without `--export video`, `mark` is a no-op and `path`/`timeline`/`finish()` are undefined. |
+| `recording` | Always present: `{ mark(label) }`. Without `--export video`, `mark` is a no-op. Scripts get no `path`, `timeline`, or `finish()`. |
 
 Successful `waitFor`, `getElement`, `getNode`, and `screenshot` call the
 recorder's `settled` hook. The wait-start cutoff is captured when the query
@@ -249,11 +249,10 @@ begins; on success, the recorder re-observes all live surface hosts, merges
 fresh observations over the selected step's previous ones with `settled: true`,
 and appends the wait description to `meta.waits`.
 
-`Recording` is `{ path, timeline, mark(label), finish() }`. With video
-exported, `path` is the MP4 path, `timeline` the raw timeline path, `mark`
-appends a video footer annotation, and `finish` exports the MP4 early
-(settlement also exports). Without video, `mark` is a no-op and `path`,
-`timeline`, and `finish()` resolve undefined.
+`Recording` exposed to scripts is `{ mark(label) }`. With video exported,
+`mark` appends a video footer annotation and settlement exports the MP4.
+Without video, `mark` is a no-op. Scripts have no `path`, `timeline`, or
+`finish()`; read exported paths from `RunReport.recordings` or the CLI stdout.
 
 ### `gui(options?)`
 
@@ -533,8 +532,9 @@ tui({
 })
 ```
 
-- There is no per-host `recording` option. When video is not exported,
-  `keypressOverlay` and `pointerOverlay` are ignored.
+- There is no per-host `recording` option. `keypressOverlay` works in
+  screenshots and exported videos regardless of `--export`; `pointerOverlay`
+  applies only when video is exported and is ignored otherwise.
 - `keypressOverlay` renders recent semantic `press`, `enter`, and `arrow`
   inputs as pills in screenshots and exported videos (batched `type` text is
   omitted).
@@ -546,7 +546,8 @@ tui({
   scripts. Keep the pointer sidecar with the timeline.
 - `recording.mark(label)` appends a labelled instant; the exported video burns
   a footer with the current segment label bottom-left and timecode/branding
-  bottom-right. An empty label clears it. `recording.finish()` exports early.
+  bottom-right. An empty label clears it. Only `mark` is exposed to scripts;
+  video export happens at settlement.
 - `RunReport.recordings` contains every exported MP4, including stopped hosts.
 
 `exportRecording(timelinePath, outputPath, options?)` from

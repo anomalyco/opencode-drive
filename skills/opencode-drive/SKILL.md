@@ -410,11 +410,11 @@ Pass `--export video` (or `--export replay,video`) to `opencode-drive run` to
 record every `tui()` host that can record: settlement finishes each timeline
 and exports one MP4 per host as `<media>/recording-<hostId>.mp4` (a second
 recording of the same host, e.g. after an `env` stop/start, is
-`recording-<hostId>-2.mp4`); `recording.finish()` exports early. `run` prints
+`recording-<hostId>-2.mp4`). `run` prints
 `recording: <absolute path>` on stdout for each. `RunReport.recordings` lists
-every exported video, including hosts stopped mid-run. `gui()` hosts do not record. Scripts have no `recording` option (and no
-`replay: false`); programmatic `OpenCodeDriver.make`/`useReport` take `export`
-(default none).
+every exported video, including hosts stopped mid-run. `gui()` hosts do not record. Scripts have no `recording` option, no
+`replay: false`, and no runner options on `OpenCodeDriver.use`; programmatic
+`OpenCodeDriver.make`/`useReport` take `export` (default none).
 
 ```ts
 hosts: {
@@ -426,22 +426,20 @@ hosts: {
 }
 ```
 
-`hosts.alice.recording` is always available and exposes `path`, `timeline`,
-`mark`, and `finish`; without video `mark` is a no-op and the others are
-undefined. Label moments during the run; the exported MP4 gets a burned-in
-footer (segment label bottom-left, elapsed timecode and "drive" branding
-bottom-right):
+`hosts.alice.recording` is always available and exposes only `mark`; without
+video `mark` is a no-op. Label moments during the run; settlement exports the
+MP4 with a burned-in footer (segment label bottom-left, elapsed timecode and
+"drive" branding bottom-right):
 
 ```ts
 yield* hosts.alice.recording.mark("typing a prompt — 600ms wire latency")
 // ... drive the UI ...
 yield* hosts.alice.recording.mark("") // clears the label
-const video = yield* hosts.alice.recording.finish()
 ```
 
 - `keypressOverlay: true` shows recent semantic `press`, `enter`, and `arrow`
-  inputs as KeyCastr-style pills. Batched `type` text is deliberately omitted.
-  Overlays style the video; without video export they are ignored.
+  inputs as KeyCastr-style pills in screenshots and exported videos, including
+  without video export. Batched `type` text is deliberately omitted.
 - `pointerOverlay: true` (or `{ leadMs: 180, lingerMs: 700, motionMs: 500,
   curve: 0.06 }`) animates real mouse input with a critically damped Motion
   spring along a bounded arc (straight for `curve: 0` and held drags), arriving

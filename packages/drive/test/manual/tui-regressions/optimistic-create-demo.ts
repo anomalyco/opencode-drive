@@ -69,8 +69,5 @@ export default OpenCodeDriver.use(
       yield* Effect.sleep(2500)
       yield* recording.mark("")
       yield* Effect.sleep(1000)
-
-      const video = yield* recording.finish()
-      console.log("video:", video)
     }),
 )

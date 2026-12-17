@@ -477,15 +477,13 @@ export function useReport<const HS extends Hosts, A, E, R, Net extends boolean =
 const runHosts = <const HS extends Hosts, A, E, R, Net extends boolean = false>(
   options: Options<HS, Net>,
   program: HostsProgram<HS, A, E, R, Net>,
-  runnerOptions?: RunnerOptions,
-) => runHostsReport(options, program, runnerOptions).pipe(Effect.map(({ value }) => value))
+) => runHostsReport(options, program).pipe(Effect.map(({ value }) => value))
 
 export function use<const HS extends Hosts, A, E, R, Net extends boolean = false>(
   options: Options<HS, Net>,
   program: HostsProgram<HS, A, E, R, Net>,
-  runnerOptions?: RunnerOptions,
 ): Effect.Effect<A, E | HostsError | HostsSettleError, R> {
-  return runHosts(options, program, runnerOptions)
+  return runHosts(options, program)
 }
 
 export { OpenCodeDriverError } from "./error.js"

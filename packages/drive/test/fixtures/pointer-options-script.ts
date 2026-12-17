@@ -16,6 +16,8 @@ export default OpenCodeDriver.use(
     Effect.gen(function* () {
       yield* hosts.llm.serve(() => Stream.make(Llm.finish("stop")))
       yield* act({ host: "env", op: "start", args: { host: "secondary" } })
+      yield* hosts.tui.recording.mark("options")
+      yield* hosts.secondary.recording.mark("options")
       const rejected = yield* act({ host: "env", op: "start", args: { host: "rejected" } }).pipe(
         Effect.as(null),
         Effect.catch((error) => Effect.succeed(error instanceof Error ? error.message : String(error))),
@@ -23,11 +25,7 @@ export default OpenCodeDriver.use(
       yield* Effect.tryPromise(() =>
         Bun.write(
           `${artifacts}/pointer-options.json`,
-          JSON.stringify({
-            primaryRecording: hosts.tui.recording.path !== undefined,
-            secondaryRecording: hosts.secondary.recording.path !== undefined,
-            rejected,
-          }),
+          JSON.stringify({ rejected }),
         ),
       )
     }),

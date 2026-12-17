@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { chmod, mkdir, mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { readReplaySync } from "../../src/replay/index.js"
 
 const roots: string[] = []
@@ -387,9 +387,6 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
       .map((line) => JSON.parse(line) as { method: string; params: unknown })
     expect(toolEvents.filter((event) => event.method === "tool.attach")).toHaveLength(2)
     expect(toolEvents.filter((event) => event.method === "tool.finish")).toHaveLength(2)
-    expect(dirname(result.aliceRecording)).toBe(runOutputDirectory(root, artifacts, 0))
-    expect(basename(result.aliceRecording)).toBe("recording-alice.mp4")
-    expect(await Bun.file(result.aliceRecording).exists()).toBe(true)
     const media = runOutputDirectory(root, artifacts, 0)
     const lines = output.split("\n").filter((line) => line.length > 0)
     expect(lines).toEqual([
@@ -557,8 +554,7 @@ export default OpenCodeDriver.use({
     expect(await noneStderr).toBe("")
     const noneArtifacts = await artifactPath(root)
     expect(await Bun.file(join(noneArtifacts, "tui-options.json")).json()).toEqual({
-      primaryRecording: false,
-      secondaryRecording: false,
+      marked: true,
     })
 
     const root2 = await temporary()
@@ -569,8 +565,7 @@ export default OpenCodeDriver.use({
     expect(await videoStderr).toBe("")
     const videoArtifacts = await artifactPath(root2)
     expect(await Bun.file(join(videoArtifacts, "tui-options.json")).json()).toEqual({
-      primaryRecording: true,
-      secondaryRecording: true,
+      marked: true,
     })
     const media = runOutputDirectory(root2, videoArtifacts, 0)
     const lines = (await videoStdout).split("\n").filter((line) => line.length > 0)
@@ -589,8 +584,6 @@ export default OpenCodeDriver.use({
     expect(await child.exited).toBe(0)
     const artifacts = await artifactPath(root)
     expect(await Bun.file(join(artifacts, "pointer-options.json")).json()).toEqual({
-      primaryRecording: false,
-      secondaryRecording: false,
       rejected: null,
     })
   })

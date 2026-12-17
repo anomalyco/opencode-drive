@@ -357,29 +357,10 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
     )
   })
 
-  const wrapValue = (value: unknown): unknown => {
-    const applyGuard = (result: unknown) =>
-      Effect.isEffect(result) && options.guard !== undefined
-        ? options.guard(result)
-        : result
-    if (typeof value === "function")
-      return (...args: unknown[]) =>
-        applyGuard(
-          (value as (...args: unknown[]) => unknown)(...args),
-        )
-    if (value !== null && typeof value === "object" && !Effect.isEffect(value))
-      return new Proxy(value, {
-        get(target, property, receiver) {
-          const member = Reflect.get(target, property, receiver)
-          if (typeof member !== "function") return member
-          return (...args: unknown[]) =>
-            applyGuard(
-              (member as (...args: unknown[]) => unknown).apply(target, args),
-            )
-        },
-      })
-    return value
-  }
+  const applyGuard = (result: unknown) =>
+    Effect.isEffect(result) && options.guard !== undefined
+      ? options.guard(result)
+      : result
 
   const cachedQueries = (
     slot: EnvironmentHostSlot,
@@ -394,6 +375,96 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
     return cached
   }
 
+  const resolveCurrent = (
+    slot: EnvironmentHostSlot,
+  ): Effect.Effect<unknown, HostError> =>
+    Effect.flatMap(Ref.get(slot.instances), (current) =>
+      Option.isSome(current)
+        ? Effect.succeed(current.value)
+        : Effect.fail(
+            hostError(slot.id, "not-open", `host "${slot.id}" is not open`),
+          ),
+    )
+
+  const recordingApi = (
+    slot: EnvironmentHostSlot,
+    queryContext: QueryContext,
+  ): unknown => {
+    const call = (member: string, args: unknown[]) =>
+      Effect.suspend(() =>
+        resolveCurrent(slot).pipe(
+          Effect.flatMap((current) => {
+            const cached = cachedQueries(slot, current, queryContext)
+            const recording = cached.recording
+            if (
+              typeof recording !== "object" ||
+              recording === null ||
+              !Object.hasOwn(recording, member) ||
+              typeof (recording as Record<string, unknown>)[member] !== "function"
+            )
+              return Effect.fail(
+                hostError(
+                  slot.id,
+                  "unknown-op",
+                  `host "${slot.id}" does not expose recording.${member}`,
+                ),
+              )
+            const fn = (recording as Record<string, unknown>)[member] as (
+              ...args: unknown[]
+            ) => unknown
+            return applyGuard(fn.apply(recording, args)) as Effect.Effect<
+              unknown,
+              unknown
+            >
+          }),
+        ),
+      )
+    const current = slot.current
+    const names =
+      current === undefined
+        ? ["mark"]
+        : (() => {
+            const recording = cachedQueries(slot, current, queryContext).recording
+            return typeof recording === "object" && recording !== null
+              ? Object.keys(recording)
+              : ["mark"]
+          })()
+    const api: Record<string, unknown> = {}
+    for (const name of names)
+      api[name] = (...args: unknown[]) => call(name, args)
+    return api
+  }
+
+  const lazyQuery = (
+    slot: EnvironmentHostSlot,
+    property: string,
+    queryContext: QueryContext,
+  ): unknown => {
+    if (property === "recording") return recordingApi(slot, queryContext)
+    return (...args: unknown[]) =>
+      Effect.suspend(() =>
+        resolveCurrent(slot).pipe(
+          Effect.flatMap((current) => {
+            const cached = cachedQueries(slot, current, queryContext)
+            const member = Object.hasOwn(cached, property)
+              ? cached[property]
+              : undefined
+            if (typeof member !== "function")
+              return Effect.fail(
+                hostError(
+                  slot.id,
+                  "unknown-op",
+                  `host "${slot.id}" has no query "${property}"`,
+                ),
+              )
+            return applyGuard(
+              (member as (...args: unknown[]) => unknown).apply(cached, args),
+            ) as Effect.Effect<unknown, unknown>
+          }),
+        ),
+      )
+  }
+
   const hostApi = (
     id: string,
     boundAct: BoundActRuntime,
@@ -402,19 +473,6 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
     const slot = slots.get(id)
     if (slot === undefined) return {}
     const helpers = slot.host.helpers(boundAct as never) as Record<string, unknown>
-    const notOpen = new Proxy(
-      (..._args: unknown[]) =>
-        Effect.fail(
-          hostError(id, "not-open", `host "${id}" is not open`),
-        ),
-      {
-        get(target, property, receiver) {
-          if (property === "then" || property === "toJSON") return undefined
-          if (typeof property === "symbol") return Reflect.get(target, property, receiver)
-          return notOpen
-        },
-      },
-    ) as unknown as (...args: unknown[]) => Effect.Effect<never, HostError>
     return new Proxy(
       {},
       {
@@ -422,16 +480,12 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
           if (typeof property !== "string") return undefined
           if (property === "then" || property === "toJSON") return undefined
           if (Object.hasOwn(helpers, property)) return helpers[property]
-          const current = slot.current
-          if (current === undefined) return notOpen
-          const cached = cachedQueries(slot, current, queryContext)
-          if (Object.hasOwn(cached, property))
-            return wrapValue(cached[property])
-          return undefined
+          return lazyQuery(slot, property, queryContext)
         },
         has(_target, property) {
           if (typeof property !== "string") return false
           if (Object.hasOwn(helpers, property)) return true
+          if (property === "recording") return true
           const current = slot.current
           if (current === undefined) return false
           return Object.hasOwn(cachedQueries(slot, current, queryContext), property)
