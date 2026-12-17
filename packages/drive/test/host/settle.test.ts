@@ -3,12 +3,8 @@ import { resolve } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
 import { Cause, Effect, Exit, Ref } from "effect"
 import { Llm, OpenCodeDriver, tui } from "../../src/index.js"
-import type {
-  Host,
-  HostContext,
-  HostError,
-  HostRecordingHandle,
-} from "../../src/index.js"
+import type { Host, HostContext, HostError } from "../../src/index.js"
+import type { HostRecordingHandle } from "../../src/host/types.js"
 
 const fakeOpenCode = [
   process.execPath,

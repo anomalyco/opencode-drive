@@ -73,7 +73,7 @@ export const WriteResult = Schema.Struct({
 export interface WriteResult extends Schema.Schema.Type<typeof WriteResult> {}
 
 export class Failure extends Schema.TaggedError<Failure>()(
-  "OpenCodeDrive.ToolFailure",
+  "ToolFailure",
   { message: Schema.String },
 ) {}
 
@@ -82,7 +82,7 @@ export type Name = typeof Name.Type
 export const Names = Schema.Array(Name)
 
 export class ControlError extends Schema.TaggedError<ControlError>()(
-  "OpenCodeDrive.ToolControlError",
+  "ToolControlError",
   {
     operation: Schema.Literals(["control", "take", "progress", "succeed", "fail"]),
     reason: Schema.Literals([
@@ -172,7 +172,7 @@ export type Output = Backend.ToolOutput
 export type Cancellation = Backend.ToolCancellation
 
 export class LifecycleError extends Schema.TaggedError<LifecycleError>()(
-  "OpenCodeDrive.ToolLifecycleError",
+  "ToolLifecycleError",
   {
     operation: Schema.Literals(["attach", "take", "progress", "finish", "fail"]),
     reason: Schema.Literals([

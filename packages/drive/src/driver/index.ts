@@ -529,11 +529,17 @@ export type {
   CompatibilityPolicy,
   EndpointCompatibility,
 } from "../simulation/connector.js"
-export type {
-  Recording,
-  TuiLaunchError,
-} from "./client.js"
-export type { ExportKind, RunnerOptions } from "./runner-options.js"
+export {
+  FileSystemError,
+  ReplayArchiveError,
+  ReplayStoreError,
+  RpcClientError,
+  ToolControlError,
+  ToolFailure,
+  ToolLifecycleError,
+} from "../errors.js"
+export type { Recording } from "./client.js"
+export type { ExportKind } from "./runner-options.js"
 export type { NetworkConditions } from "./network.js"
 export type { Target as OpenCodeTarget } from "./server.js"
 export type { OpenCode } from "./opencode.js"

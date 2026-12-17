@@ -32,3 +32,8 @@ export {
 export { SimulationRequestError } from "./simulation/rpc.js"
 export { ReplayStoreError } from "./replay/store.js"
 export { ReplayArchiveError } from "./replay/archive.js"
+export {
+  ControlError as ToolControlError,
+  Failure as ToolFailure,
+  LifecycleError as ToolLifecycleError,
+} from "./tool/types.js"

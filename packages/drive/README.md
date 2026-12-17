@@ -642,7 +642,7 @@ yield* act({ host: "env", op: "cut" })
   outside that lock; their replay steps are reserved and completed separately.
 - **Errors keep their tags.** `act` fails with the host's tagged errors (for
   example `UiPressError`, `UiCapabilityError`, `UiWaitTimeoutError`,
-  `Tool.ControlError`, `Tool.LifecycleError`, `LlmCallError`) plus
+  `ToolControlError`, `ToolLifecycleError`, `LlmCallError`) plus
   `HostError` for unknown/unopened hosts. `Effect.catchTag` works.
 - **`HostError` reasons**: `"not-open"`, `"unknown-op"`, `"not-lifecycle"`,
   `"already-open"`, `"start-failed"`.
@@ -1106,9 +1106,10 @@ yield* hosts.alice.click(allow)
 `snapshot`, semantic nodes, and identity-checked semantic clicks are
 negotiated optional capabilities; unsupported endpoints fail locally with
 `UiCapabilityError`. `getElement`/`getNode` fail with ambiguous match errors
-when more than one element matches. Driver and UI error classes (including
-`HostError`) are exported by name and under `Errors`; tool errors are exported
-as `Tool.Failure`, `Tool.ControlError`, and `Tool.LifecycleError`.
+when more than one element matches. Error classes are exported by name and
+under `Errors`, and `opencode-drive/driver` re-exports all of them; the tool
+errors are also available as `Tool.Failure`, `Tool.ControlError`, and
+`Tool.LifecycleError`.
 
 ## OpenCode targets, SDK, and external processes
 

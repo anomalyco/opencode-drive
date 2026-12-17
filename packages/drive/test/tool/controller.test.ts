@@ -67,7 +67,7 @@ it.effect("controls parallel calls independently by tool call ID", () =>
       expect(build).toMatchObject({ id: "call_build", input: { command: "bun run build" } })
       expect([build.index, test.index].sort((left, right) => left - right)).toEqual([0, 1])
       expect(yield* shells.take("call_test").pipe(Effect.flip)).toMatchObject({
-        _tag: "OpenCodeDrive.ToolControlError",
+        _tag: "ToolControlError",
         message: "shell tool call already claimed: call_test",
       })
 
@@ -85,13 +85,13 @@ it.effect("controls parallel calls independently by tool call ID", () =>
         { type: "failure", message: "build failed" },
       ])
       expect(yield* test.fail("late failure").pipe(Effect.flip)).toMatchObject({
-        _tag: "OpenCodeDrive.ToolControlError",
+        _tag: "ToolControlError",
         operation: "fail",
         reason: "already-settled",
         message: "shell tool call call_test is settled",
       })
       expect(yield* test.progress("late progress\n").pipe(Effect.flip)).toMatchObject({
-        _tag: "OpenCodeDrive.ToolControlError",
+        _tag: "ToolControlError",
         operation: "progress",
         reason: "already-settled",
       })
@@ -273,7 +273,7 @@ it.effect("releases an interrupted waiter and reports transport interruption", (
       yield* Effect.promise(() => response)
 
       expect(yield* call.succeed({ output: "late\n" }).pipe(Effect.flip)).toMatchObject({
-        _tag: "OpenCodeDrive.ToolControlError",
+        _tag: "ToolControlError",
         message: "shell tool call call_wait is interrupted",
       })
     }),
@@ -290,13 +290,13 @@ it.effect("closes blocked runtime controls with the controller scope", () =>
     yield* Scope.close(scope, Exit.void)
 
     expect(yield* Fiber.join(waiting).pipe(Effect.flip)).toMatchObject({
-      _tag: "OpenCodeDrive.ToolControlError",
+      _tag: "ToolControlError",
       operation: "take",
       reason: "controller-closed",
       name: "shell",
     })
     expect(yield* controller.controls.control("shell").pipe(Effect.flip)).toMatchObject({
-      _tag: "OpenCodeDrive.ToolControlError",
+      _tag: "ToolControlError",
       operation: "control",
       reason: "controller-closed",
       name: "shell",
@@ -333,7 +333,7 @@ it.effect("interrupts claimed calls when the controller scope closes", () =>
     yield* Effect.promise(() => response)
 
     expect(yield* call.succeed({ output: "late\n" }).pipe(Effect.flip)).toMatchObject({
-      _tag: "OpenCodeDrive.ToolControlError",
+      _tag: "ToolControlError",
       operation: "succeed",
       reason: "controller-closed",
       name: "shell",
