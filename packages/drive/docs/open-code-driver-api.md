@@ -23,10 +23,12 @@ opencode-drive script init <file.ts>
   after `--`. Exit status is the script's status. `--export` is `run`'s only
   flag: a comma-separated list of `replay`, `video`, or `replay,video`
   (any order, duplicates ignored), or `none` for nothing; unknown values fail
-  with a clear error. No flag exports nothing: no replay folder and no MP4s.
-  There is no environment variable for exports. On settlement `run` prints the
-  replay folder, the `replay.json` path, and one MP4 path per host that
-  recorded; the same `replay.json` and MP4 paths are on `RunReport.replay` and
+  with a clear error. No flag exports nothing: no replay archive and no MP4s.
+  There is no environment variable for exports. On settlement `run` prints
+  exactly one line per export to stdout and nothing else for exports:
+  `replay: <absolute path to .replay.zip>` and, per recorded host,
+  `recording: <absolute path to .mp4>` (errors remain on stderr). The same
+  archive and MP4 paths are on `RunReport.replay` and
   `RunReport.recordings`.
 - **`check`** type-checks a script without running it, using the launching
   installation's Drive API, Effect, Bun declarations, and `tsgo`. It does not
@@ -147,8 +149,8 @@ const RunReport = Schema.Struct({
 path without NUL bytes. `decodeAbsolutePath` and `decodeRunReport` validate
 unknown values. `recordings` holds one MP4 per recorded TUI host (empty unless
 `video` is exported), including hosts stopped mid-run. `replay` is the
-absolute path to `replay.json` when replay was exported with the default
-recorder.
+absolute path to the `replay-<runId>.replay.zip` archive when replay was
+exported with the default recorder.
 
 ## Hosts
 
@@ -517,7 +519,10 @@ Legacy `tui.jsonc` is not written.
 
 Videos are a CLI-only export choice: `opencode-drive run ./drive.ts --export video`
 (programmatically `export: ["video"]`) records every `tui()` host that can
-record and exports one MP4 per host. `gui()`/`Rune` hosts do not record.
+record and exports one MP4 per host as `<media>/recording-<hostId>.mp4`;
+when the same host records again (for example after an `env` stop and start),
+the suffix increments to `recording-<hostId>-2.mp4`, and so on. `gui()`/`Rune`
+hosts do not record.
 `tui()` stages how the video looks:
 
 ```ts
@@ -609,28 +614,38 @@ type Event = { host: string; name: string; tNs?: string; data?: Json }
 Schema/type exports: `Json`, `Surface`, `Host`, `Source`, `Action`,
 `Round`, `StepAction`, `ObservationMore`, `Observation`, `Event`, `Boot`,
 `Step`, `Outcome`, `Replay`. Decode/encode helpers: `decodeReplay`,
-`encodeReplay`, `decodeReplaySync`, `encodeReplaySync`. Store/recorder:
-`ReplayStore` (namespace with `make`), `ReplayStoreError`, types
-`ReplayStoreService` and `StepPatch`; `ReplayRecorder` (namespace with
-`make`), `exitFailure`, `sanitizeJson`, `toJson`, types `FinalizeInput` and
-`ReplayRecorderOptions`. Hashing: `screenHash`, `imageHash`,
-`maskScreenText`, `sha256Hex`.
+`encodeReplay`, `decodeReplaySync`, `encodeReplaySync`. Archive helpers:
+`readReplay` (Effect), `readReplaySync`, `decodeReplayArchive` (alias),
+`encodeReplayArchive`, `replayArchiveName`, `ReplayArchiveError`, and type
+`ReplayArchive`. Store/recorder: `ReplayStore` (namespace with `make`),
+`ReplayStoreError`, types `ReplayStoreService` and `StepPatch`;
+`ReplayRecorder` (namespace with `make`), `exitFailure`, `sanitizeJson`,
+`toJson`, types `FinalizeInput` and `ReplayRecorderOptions`. Hashing:
+`screenHash`, `imageHash`, `maskScreenText`, `sha256Hex`.
 
-To consume a replay, read the absolute path from `RunReport.replay` (or
-`<media>/replay/replay.json`) with `decodeReplay`/`decodeReplaySync`; every
-observation's `frame`/`screenshot` path is relative to the replay directory.
-Drive sets `id` to the run artifact directory name and `source` to
-`{ tool: "drive", version }`.
+To consume a replay, read the absolute path from `RunReport.replay` (or read
+the `.replay.zip` bytes) with `readReplay`/`readReplaySync` (path or
+`Uint8Array`); it returns `{ replay, files, path?, read(path), readText(path),
+readFrame(path), readShot(path) }`, where every observation's
+`frame`/`screenshot` path is relative to the archive root. `decodeReplay` and
+`decodeReplaySync` validate a parsed `replay.json` object. Drive sets `id` to
+the run artifact directory name and `source` to `{ tool: "drive", version }`.
 
-Files live under `<media>/replay/` where `<media>` is
-`<tmp>/opencode-drive/output/<run-id>/generation-0` unless
-`OPENCODE_DRIVE_MEDIA_DIR` is set:
+A replay is one zip archive, `<media>/replay-<runId>.replay.zip`, where
+`<media>` is `<tmp>/opencode-drive/output/<run-id>/generation-0` unless
+`OPENCODE_DRIVE_MEDIA_DIR` is set. A zip central directory lets the viewer
+read `replay.json` and individual screenshots without extracting everything,
+works in browsers, and PNGs are already compressed; Drive stores non-JSON
+entries with zip method STORE and DEFLATE-compresses JSON (`replay.json`,
+`frames/*.json`). The archive is written atomically at settlement (also on
+failure after recording began) and the loose staging folder is removed. Paths
+inside the zip are exactly the replay-v1 paths:
 
 ```text
-<media>/replay/
-  replay.json
-  frames/<sha256>.json   # { format: "opencode-terminal-frame-v1", ...frame }
-  shots/<sha256>.<ext>   # rendered PNGs (or image-host captures)
+<media>/replay-<runId>.replay.zip
+  replay.json            # DEFLATE
+  frames/<sha256>.json   # { format: "opencode-terminal-frame-v1", ...frame } (DEFLATE)
+  shots/<sha256>.<ext>   # rendered PNGs (STORE)
 ```
 
 Producer behavior with the default recorder:
@@ -705,7 +720,7 @@ Producer behavior with the default recorder:
 
 Write a replay with `--export replay` (or `--export replay,video`, or
 programmatically `export: ["replay"]`); without it, or when supplying a custom
-`recorder`, `RunReport.replay` is unset and no replay directory is written.
+`recorder`, `RunReport.replay` is unset and no replay archive is written.
 
 ## Errors
 
@@ -737,6 +752,8 @@ simulation errors, covering every error below except `FileSystemError`,
 - `FileSystemError` — invalid project writes.
 - `ReplayStoreError` — replay storage/finalization failures; also exported
   from `opencode-drive/replay` alongside the replay schemas and store.
+- `ReplayArchiveError` — reading or validating a `.replay.zip` archive;
+  also exported from `opencode-drive/replay`, `Errors`, and the root entry.
 - `RpcClientError` — the `effect/rpc` client error, re-exported from `Errors`.
 
 `decodeAbsolutePath` and `decodeRunReport` are schema decoding helpers for
@@ -756,7 +773,8 @@ report/path values.
 - `opencode-drive/recording`: timeline decode, marks, keypresses, pointers,
   rendering, clips/annotations, `replayRecording`, `encodeFrames`, `joinFrames`,
   and `exportRecording`.
-- `opencode-drive/replay`: `replay-v1` schemas, hashing, store, and recorder.
+- `opencode-drive/replay`: `replay-v1` schemas, zip archive reader/writer,
+  hashing, store, and recorder.
 - `opencode-drive/client`: canonical simulation protocol schemas re-exported
   from the protocol copy, `SimulationProtocol`, and the legacy default port
   constants `defaultPort` (40900) and `defaultBackendPort` (40950).

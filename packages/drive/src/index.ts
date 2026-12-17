@@ -12,6 +12,7 @@ export {
   LlmModeError,
   LlmSettlementError,
   OpenCodeDriverError,
+  ReplayArchiveError,
   ReplayStoreError,
   RuneLaunchError,
   SimulationCompatibilityError,

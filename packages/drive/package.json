@@ -69,6 +69,7 @@
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "@wterm/core": "0.5.4",
     "@wterm/ghostty": "0.5.4",
+    "fflate": "^0.8.4",
     "motion": "14.1.0"
   },
   "peerDependencies": {

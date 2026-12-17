@@ -31,3 +31,4 @@ export {
 } from "./simulation/connector.js"
 export { SimulationRequestError } from "./simulation/rpc.js"
 export { ReplayStoreError } from "./replay/store.js"
+export { ReplayArchiveError } from "./replay/archive.js"

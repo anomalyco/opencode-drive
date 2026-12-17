@@ -1,4 +1,4 @@
-import { basename, dirname, join } from "node:path"
+import { basename } from "node:path"
 import * as Effect from "effect/Effect"
 import * as Cause from "effect/Cause"
 import * as Deferred from "effect/Deferred"
@@ -28,7 +28,7 @@ import * as PreparedDriver from "./prepared.js"
 import * as SharedEffect from "./shared.js"
 import * as OpenCodeServer from "./server.js"
 import * as OpenCodeUi from "./ui.js"
-import { logSuccess } from "../log.js"
+import { logExport } from "../log.js"
 import { decodeRunReport, type RunReport } from "./report.js"
 import {
   getRunnerOptions,
@@ -156,7 +156,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
     let replayRecorder: ReplayRecorder.ReplayRecorder | undefined
     if (options.recorder === undefined && replay) {
       const media = yield* instance.media
-      const store = yield* ReplayStore.make(join(media, "replay"), {
+      const store = yield* ReplayStore.make(media, {
         id: basename(instance.artifacts),
         source: { tool: "drive", version: packageJson.version },
         hosts: [],
@@ -176,8 +176,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
             Effect.map((path) => path as string),
             Effect.tap((path) =>
               Effect.sync(() => {
-                logSuccess(`replay folder ${dirname(path)}`)
-                logSuccess(`replay.json ${path}`)
+                logExport("replay", path)
               }),
             ),
           )
@@ -324,7 +323,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
         }).pipe(Effect.mapError((cause) => error("report.make", cause)))
         yield* Effect.sync(() => {
           for (const recording of report.recordings)
-            logSuccess(`recording ${recording}`)
+            logExport("recording", recording)
         })
         return report
       }),

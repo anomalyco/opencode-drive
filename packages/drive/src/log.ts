@@ -16,6 +16,16 @@ export function logError(message: string) {
   append("ERROR", message)
 }
 
+/**
+ * Prints one machine-readable export line to stdout:
+ * `replay: <absolute path>` or `recording: <absolute path>`.
+ */
+export function logExport(kind: "replay" | "recording", path: string) {
+  const line = `${kind}: ${path}`
+  console.log(line)
+  append("INFO", line)
+}
+
 function append(level: "INFO" | "ERROR", message: string) {
   if (!currentLogFile) return
   appendBestEffort(

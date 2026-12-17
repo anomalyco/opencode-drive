@@ -15,7 +15,7 @@ no live CLI, no `--dev`/`--gui` flag, and no `defineScript`. Hosts are declared
 up front; every action goes through `act({ host, op, args })`; typed helpers on
 `hosts.<id>` call `act`, while queries read state. Exports are CLI-only and off
 by default: `--export replay`, `--export video`, or `--export replay,video`
-(`none` means nothing); no flag writes no replay folder and no MP4s.
+(`none` means nothing); no flag writes no replay archive and no MP4s.
 
 ## Scripts
 
@@ -59,9 +59,10 @@ exactly one path and its only flag is `--export <list>` (`replay`, `video`,
 `replay,video` comma-separated in any order, or `none`; unknown values fail
 clearly): no `--command.*`, no `--dev`/`--gui`, no arguments after `--`. No
 flag exports nothing; there is no export environment variable. When the run
-finishes, `run` prints the replay folder and `replay.json` path and one MP4 path
-per host that recorded; those paths are also on `RunReport.replay` and
-`RunReport.recordings`. `check` type-checks without running and appends focused
+finishes, `run` prints exactly one line per export on stdout and nothing else
+for exports: `replay: <absolute path to .replay.zip>` and one
+`recording: <absolute path to .mp4>` per recorded host; errors go to stderr.
+The same paths are on `RunReport.replay` and `RunReport.recordings`. `check` type-checks without running and appends focused
 migration hints when it finds Promise-style script callbacks. `script init`
 creates a starter and refuses to overwrite an existing file.
 
@@ -407,9 +408,11 @@ Dynamic spec example:
 
 Pass `--export video` (or `--export replay,video`) to `opencode-drive run` to
 record every `tui()` host that can record: settlement finishes each timeline
-and exports one MP4 per host; `recording.finish()` exports early.
-`RunReport.recordings` lists every exported video, including hosts stopped
-mid-run. `gui()` hosts do not record. Scripts have no `recording` option (and no
+and exports one MP4 per host as `<media>/recording-<hostId>.mp4` (a second
+recording of the same host, e.g. after an `env` stop/start, is
+`recording-<hostId>-2.mp4`); `recording.finish()` exports early. `run` prints
+`recording: <absolute path>` on stdout for each. `RunReport.recordings` lists
+every exported video, including hosts stopped mid-run. `gui()` hosts do not record. Scripts have no `recording` option (and no
 `replay: false`); programmatic `OpenCodeDriver.make`/`useReport` take `export`
 (default none).
 
@@ -488,12 +491,18 @@ an after-only demo:
 
 ## Replay And The Replay Tree
 
-Pass `--export replay` (or `--export replay,video`) to write `replay-v1` under
-`<media>/replay/` (`replay.json`, content-addressed `frames/<sha256>.json`,
-and `shots/<sha256>.<ext>`). Without it no replay directory is written; a custom
-`recorder` also overrides the default replay recorder. `RunReport.replay` is
-the absolute path to `replay.json` when the default recorder ran, unset
-otherwise. Default media is `<system tmp>/opencode-drive/output/<run-id>/generation-0`;
+Pass `--export replay` (or `--export replay,video`) to write `replay-v1` as
+one zip archive `<media>/replay-<runId>.replay.zip`. Inside the zip the paths
+are unchanged: `replay.json` (DEFLATE), content-addressed
+`frames/<sha256>.json` (DEFLATE), and `shots/<sha256>.<ext>` (PNG, STORE).
+The zip central directory lets a viewer read `replay.json` and individual
+screenshots without extracting everything, works in browsers, and PNGs are
+already compressed; the archive is written atomically at settlement and the
+loose staging folder is removed. Without `--export replay` no replay archive
+is written; a custom `recorder` also overrides the default replay recorder.
+`RunReport.replay` is the absolute path to the archive when the default
+recorder ran, unset otherwise; `run` prints `replay: <absolute path>` to
+stdout. Default media is `<system tmp>/opencode-drive/output/<run-id>/generation-0`;
 set `OPENCODE_DRIVE_MEDIA_DIR` for a stable root.
 
 `replay.json` holds `hosts` (id, kind, surface, metadata such as viewport and
@@ -524,11 +533,12 @@ Settling rules:
   a failing act is attributed. A caught `UiWaitTimeoutError` can still pass; a
   failed act keeps its `failures` entry in the step.
 
-To inspect a run, open the `RunReport.replay` path (or
-`<media>/replay/replay.json`): open `shots/*.png` directly, render a
-`frames/*.json` frame with `renderFrame` from `opencode-drive/recording`, or
-decode/validate documents with `decodeReplay`/`decodeReplaySync` from
-`opencode-drive/replay`. Terminal `screenHash` is `sha256:` over styled spans
+To inspect a run, read `RunReport.replay` (a `.replay.zip` path) with
+`readReplay`/`readReplaySync` from `opencode-drive/replay` (path or
+`Uint8Array`): it returns the decoded `replay` plus `files`, `read`,
+`readText`, `readFrame`, and `readShot` by path inside the zip. Render a
+frame with `renderFrame` from `opencode-drive/recording`, or validate a
+parsed `replay.json` with `decodeReplay`/`decodeReplaySync`. Terminal `screenHash` is `sha256:` over styled spans
 after trailing blank cells are trimmed and volatile text is masked (spinner
 glyphs and the 8-cell activity bar, composer prompt suggestions, devtools
 runtime status, startup overlay, durations, clock times, ISO timestamps, and
