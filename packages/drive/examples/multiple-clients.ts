@@ -1,11 +1,13 @@
 import { Effect, Stream } from "effect"
 import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
+// Run with --export replay, --export video, or --export replay,video to keep
+// a replay or MP4 per host; without --export nothing is exported.
 export default OpenCodeDriver.use(
   {
     hosts: {
-      alice: tui({ open: "manual", recording: true }),
-      bob: tui({ open: "manual", recording: true }),
+      alice: tui({ open: "manual" }),
+      bob: tui({ open: "manual" }),
       llm: llm(),
     },
   },

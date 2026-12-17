@@ -16,7 +16,6 @@ import type {
   Json,
   Observation as ReplayObservation,
   Outcome,
-  Step,
 } from "./schema.js"
 import type { ReplayStoreError, StepPatch, Store } from "./store.js"
 
@@ -99,24 +98,21 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** Converts arbitrary values (including errors) into schema-valid JSON. */
 export function sanitizeJson(value: unknown, seen = new WeakSet<object>()): unknown {
   if (value === null || value === undefined) return value
-  const kind = typeof value
-  if (kind === "string" || kind === "boolean") return value
-  if (kind === "number") return Number.isFinite(value) ? value : String(value)
-  if (kind === "bigint") return (value as bigint).toString()
-  if (kind === "function" || kind === "symbol") return undefined
-  if (typeof value !== "object") return String(value)
+  if (typeof value === "string" || typeof value === "boolean") return value
+  if (typeof value === "number") return Number.isFinite(value) ? value : String(value)
+  if (typeof value === "bigint") return value.toString()
+  if (typeof value === "function" || typeof value === "symbol") return undefined
   if (seen.has(value)) return "[circular]"
   seen.add(value)
   if (value instanceof Uint8Array) return Array.from(value)
   if (value instanceof Date) return value.toISOString()
   if (value instanceof Error) {
     const record: Record<string, unknown> = {}
-    const source = value as unknown as Record<string, unknown>
-    for (const key of Object.keys(source)) {
-      const entry = sanitizeJson(source[key], seen)
+    for (const [key, raw] of Object.entries(value)) {
+      const entry = sanitizeJson(raw, seen)
       if (entry !== undefined) record[key] = entry
     }
-    const tag = (value as { readonly _tag?: unknown })._tag
+    const tag = Object.getOwnPropertyDescriptor(value, "_tag")?.value
     if (typeof tag === "string") record._tag = tag
     if (typeof value.name === "string" && value.name.length > 0) record.name = value.name
     if (typeof value.message === "string" && value.message.length > 0)
@@ -144,7 +140,8 @@ export function toJson(value: unknown): Json {
   if (value === undefined) return null
   const sanitized = sanitizeJson(value)
   if (sanitized === undefined) return null
-  return JSON.parse(JSON.stringify(sanitized)) as Json
+  const parsed: Json = JSON.parse(JSON.stringify(sanitized))
+  return parsed
 }
 
 function cleanAction(action: RecordedAction): Action {
@@ -177,13 +174,12 @@ const sameFailure = (left: unknown, right: unknown): boolean => {
     typeof left === "object" &&
     typeof right === "object"
   ) {
-    const leftRecord = left as Record<string, unknown>
-    const rightRecord = right as Record<string, unknown>
-    return (
-      typeof leftRecord._tag === "string" &&
-      leftRecord._tag === rightRecord._tag &&
-      leftRecord.message === rightRecord.message
-    )
+    const leftTag = "_tag" in left ? left._tag : undefined
+    const rightTag = "_tag" in right ? right._tag : undefined
+    if (typeof leftTag !== "string" || leftTag !== rightTag) return false
+    const leftMessage = "message" in left ? left.message : undefined
+    const rightMessage = "message" in right ? right.message : undefined
+    return leftMessage === rightMessage
   }
   return false
 }
@@ -206,6 +202,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   const pendingFrames = new Map<number, Map<string, Terminal.CapturedFrame>>()
   const stepFailures = new Map<number, unknown>()
   let bootObserve: Record<string, ReplayObservation> = {}
+  let bootFrames = new Map<string, Terminal.CapturedFrame>()
   let bootEvents: Event[] = []
   let bootMeta: Json | undefined
   let bootCaptured = false
@@ -263,7 +260,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     previous: Record<string, ReplayObservation> | undefined,
     next: Record<string, ReplayObservation>,
   ): Record<string, ReplayObservation> => {
-    const merged = { ...(previous ?? {}) }
+    const merged = { ...previous }
     for (const [hostId, observation] of Object.entries(next)) {
       merged[hostId] = observation
     }
@@ -274,7 +271,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     previous: Map<string, Terminal.CapturedFrame> | undefined,
     next: Map<string, Terminal.CapturedFrame>,
   ) => {
-    const merged = new Map(previous ?? [])
+    const merged = new Map(previous)
     for (const [hostId, frame] of next) merged.set(hostId, frame)
     return merged
   }
@@ -288,15 +285,15 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   }
 
   const flushPendingUnlocked = Effect.gen(function* () {
-    for (const [index, frames] of [...pendingFrames.entries()]) {
+    for (const [index, frames] of pendingFrames) {
       if (frames.size === 0) {
         pendingFrames.delete(index)
         continue
       }
-      const current = { ...(observations.get(index) ?? {}) }
+      const current = { ...observations.get(index) }
       for (const [hostId, frame] of frames) {
         const shot = yield* store.renderShot(frame)
-        current[hostId] = { ...(current[hostId] ?? {}), screenshot: shot }
+        current[hostId] = Object.assign({}, current[hostId], { screenshot: shot })
       }
       observations.set(index, current)
       yield* store.updateStep(index, { observe: current })
@@ -312,12 +309,29 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     })
   })
 
+  const renderBootShotsUnlocked = Effect.gen(function* () {
+    if (bootFrames.size === 0) return
+    let changed = false
+    for (const [hostId, frame] of bootFrames) {
+      const current = bootObserve[hostId]
+      if (current === undefined) continue
+      const shot = yield* store.renderShot(frame)
+      bootObserve = {
+        ...bootObserve,
+        [hostId]: Object.assign({}, current, { screenshot: shot }),
+      }
+      changed = true
+    }
+    if (changed) yield* writeBootUnlocked
+  })
+
   const ensureBootUnlocked = (force = false) =>
     Effect.gen(function* () {
       if (bootCaptured) return
       if (!bootReady && !force) return
-      const { observe } = yield* observeAllUnlocked(true)
+      const { observe, frames } = yield* observeAllUnlocked(true)
       bootObserve = observe
+      bootFrames = mergeFrames(bootFrames, frames)
       bootCaptured = true
       yield* writeBootUnlocked
     })
@@ -448,6 +462,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
                 if (replayError !== undefined) {
                   return yield* Effect.failCause(replayError)
                 }
+                return undefined
               }),
             ),
           )
@@ -499,6 +514,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
       readonly args?: unknown
       readonly status?: string
       readonly error?: unknown
+      readonly meta?: Record<string, unknown>
     },
   ) => {
     // Rule for a step that a wait settled while it was still in flight:
@@ -511,10 +527,10 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     return lock.withPermit(
       Effect.gen(function* () {
         const existing = actions.get(handle.index) ?? { host: "", op: "" }
-        const action =
+        const action: Action =
           update.args === undefined
             ? existing
-            : { ...existing, args: toJson(update.args) }
+            : { host: existing.host, op: existing.op, args: toJson(update.args) }
         let replayError: Cause.Cause<ReplayStoreError> | undefined
         const wasSettled = settledSteps.has(handle.index)
         const settledByWait = settledWaitSeq.get(handle.index)
@@ -537,6 +553,10 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
           }
         }
         let nextMeta: Json | undefined = metas.get(handle.index)
+        if (update.meta !== undefined) {
+          nextMeta = mergeMeta(nextMeta, update.meta)
+          metas.set(handle.index, nextMeta)
+        }
         if (update.status !== undefined) {
           nextMeta = mergeMeta(nextMeta, { status: update.status })
           metas.set(handle.index, nextMeta)
@@ -548,9 +568,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
           ...(update.error === undefined
             ? {}
             : { failures: [toJson(update.error)] }),
-          ...(update.status === undefined || nextMeta === undefined
-            ? {}
-            : { meta: nextMeta }),
+          ...(nextMeta === undefined ? {} : { meta: nextMeta }),
         }
         yield* store.updateStep(handle.index, patch)
         actions.set(handle.index, action)
@@ -563,6 +581,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         }
         if (replayError !== undefined)
           return yield* Effect.failCause(replayError)
+        return undefined
       }),
     )
   }
@@ -642,17 +661,19 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         }
         if (index === undefined) {
           if (!bootCaptured && bootReady) {
-            const { observe } = yield* observeAllUnlocked(true)
+            const { observe, frames } = yield* observeAllUnlocked(true)
             bootObserve = observe
+            bootFrames = mergeFrames(bootFrames, frames)
             bootCaptured = true
           } else if (bootCaptured) {
-            const { observe } = yield* observeAllUnlocked(true)
+            const { observe, frames } = yield* observeAllUnlocked(true)
             bootObserve = mergeObservations(bootObserve, observe)
+            bootFrames = mergeFrames(bootFrames, frames)
           }
-          const base = isRecord(bootMeta) ? { ...bootMeta } : {}
+          const base = isRecord(bootMeta) ? Object.assign({}, bootMeta) : {}
           const waits = Array.isArray(base.waits) ? [...base.waits] : []
           waits.push(description)
-          bootMeta = toJson({ ...base, waits })
+          bootMeta = toJson(Object.assign({}, base, { waits }))
           if (bootCaptured) yield* writeBootUnlocked
           return
         }
@@ -663,10 +684,10 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         const observe = mergeObservations(previousObserve, fresh)
         const frames = mergeFrames(previousFrames, freshFrames)
         const previous = metas.get(index)
-        const base = isRecord(previous) ? { ...previous } : {}
+        const base = isRecord(previous) ? Object.assign({}, previous) : {}
         const waits = Array.isArray(base.waits) ? [...base.waits] : []
         waits.push(description)
-        const nextMeta = toJson({ ...base, waits })
+        const nextMeta = toJson(Object.assign({}, base, { waits }))
         metas.set(index, nextMeta)
         observations.set(index, observe)
         const capturedAny = Object.keys(fresh).length > 0
@@ -726,6 +747,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         if (finalized !== undefined) return finalized
         yield* flushPendingUnlocked
         yield* ensureBootUnlocked(true)
+        yield* renderBootShotsUnlocked
         const status: "pass" | "fail" = input.status ?? "pass"
         const failedStep = input.failedStep ?? findFailedStep(input)
         const outcome: Outcome =

@@ -90,6 +90,7 @@ const hostContext = (
   compatibility: "preferred",
   llm: controller,
   recorder,
+  exports: [],
 })
 
 const peerRequest = {
@@ -133,6 +134,7 @@ describe("llm host", () => {
               ],
             },
             status: "completed",
+            meta: { requestId: "ex_mock" },
           },
         },
       ])
@@ -183,6 +185,7 @@ describe("llm host", () => {
             ],
           },
           status: "completed",
+          meta: { requestId: "ex_mock" },
         },
       })
     }),
@@ -246,6 +249,7 @@ describe("llm host", () => {
               ],
             },
             status: "completed",
+            meta: { requestId: "ex_mock" },
           },
         },
       ])
@@ -373,7 +377,11 @@ describe("llm host", () => {
       expect(rec.completed).toEqual([
         {
           index: 0,
-          update: { args: { call: "llm#1", outputs: [] }, status: "interrupted" },
+          update: {
+            args: { call: "llm#1", outputs: [] },
+            status: "interrupted",
+            meta: { requestId: "exchange-1" },
+          },
         },
       ])
     }),
@@ -441,6 +449,7 @@ describe("llm host", () => {
               outputs: [Llm.text("first", { delay: 0, chunkSize: 100 })],
             },
             status: "abandoned",
+            meta: { requestId: "exchange-1" },
           },
         },
       ])

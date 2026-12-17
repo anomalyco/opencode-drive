@@ -8,10 +8,6 @@ export function mediaDirectory() {
   )
 }
 
-export const runMediaDirectory = (artifacts: string, generation: number) =>
-  join(
-    mediaDirectory(),
-    basename(resolve(artifacts)),
-    `generation-${generation}`,
-  )
+export const runMediaDirectory = (artifacts: string) =>
+  join(mediaDirectory(), basename(resolve(artifacts)))
 

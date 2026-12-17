@@ -181,6 +181,26 @@ function claimCall(state: ToolState, callId: string, entry: unknown) {
 const metadata = new WeakMap<object, ToolMetadata>()
 const states = new WeakMap<ToolInstance, ToolState>()
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null
+
+const isControlledCall = (value: unknown): value is Tool.ControlledCall<any, any> =>
+  isObject(value) &&
+  typeof value.progress === "function" &&
+  typeof value.succeed === "function" &&
+  typeof value.fail === "function"
+
+const isInvocation = (value: unknown): value is Tool.Invocation =>
+  isObject(value) &&
+  typeof value.progress === "function" &&
+  typeof value.finish === "function" &&
+  typeof value.fail === "function"
+
+const applyValue = <A, E>(
+  fn: (arg: any) => Effect.Effect<A, E>,
+  value: unknown,
+): Effect.Effect<A, E> => fn(value)
+
 function effectiveName(spec: Tool.DynamicRegistration): string {
   return spec.options?.namespace === undefined
     ? spec.name
@@ -231,7 +251,7 @@ function runStaticHandle(
         hostId,
         "progress",
         { call: call.id, value },
-        call.progress(value as string),
+        call.progress(value),
       ).pipe(
         Effect.catchCause((cause) =>
           Effect.logDebug("static tool handle progress failed", cause),
@@ -437,7 +457,10 @@ function startDynamicHandle(
   )
 }
 
-function makeQueries(meta: ToolMetadata, state: ToolState): unknown {
+function makeQueries(
+  meta: ToolMetadata,
+  state: ToolState,
+): Record<string, unknown> {
   if (meta.mode === "static") {
     const controlled = state.controlled
     if (controlled === undefined) return {}
@@ -497,14 +520,13 @@ function makeQueries(meta: ToolMetadata, state: ToolState): unknown {
 }
 
 function makeAct(meta: ToolMetadata, state: ToolState) {
-  return (op: string, args: unknown): Effect.Effect<unknown, unknown> => {
+  return (op: string, args: unknown): Effect.Effect<void, unknown> => {
     const instance = state.instance
     const callId =
-      typeof args === "object" &&
-      args !== null &&
-      "call" in args &&
-      typeof (args as { readonly call: unknown }).call === "string"
-        ? (args as { readonly call: string }).call
+      typeof args === "object" && args !== null && "call" in args
+        ? typeof args.call === "string"
+          ? args.call
+          : undefined
         : undefined
     if (callId === undefined)
       return Effect.fail(
@@ -524,7 +546,10 @@ function makeAct(meta: ToolMetadata, state: ToolState) {
           message: `tool call "${callId}" is not claimed on host "${instance.hostId}"`,
         }),
       )
-    const track = <A, E>(effect: Effect.Effect<A, E>, terminal: (error: E) => boolean) =>
+    const track = <A, E>(
+      effect: Effect.Effect<A, E>,
+      terminal: (error: E) => boolean,
+    ): Effect.Effect<void, E> =>
       effect.pipe(
         Effect.tap(() =>
           op === "progress"
@@ -536,31 +561,54 @@ function makeAct(meta: ToolMetadata, state: ToolState) {
             ? Effect.sync(() => rememberTerminal(state, callId))
             : Effect.void,
         ),
+        Effect.asVoid,
       )
     if (meta.mode === "static") {
-      const call = claimed as Tool.ControlledCall<any, any>
+      if (!isControlledCall(claimed))
+        return Effect.fail(
+          new HostError({
+            host: instance.hostId,
+            reason: "not-open",
+            message: `tool call "${callId}" is not a static tool call`,
+          }),
+        )
+      const call = claimed
       const terminal = (error: Tool.ControlError) =>
         error.reason !== "not-controlled" && error.reason !== "already-claimed"
       switch (op) {
         case "progress":
           return track(
             call.progress(
-              (args as { readonly value: unknown }).value as string,
+              typeof args === "object" && args !== null && "value" in args
+                ? args.value
+                : undefined,
             ),
             terminal,
           )
         case "succeed":
           return track(
             call.succeed(
-              (args as { readonly result: unknown }).result,
+              typeof args === "object" && args !== null && "result" in args
+                ? args.result
+                : undefined,
             ),
             terminal,
           )
-        case "fail":
-          return track(
-            call.fail((args as { readonly error: string }).error),
-            terminal,
-          )
+        case "fail": {
+          const message =
+            typeof args === "object" && args !== null && "error" in args
+              ? args.error
+              : undefined
+          if (typeof message !== "string")
+            return Effect.fail(
+              new HostError({
+                host: instance.hostId,
+                reason: "unknown-op",
+                message: `tool op "fail" requires args { call: string, error: string }`,
+              }),
+            )
+          return track(call.fail(message), terminal)
+        }
         default:
           return Effect.fail(
             new HostError({
@@ -571,7 +619,15 @@ function makeAct(meta: ToolMetadata, state: ToolState) {
           )
       }
     }
-    const invocation = claimed as Tool.Invocation
+    if (!isInvocation(claimed))
+      return Effect.fail(
+        new HostError({
+          host: instance.hostId,
+          reason: "not-open",
+          message: `tool call "${callId}" is not a dynamic tool invocation`,
+        }),
+      )
+    const invocation = claimed
     const terminal = (error: Tool.LifecycleError) =>
       error.reason === "already-settled" ||
       error.reason === "cancelled" ||
@@ -580,23 +636,39 @@ function makeAct(meta: ToolMetadata, state: ToolState) {
     switch (op) {
       case "progress":
         return track(
-          invocation.progress(
-            (args as { readonly value: Tool.Progress }).value,
+          applyValue(
+            invocation.progress,
+            typeof args === "object" && args !== null && "value" in args
+              ? args.value
+              : undefined,
           ),
           terminal,
         )
       case "succeed":
         return track(
-          invocation.finish(
-            (args as { readonly result: Tool.Output }).result,
+          applyValue(
+            invocation.finish,
+            typeof args === "object" && args !== null && "result" in args
+              ? args.result
+              : undefined,
           ),
           terminal,
         )
-      case "fail":
-        return track(
-          invocation.fail((args as { readonly error: string }).error),
-          terminal,
-        )
+      case "fail": {
+        const message =
+          typeof args === "object" && args !== null && "error" in args
+            ? args.error
+            : undefined
+        if (typeof message !== "string")
+          return Effect.fail(
+            new HostError({
+              host: instance.hostId,
+              reason: "unknown-op",
+              message: `tool op "fail" requires args { call: string, error: string }`,
+            }),
+          )
+        return track(invocation.fail(message), terminal)
+      }
       default:
         return Effect.fail(
           new HostError({
@@ -693,56 +765,84 @@ export function tool<const Name extends Tool.Name>(
   name: Name,
   options?: StaticToolHostOptions<Name>,
 ): StaticToolHost<Name>
-export function tool<const Spec extends Tool.DynamicRegistration>(
-  spec: Spec,
+export function tool(
+  spec: Tool.DynamicRegistration,
   options?: DynamicToolHostOptions,
 ): DynamicToolHost
 export function tool(
   nameOrSpec: Tool.Name | Tool.DynamicRegistration,
   options: { readonly handle?: unknown } = {},
 ): StaticToolHost<Tool.Name> | DynamicToolHost {
+  const handle: any = Reflect.get(options, "handle")
   const meta: ToolMetadata =
     typeof nameOrSpec === "string"
       ? {
           mode: "static",
           name: nameOrSpec,
-          ...(options.handle === undefined
-            ? {}
-            : { handle: options.handle as Tool.Handler<any, any> }),
+          ...(handle === undefined ? {} : { handle }),
         }
       : {
           mode: "dynamic",
           spec: nameOrSpec,
           name: effectiveName(nameOrSpec),
-          ...(options.handle === undefined
-            ? {}
-            : { handle: options.handle as DynamicToolHandler }),
+          ...(handle === undefined ? {} : { handle }),
         }
-  const host = {
+  const unbound = () =>
+    Effect.die(new Error("tool host is not bound to a driver"))
+  const host: StaticToolHost<Tool.Name> | DynamicToolHost = {
     kind: "tool",
     open: "auto",
     lifecycle: false,
     meta: { tool: meta.name },
-    start: () =>
-      Effect.die(new Error("tool host is not bound to a driver")),
-    act: () =>
-      Effect.die(new Error("tool host is not bound to a driver")),
+    start: unbound,
+    act: unbound,
     stop: () => Effect.void,
-    queries: () => ({}),
-    helpers: () => ({}),
-  } as unknown as StaticToolHost<Tool.Name> | DynamicToolHost
+    queries: () => ({
+      calls: () => Effect.succeed([]),
+      take: unbound,
+    }),
+    helpers: () => ({
+      progress: unbound,
+      succeed: unbound,
+      fail: unbound,
+    }),
+  }
   metadata.set(host, meta)
   return host
 }
 
-export interface BoundToolHosts<E extends ReadonlyArray<HostEntry>> {
-  readonly entries: E
+type ToolReboundOps = {
+  readonly progress: {
+    readonly args: { readonly call: string; readonly value: unknown }
+    readonly reply: void
+  }
+  readonly succeed: {
+    readonly args: { readonly call: string; readonly result: unknown }
+    readonly reply: void
+  }
+  readonly fail: {
+    readonly args: { readonly call: string; readonly error: string }
+    readonly reply: void
+  }
+}
+
+type ToolReboundHost = Host<
+  ToolInstance,
+  ToolReboundOps,
+  Record<string, unknown>,
+  ToolHelpers<unknown, unknown, unknown>,
+  "auto",
+  unknown
+>
+
+export interface BoundToolHosts {
+  readonly entries: ReadonlyArray<HostEntry>
   readonly coordinator: ToolHostCoordinator
 }
 
-export const bindToolHosts = Effect.fn("ToolHosts.bind")(function* <
-  E extends ReadonlyArray<HostEntry>,
->(entries: E) {
+export const bindToolHosts = Effect.fn("ToolHosts.bind")(function* (
+  entries: ReadonlyArray<HostEntry>,
+) {
   const staticNames: Tool.Name[] = []
   const seenStatic = new Set<string>()
   const dynamicSpecs: Tool.DynamicRegistration[] = []
@@ -784,13 +884,15 @@ export const bindToolHosts = Effect.fn("ToolHosts.bind")(function* <
     attachDynamic: () =>
       Effect.gen(function* () {
         if (dynamicSpecs.length === 0 || attached) return
-        if (controls === undefined)
-          return yield* Effect.fail(
+        if (controls === undefined) {
+          yield* Effect.fail(
             driverError(
               "tools.attach",
               "dynamic tool controls are not bound",
             ),
           )
+          return
+        }
         attached = true
         yield* controls.attach({ tools: dynamicSpecs }).pipe(
           Effect.mapError((cause) => driverError("tools.attach", cause)),
@@ -803,7 +905,7 @@ export const bindToolHosts = Effect.fn("ToolHosts.bind")(function* <
         const calls = pending
           .map((entry) => `${entry.tool}:${entry.id}`)
           .join(", ")
-        return yield* Effect.fail(
+        yield* Effect.fail(
           driverError(
             "tools.settle",
             `${pending.length} static tool call(s) remain unsettled: ${calls}`,
@@ -815,7 +917,7 @@ export const bindToolHosts = Effect.fn("ToolHosts.bind")(function* <
   const mapped = entries.map(([hostId, host]) => {
     const meta = metadata.get(host)
     if (meta === undefined) return [hostId, host] as HostEntry
-    const rebound: Host<any, any, any, any, any, any> = {
+    const rebound: ToolReboundHost = {
       kind: "tool",
       open: "auto",
       lifecycle: false,
@@ -823,7 +925,7 @@ export const bindToolHosts = Effect.fn("ToolHosts.bind")(function* <
       start: (ctx) =>
         startTool(hostId, meta, ctx, controller, getControls),
       act: (instance, op, args) => {
-        const state = states.get(instance as ToolInstance)
+        const state = states.get(instance)
         if (state === undefined)
           return Effect.fail(
             new HostError({
@@ -832,27 +934,24 @@ export const bindToolHosts = Effect.fn("ToolHosts.bind")(function* <
               message: `host "${hostId}" is not open`,
             }),
           )
-        return makeAct(meta, state)(String(op), args)
+        return makeAct(meta, state)(op, args)
       },
       stop: () => Effect.void,
       queries: (instance) => {
-        const state = states.get(instance as ToolInstance)
+        const state = states.get(instance)
         if (state === undefined) return {}
-        return makeQueries(meta, state) as Record<string, unknown>
+        return makeQueries(meta, state)
       },
       helpers: (bound) => ({
-        progress: (call: string, value: unknown) =>
-          bound("progress" as never, { call, value } as never),
-        succeed: (call: string, result: unknown) =>
-          bound("succeed" as never, { call, result } as never),
-        fail: (call: string, error: string) =>
-          bound("fail" as never, { call, error } as never),
+        progress: (call, value) => bound("progress", { call, value }),
+        succeed: (call, result) => bound("succeed", { call, result }),
+        fail: (call, error) => bound("fail", { call, error }),
       }),
     }
     return [hostId, rebound] as HostEntry
   })
   return {
-    entries: mapped as unknown as E,
+    entries: mapped,
     coordinator,
-  } satisfies BoundToolHosts<E>
+  } satisfies BoundToolHosts
 })

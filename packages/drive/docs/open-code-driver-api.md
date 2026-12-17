@@ -7,11 +7,10 @@ This document is the reference for the released v3 API: script-only CLI, hosts,
 
 ## CLI
 
-The CLI has three commands. No live-instance commands, command flags, or run
-options exist.
+The CLI has three commands. No live-instance commands or command flags exist.
 
 ```sh
-opencode-drive run <script.ts>
+opencode-drive run <script.ts> [--export <list>]
 opencode-drive check <script.ts>
 opencode-drive script init <file.ts>
 ```
@@ -20,8 +19,22 @@ opencode-drive script init <file.ts>
   script contract (`Effect<unknown, unknown, never>`), bundles it (leaving
   `opencode-drive` and `effect` external), and executes the default export in
   an isolated Bun process with inherited stdio. It accepts exactly one module
-  path and rejects `--command.*`, other flags, and arguments after `--`. Exit
-  status is the script's status.
+  path and rejects `--command.*`, flags other than `--export`, and arguments
+  after `--`. Exit status is the script's status. `--export` is `run`'s only
+  flag: a comma-separated list of `replay`, `video`, or `replay,video`
+  (any order, duplicates ignored), or `none` for nothing; unknown values fail
+  with a clear error. No flag exports nothing: no replay archive and no MP4s.
+  There is no environment variable for exports. `run` prints exactly one
+  line per written export to stdout and nothing else on stdout:
+  `replay: <absolute path to .replay.zip>` and, per encoded MP4,
+  `recording: <absolute path to .mp4>`, even when settlement or startup
+  fails after the file was written. Effect logs, script output, child
+  processes, and errors go to stderr; programmatic `make`/`useReport` print
+  no export lines. The same archive and MP4 paths are on `RunReport.replay`
+  and `RunReport.recordings`. `SIGINT`/`SIGTERM` interrupt the program and run
+  Effect finalizers, stopping spawned OpenCode, TUI and Rune processes and
+  removing temp directories. Unexpected server, TUI and Rune exit errors include
+  the tail of that child's stderr log.
 - **`check`** type-checks a script without running it, using the launching
   installation's Drive API, Effect, Bun declarations, and `tsgo`. It does not
   modify the script's directory.
@@ -64,8 +77,8 @@ OpenCodeDriver.use<const HS extends Hosts, A, E, R, Net extends boolean = false>
 `OpenCodeDriver.use` owns the lifecycle: it prepares the isolated project,
 creates the instance, starts the `"server"` automatically, attaches dynamic
 tools, starts all `open: "auto"` hosts in declaration order, races the program
-against backend/host failure, validates settlement, stops hosts, finishes
-recordings, finalizes the replay, and releases the scope. A settlement failure
+against backend/host failure, validates settlement, stops hosts, exports
+selected recordings and replay, and releases the scope. A settlement failure
 fails the program; when both the program and settlement fail, both causes are
 preserved. Settlement failures include unanswered normal LLM requests, unsettled
 foreground static tool calls (detached background shells are excluded and
@@ -85,8 +98,14 @@ recording exports.
 | `network` | `boolean`. Routes launched TUIs through the chaos proxy and exposes `ctx.network` (typed only when `true`). |
 | `llm` | `{ requestTimeout?: number; settlementTimeout?: number }` defaults (both 30,000 ms); the `llm()` host's own options override these. |
 | `keepArtifacts` | Keeps the isolated artifact directory after the scope closes. Default `false` (removes it). |
-| `replay` | Default `true`: records `replay-v1` to the media directory and reports `RunReport.replay`. `false` opts out. |
 | `recorder` | Overrides the `StepRecorder`. Supplying one disables the default replay recorder. |
+
+There is no `replay` or per-host `recording` script option. Exports are
+CLI-only for scripts: `OpenCodeDriver.use(options, program)` takes no runner
+options and the CLI supplies `--export` to the runner. Programmatic
+`OpenCodeDriver.make` takes `export?: ReadonlyArray<"replay" | "video">` on
+its options object (default none), and `OpenCodeDriver.useReport` accepts the
+same runner options as an optional argument after `program`.
 
 Only one `llm()` host may be declared. Auto hosts start in declaration order
 after the server and dynamic tools are ready.
@@ -108,12 +127,16 @@ interface HostsContext<HS extends Hosts, Net extends boolean = false> {
 
 `Context<HS, Net>` is an exported alias for `HostsContext<HS, Net>`.
 
-`OpenCodeDriver.useReport(options, program)` has the same lifecycle and
-returns `{ value, report }` where `report` is a schema-decoded `RunReport`.
-`OpenCodeDriver.make(options)` requires `Scope.Scope` and returns
-`HostsDriver<HS, Net>` (`HostsContext<HS, Net> & { settle(): Effect<RunReport, HostsSettleError> }`);
-its effect fails with `HostsError`, and the program must call `settle()`
-before leaving its scope. `settle()` is terminal and idempotent.
+`OpenCodeDriver.useReport(options, program, runnerOptions?)` has the same
+lifecycle and returns `{ value, report }` where `report` is a schema-decoded
+`RunReport`. `OpenCodeDriver.make(options)` accepts
+`export?: ReadonlyArray<"replay" | "video">` and requires `Scope.Scope`; it
+returns `HostsDriver<HS, Net>`
+(`HostsContext<HS, Net> & { settle(): Effect<RunReport, HostsSettleError> }`),
+fails with `HostsError`, and the program must call `settle()` before leaving
+its scope. `settle()` is terminal and idempotent. The replay recorder only
+records when `"replay"` is in `export`; a custom `recorder` still overrides it.
+Videos record when `"video"` is in `export`.
 
 ### `RunReport`
 
@@ -129,8 +152,10 @@ const RunReport = Schema.Struct({
 
 `AbsolutePath` is a branded string validated as a fully rooted POSIX or Windows
 path without NUL bytes. `decodeAbsolutePath` and `decodeRunReport` validate
-unknown values. `recordings` includes recordings of hosts stopped mid-run.
-`replay` is the absolute path to `replay.json` when the default recorder ran.
+unknown values. `recordings` holds one MP4 per recorded TUI host (empty unless
+`video` is exported), including hosts stopped mid-run. `replay` is the
+absolute path to the `replay-<runId>.replay.zip` archive when replay was
+exported with the default recorder.
 
 ## Hosts
 
@@ -165,15 +190,14 @@ with `HostError { reason: "not-open" }`. A stopped manual host can be started
 again; auto hosts cannot be started by `env`. `HostContext` provides
 `hostId`, the shared `instance`, a per-host `directory` under
 `<artifacts>/hosts/<id>/`, compatibility policy, the LLM controller, the step
-recorder, and the optional `reportCompatibility`, `addRecording`, and
-`reportUnexpectedExit` hooks.
+recorder, the selected `exports`, and the optional `reportCompatibility`,
+`addRecording`, and `reportUnexpectedExit` hooks.
 
 ### `tui(options?)`
 
 ```ts
 interface TuiHostOptions {
   viewport?: { cols: number; rows: number }
-  recording?: boolean
   keypressOverlay?: boolean
   pointerOverlay?: boolean | PointerOverlayOptions
   open?: "auto" | "manual"
@@ -208,7 +232,10 @@ Numeric `focus`/`click` targets resolve with one `ui.state()` lookup and
 fail `UiWaitTimeoutError` if the element is absent; waiting belongs in queries.
 `Element` targets are sent using their `num` and geometry; `SemanticNode`
 clicks require the `ui.click.semantic` capability and include
-`{ id, instance?, element }`.
+`{ id, instance?, element }`. Replay steps keep the numeric `target` and add
+a `resolved` element identity (`{ id, role?, label? }`) from the state lookup
+and matching semantic node, so action keys stay stable when element numbers
+shift.
 
 Queries:
 
@@ -222,7 +249,7 @@ Queries:
 | `matches(text)` | `boolean` for current screen text. |
 | `capture()` | Raw terminal frame (`Terminal.CapturedFrame`). |
 | `screenshot(name?)` | Captures, renders a PNG into the media directory, returns its absolute path. |
-| `recording` | Only present in the type when `recording: true`: `Recording`. |
+| `recording` | Always present: `{ mark(label) }`. Without `--export video`, `mark` is a no-op. Scripts get no `path`, `timeline`, or `finish()`. |
 
 Successful `waitFor`, `getElement`, `getNode`, and `screenshot` call the
 recorder's `settled` hook. The wait-start cutoff is captured when the query
@@ -230,9 +257,10 @@ begins; on success, the recorder re-observes all live surface hosts, merges
 fresh observations over the selected step's previous ones with `settled: true`,
 and appends the wait description to `meta.waits`.
 
-`Recording` is `{ path, timeline, mark(label), finish() }`. `mark` appends a
-video footer annotation; `finish` exports the MP4 early (settlement also
-exports). `path` is the recording path, `timeline` the raw timeline path.
+`Recording` exposed to scripts is `{ mark(label) }`. With video exported,
+`mark` appends a video footer annotation and settlement exports the MP4.
+Without video, `mark` is a no-op. Scripts have no `path`, `timeline`, or
+`finish()`; read exported paths from `RunReport.recordings` or the CLI stdout.
 
 ### `gui(options?)`
 
@@ -337,8 +365,9 @@ is `StaticToolResult<Name>`. For dynamic tools, `value` is `Tool.Progress`
 (JSON metadata record) and `result` is `Tool.Output`
 (`{ structured, content }`), sent as the provider-backed `finish`. Only
 claimed calls can emit progress/succeed/fail; each call settles once. A late or
-already-settled call fails with `Tool.ControlError` (static) or
-`Tool.LifecycleError` (dynamic); an unclaimed/unknown call fails with
+already-settled call fails with `ToolControlError` (static, also typed as
+`Tool.ControlError`) or `ToolLifecycleError` (dynamic, also typed as
+`Tool.LifecycleError`); an unclaimed/unknown call fails with
 `HostError { reason: "not-open" }`.
 
 Queries:
@@ -496,30 +525,38 @@ Legacy `tui.jsonc` is not written.
 
 ## Recording
 
-Terminal recording is configured per `tui` host:
+Videos are a CLI-only export choice: `opencode-drive run ./drive.ts --export video`
+(programmatically `export: ["video"]`) records every `tui()` host that can
+record and exports one MP4 per host as `<media>/recording-<hostId>.mp4`;
+when the same host records again (for example after an `env` stop and start),
+the suffix increments to `recording-<hostId>-2.mp4`, and so on. `gui()`/`Rune`
+hosts do not record.
+`tui()` stages how the video looks:
 
 ```ts
 tui({
   viewport: { cols: 118, rows: 34 },
-  recording: true,
   keypressOverlay: true,
   pointerOverlay: { leadMs: 180, lingerMs: 700, motionMs: 500, curve: 0.06 },
 })
 ```
 
-- `recording` enables the terminal timeline and MP4 export at settlement.
-- `keypressOverlay` requires `recording`; it renders recent semantic
-  `press`, `enter`, and `arrow` inputs as pills in screenshots and exported
-  videos (batched `type` text is omitted).
-- `pointerOverlay` requires `recording` and a pointer-capable endpoint
-  (`ui.recording.pointer`). `true` uses the defaults above. It animates real
-  mouse positions from `*.pointers.jsonl` with a critically damped Motion spring
+- There is no per-host `recording` option. `keypressOverlay` works in
+  screenshots and exported videos regardless of `--export`; `pointerOverlay`
+  applies only when video is exported and is ignored otherwise.
+- `keypressOverlay` renders recent semantic `press`, `enter`, and `arrow`
+  inputs as pills in screenshots and exported videos (batched `type` text is
+  omitted).
+- `pointerOverlay` animates real mouse positions in exported videos when video
+  is exported and the endpoint is pointer-capable (`ui.recording.pointer`).
+  `true` uses the defaults above. It uses a critically damped Motion spring
   along a bounded arc (capped at 24px; `curve: 0` is straight; held drags are
   straight), arriving exactly at input time. It never sends input or delays
   scripts. Keep the pointer sidecar with the timeline.
 - `recording.mark(label)` appends a labelled instant; the exported video burns
   a footer with the current segment label bottom-left and timecode/branding
-  bottom-right. An empty label clears it. `recording.finish()` exports early.
+  bottom-right. An empty label clears it. Only `mark` is exposed to scripts;
+  video export happens at settlement.
 - `RunReport.recordings` contains every exported MP4, including stopped hosts.
 
 `exportRecording(timelinePath, outputPath, options?)` from
@@ -560,7 +597,7 @@ type Replay = {
   format: "replay-v1"
   id: string
   source: {
-    tool: "drive" | "tear"
+    tool: string // open producer identifier, e.g. "drive" | "tear"
     version: string
     script?: string; test?: string; seed?: string; token?: string
     schedule?: string; bug?: string; extra?: Json
@@ -586,29 +623,56 @@ type Event = { host: string; name: string; tNs?: string; data?: Json }
 
 Schema/type exports: `Json`, `Surface`, `Host`, `Source`, `Action`,
 `Round`, `StepAction`, `ObservationMore`, `Observation`, `Event`, `Boot`,
-`Step`, `Outcome`, `Replay`. Decode/encode helpers: `decodeReplay`,
-`encodeReplay`, `decodeReplaySync`, `encodeReplaySync`. Store/recorder:
-`ReplayStore` (namespace with `make`), `ReplayStoreError`, types
-`ReplayStoreService` and `StepPatch`; `ReplayRecorder` (namespace with
-`make`), `exitFailure`, `sanitizeJson`, `toJson`, types `FinalizeInput` and
-`ReplayRecorderOptions`. Hashing: `screenHash`, `imageHash`,
-`maskScreenText`, `sha256Hex`.
+`Step`, `Outcome`, `Replay`, and `TerminalFrame` (plus
+`TerminalColor`/`TerminalSpan`/`TerminalLine`/`TerminalImage`) for
+`opencode-terminal-frame-v1` documents under `frames/`. Decode/encode helpers:
+`decodeReplay`, `encodeReplay`, `decodeReplaySync`, `encodeReplaySync`,
+`decodeTerminalFrameSync`, `encodeTerminalFrameSync`. Hashing (synchronous,
+browser-safe, no `node:crypto`): `screenHash`, `imageHash`, `maskScreenText`.
 
-To consume a replay, read the absolute path from `RunReport.replay` (or
-`<media>/replay/replay.json`) with `decodeReplay`/`decodeReplaySync`; every
-observation's `frame`/`screenshot` path is relative to the replay directory.
+`opencode-drive/replay` is browser-safe and only reads archive bytes:
+`readReplay(bytes)` (Effect), `readReplaySync(bytes)`, `decodeReplayArchive`
+(alias), `encodeReplayArchive`, `replayArchiveName`, `ReplayArchiveError`,
+type `ReplayArchive`, and `ReplayStoreError`.
+`opencode-drive/replay/node` adds Node-only pieces: path-reading
+`readReplay(pathOrBytes)`/`readReplaySync`/`decodeReplayArchive`,
+`ReplayStore` (namespace with `make`), types `ReplayStoreService` and
+`StepPatch`, `ReplayRecorder` (namespace with `make`), and types
+`FinalizeInput` and `ReplayRecorderOptions`; it also re-exports the schemas,
+hashes, and archive byte helpers.
+
+To consume a replay, read the absolute path from `RunReport.replay` (or read
+the `.replay.zip` bytes) with `readReplay`/`readReplaySync` from
+`opencode-drive/replay/node`, or pass bytes to `opencode-drive/replay`; it
+returns `{ replay, files, path?, read(path), readText(path), readFrame(path),
+readShot(path) }`, where every observation's `frame`/`screenshot` path is
+relative to the archive root. Reading parses the zip central directory, so only
+`replay.json` is inflated eagerly, stored entries are zero-copy views, and
+frames inflate on demand; `readFrame` only accepts `frames/` entries and
+validates them as `TerminalFrame`. `decodeReplay` and `decodeReplaySync`
+validate a parsed `replay.json` object. `Source.tool` is an open string.
 Drive sets `id` to the run artifact directory name and `source` to
-`{ tool: "drive", version }`.
+`{ tool: "drive", version }`, plus `script` (the resolved script path) when
+started with `opencode-drive run`. When replay is exported,
+`tuiConfig.animations` defaults to `false` unless the script sets it
+explicitly.
 
-Files live under `<media>/replay/` where `<media>` is
-`<tmp>/opencode-drive/output/<run-id>/generation-0` unless
-`OPENCODE_DRIVE_MEDIA_DIR` is set:
+A replay is one zip archive, `<media>/replay-<runId>.replay.zip`, where
+`<media>` is `<tmp>/opencode-drive/output/<run-id>` unless
+`OPENCODE_DRIVE_MEDIA_DIR` is set. A zip central directory lets the viewer
+read `replay.json` and individual screenshots without extracting everything,
+works in browsers, and PNGs are already compressed; Drive stores non-JSON
+entries with zip method STORE and DEFLATE-compresses JSON (`replay.json`,
+`frames/*.json`). The archive is written atomically at settlement (also on
+failure after recording began) by streaming staged entries into the zip one at
+a time, with a per-store namespaced staging folder that is removed afterwards.
+Paths inside the zip are exactly the replay-v1 paths:
 
 ```text
-<media>/replay/
-  replay.json
-  frames/<sha256>.json   # { format: "opencode-terminal-frame-v1", ...frame }
-  shots/<sha256>.<ext>   # rendered PNGs (or image-host captures)
+<media>/replay-<runId>.replay.zip
+  replay.json            # DEFLATE
+  frames/<sha256>.json   # { format: "opencode-terminal-frame-v1", ...frame } (DEFLATE)
+  shots/<sha256>.<ext>   # rendered PNGs (STORE)
 ```
 
 Producer behavior with the default recorder:
@@ -617,18 +681,19 @@ Producer behavior with the default recorder:
   captured after all auto hosts register. Manual hosts register on `env`
   `start` and unregister on `env` `stop`; every host id that appeared is listed
   in `hosts`. Each host record has `id`, `kind`, `surface?`, and host-specific
-  `meta` (TUI viewport and recording flags, GUI viewport/scale/theme, tool name).
+  `meta` (TUI viewport and overlay flags, GUI viewport/scale/theme, tool name).
   Boot observations are recorded with `settled: true`; terminal hosts carry
-  `frame` and `screenHash` (no `screenshot` PNG is rendered for boot), while
-  image hosts carry `screenshot`, `screenHash`, and `snapshot` when available.
+  `frame`, `screenHash`, and a rendered `screenshot` PNG, while image hosts
+  carry `screenshot`, `screenHash`, and `snapshot` when available.
 - **Foreground steps**: one per `act`. The step slot records
   `{ host, op, args }` (omitting `args` when absent) and `tStartNs` before the
   act runs, so steps stay in start order even if the act triggers background
-  steps; after the act it records monotonic nanosecond `tEndNs` since run start,
-  `failures` if the act fails, and `events` emitted during the act. Then it
-  observes every live surface host with `settled: false`, writes terminal
-  frames to `frames/`, and defers PNG rendering until the step's final
-  observation is known.
+  steps; numeric `focus`/`click` args include the resolved element identity
+  alongside the numeric index; after the act it records monotonic nanosecond
+  `tEndNs` since run start, `failures` if the act fails, and `events` emitted
+  during the act. Then it observes every live surface host with
+  `settled: false`, writes terminal frames to `frames/`, and defers PNG
+  rendering until the step's final observation is known.
 - **Settling**: a query captures its wait-start cutoff when the wait begins.
   `settled(description)` re-observes all live surface hosts, merges the fresh
   observations over the selected step's previous ones (fresh ones carry
@@ -642,12 +707,12 @@ Producer behavior with the default recorder:
   after the wait began are never settled by it. Before the first step,
   descriptions go to `boot.meta.waits` and boot is re-observed.
 - **Background steps**: `reserve(action)` appends a step with no observations
-  and a start time; `complete(handle, { args?, status?, error? })` fills the
-  action args (for example LLM outputs), status meta, observations, end time,
-  and `failures` when `error` is set. LLM `respond` steps are reserved when an
-  answer starts and completed with outputs/status
-  `completed | interrupted | abandoned`. Tool handle callbacks reserve/complete
-  `progress`/`succeed`/`fail` steps.
+  and a start time; `complete(handle, { args?, status?, error?, meta? })` fills
+  the action args (for example LLM outputs), status/meta, observations, end
+  time, and `failures` when `error` is set. LLM `respond` steps are reserved
+  when an answer starts and completed with outputs, `meta.status`
+  (`completed | interrupted | abandoned`), and `meta.requestId`. Tool handle
+  callbacks reserve/complete `progress`/`succeed`/`fail` steps.
 - **Events**: title requests record
   `{ host: <llm host id>, name: "title", data: { requestId, title } }`. Events
   emitted during a foreground act attach to that step; otherwise they attach to
@@ -666,7 +731,7 @@ Producer behavior with the default recorder:
   (text, RGB fg/bg, attributes), trailing blank cells trimmed, after masking:
   spinner glyphs (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏▪▫⋯`), the 8-cell `[■⬝]` activity bar followed by
   `" esc interrupt"` at line start (style normalized), composer suggestions after
-  `Ask anything… "` and `Run a command… "` (bounded, uniform style), the devtools
+  `Ask anything… "` and `Run a command… "` (complete quoted suggestions mask across styled spans; truncated hints stay bounded to the starting style), the devtools
   `Server … ○/⦿/● UI` status item, startup overlay lines
   (`Finishing startup…`/`Loading plugins…`), ISO timestamps, compound
   (`1m 2s`) and simple (`12ms`, `3s`, `1m`) durations, clock times,
@@ -681,18 +746,18 @@ Producer behavior with the default recorder:
   differing hosts named; streaming pacing is dropped from the semantic action
   key.
 
-Opt out with `replay: false` (or by supplying a custom `recorder`);
-`RunReport.replay` is then unset and no replay directory is written.
+Write a replay with `--export replay` (or `--export replay,video`, or
+programmatically `export: ["replay"]`); without it, or when supplying a custom
+`recorder`, `RunReport.replay` is unset and no replay archive is written.
 
 ## Errors
 
 Concrete tagged errors are exported as named exports of `opencode-drive` and
-members of its `Errors` namespace (except `RpcClientError`, which is only in
-`Errors`, and `Tool.*`, which are exported by the `Tool` namespace;
-`ReplayStoreError` is also exported from `opencode-drive/replay`). The
-`OpenCodeDriver` namespace re-exports the driver, host, UI, LLM, and
-simulation errors, covering every error below except `FileSystemError`,
-`ReplayStoreError`, `RpcClientError`, and the `Tool.*` errors:
+members of its `Errors` namespace (`ReplayStoreError` and
+`ReplayArchiveError` are also exported from `opencode-drive/replay`). The
+`OpenCodeDriver` namespace re-exports every error below. Error tags use the
+class name without a prefix; the tool errors are also available on the `Tool`
+namespace as `Tool.Failure`, `Tool.ControlError`, and `Tool.LifecycleError`.
 
 - `HostError` — `host`, `reason`, `message`.
 - `OpenCodeDriverError` — `operation`, `message` (driver/CLI/recording/network
@@ -709,12 +774,15 @@ simulation errors, covering every error below except `FileSystemError`,
   `SimulationConnectionError` — protocol/connection errors.
 - `LlmCallError`, `LlmControllerError`, `LlmModeError`, `LlmSettlementError`
   — LLM host errors; `LlmModeError` covers invalid mode mixing/settling.
-- `Tool.Failure`, `Tool.ControlError`, `Tool.LifecycleError` — tool callback
-  failure and static/dynamic control errors.
+- `ToolFailure`, `ToolControlError`, `ToolLifecycleError` — tool callback
+  failure and static/dynamic control errors; aliased as `Tool.Failure`,
+  `Tool.ControlError`, and `Tool.LifecycleError`.
 - `FileSystemError` — invalid project writes.
 - `ReplayStoreError` — replay storage/finalization failures; also exported
-  from `opencode-drive/replay` alongside the replay schemas and store.
-- `RpcClientError` — the `effect/rpc` client error, re-exported from `Errors`.
+  from `opencode-drive/replay` and `opencode-drive/replay/node`.
+- `ReplayArchiveError` — reading or validating a `.replay.zip` archive;
+  also exported from `opencode-drive/replay`, `Errors`, and the root entry.
+- `RpcClientError` — the `effect/rpc` client error.
 
 `decodeAbsolutePath` and `decodeRunReport` are schema decoding helpers for
 report/path values.
@@ -724,16 +792,18 @@ report/path values.
 - `opencode-drive`: namespaces `OpenCodeDriver`, `Llm`, `Effect`, `Tool`,
   `Errors`; host builders `tui`, `gui`, `llm`, `tool`; `noopRecorder`;
   `HostError`; protocol namespaces `Frontend`, `Image`, `Terminal`; the named
-  error classes (all `Errors` members except `RpcClientError`; tool errors stay
-  on `Tool`); and the host/option/report type exports.
+  error classes (all `Errors` members); and the host/option/report type exports.
 - `opencode-drive/driver`: named host builders `gui`, `llm`, `tool`, `tui`,
-  the driver/UI/LLM/simulation/host error classes, `RunReport`/path helpers,
-  and option, context, and report types.
+  every error class in `Errors`, `RunReport`/path helpers, and option,
+  context, and report types.
 - `opencode-drive/llm`: pure LLM output schemas and constructors.
 - `opencode-drive/recording`: timeline decode, marks, keypresses, pointers,
   rendering, clips/annotations, `replayRecording`, `encodeFrames`, `joinFrames`,
   and `exportRecording`.
-- `opencode-drive/replay`: `replay-v1` schemas, hashing, store, and recorder.
+- `opencode-drive/replay`: browser-safe `replay-v1` schemas (including
+  `TerminalFrame`), decoding, hashing, and lazy zip byte reader/writer.
+- `opencode-drive/replay/node`: Node-only path archive reader, `ReplayStore`,
+  `ReplayRecorder`, and PNG rendering.
 - `opencode-drive/client`: canonical simulation protocol schemas re-exported
   from the protocol copy, `SimulationProtocol`, and the legacy default port
   constants `defaultPort` (40900) and `defaultBackendPort` (40950).

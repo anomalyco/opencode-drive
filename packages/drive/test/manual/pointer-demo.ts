@@ -2,19 +2,18 @@ import { Effect } from "effect"
 import { OpenCodeDriver, Terminal, tui } from "opencode-drive"
 
 // OPENCODE_DEV=/path/to/opencode OPENCODE_DRIVE_MEDIA_DIR=$PWD/.drive-output \
-//   bun run drive run test/manual/pointer-demo.ts
+//   bun run drive run test/manual/pointer-demo.ts --export video
 // Real production devtools controls; no simulated model calls or visual hover substitutes.
 export default OpenCodeDriver.use({
   opencode: { dev: process.env.OPENCODE_DEV, compatibility: "required" },
   hosts: {
-    tui: tui({ recording: true, pointerOverlay: true, viewport: { cols: 100, rows: 30 } }),
+    tui: tui({ pointerOverlay: true, viewport: { cols: 100, rows: 30 } }),
   },
   tuiConfig: { theme: { name: "opencode", mode: "dark" } },
   keepArtifacts: true,
 }, ({ hosts, artifacts }) => Effect.gen(function* () {
   console.log("artifacts:", artifacts)
   const recording = hosts.tui.recording
-  if (!recording) return yield* Effect.fail(new Error("recording required"))
   yield* hosts.tui.waitFor("Simulated Model")
   yield* hosts.tui.mouse({ action: "move", x: 80, y: 14 })
   yield* recording.mark("Target-relative click opens the production Theme panel")
@@ -67,7 +66,6 @@ export default OpenCodeDriver.use({
   yield* hosts.tui.mouse({ action: "up", x: 19, y: 23 })
   yield* hosts.tui.waitFor("Switch to light")
   yield* Effect.sleep(1_400)
-  console.log("video:", yield* recording.finish())
 }))
 
 function locate(frame: Terminal.CapturedFrame, text: string) {

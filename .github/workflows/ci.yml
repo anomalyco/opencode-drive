@@ -23,3 +23,5 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run check
       - run: bun run test
+      - run: bun run scripts/verify-pack.ts
+        working-directory: packages/drive

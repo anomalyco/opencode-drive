@@ -1,13 +1,16 @@
-import { mkdir, rename, rm, writeFile } from "node:fs/promises"
+import { closeSync, openSync, writeSync } from "node:fs"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import * as Effect from "effect/Effect"
-import * as Schema from "effect/Schema"
 import * as Semaphore from "effect/Semaphore"
+import { Zip, ZipDeflate, ZipPassThrough } from "fflate"
 import type { Terminal } from "../client/protocol.js"
 import type { CapturedFrame as RecordedCapturedFrame } from "../recording/types.js"
+import { replayArchiveName, replayIdSafe } from "./archive.js"
 import { sha256Hex } from "./hash.js"
 import {
   encodeReplay,
+  ReplayStoreError,
   type Boot,
   type Host,
   type Outcome,
@@ -16,13 +19,7 @@ import {
   type Step,
 } from "./schema.js"
 
-export class ReplayStoreError extends Schema.TaggedError<ReplayStoreError>()(
-  "ReplayStoreError",
-  {
-    operation: Schema.String,
-    message: Schema.String,
-  },
-) {}
+export { ReplayStoreError }
 
 const error = (operation: string, cause: unknown) =>
   cause instanceof ReplayStoreError
@@ -46,6 +43,60 @@ async function atomicWrite(file: string, contents: string | Uint8Array) {
     await rename(temporary, file)
   } finally {
     await rm(temporary, { force: true })
+  }
+}
+
+type ZipEntry =
+  | { readonly path: string; readonly bytes: Uint8Array }
+  | { readonly path: string; readonly file: string }
+
+/**
+ * Streams zip entries one at a time into an open file description using
+ * fflate's synchronous Zip writer. JSON entries are DEFLATE-compressed and
+ * binary entries (PNGs) are passed through uncompressed, matching
+ * `encodeReplayArchive`.
+ */
+function writeReplayZip(file: string, entries: ReadonlyArray<ZipEntry>): Promise<void> {
+  const handle = openSync(file, "w")
+  let failure: unknown
+  try {
+    const zip = new Zip((cause, chunk) => {
+      if (cause) {
+        failure ??= cause
+        return
+      }
+      if (failure !== undefined || chunk.length === 0) return
+      try {
+        writeSync(handle, chunk)
+      } catch (error) {
+        failure = error
+      }
+    })
+    return (async () => {
+      const chunkSize = 64 * 1024
+      for (const entry of entries) {
+        if (failure !== undefined) throw failure
+        const stream = entry.path.endsWith(".json")
+          ? new ZipDeflate(entry.path, { level: 6 })
+          : new ZipPassThrough(entry.path)
+        zip.add(stream)
+        const bytes = "bytes" in entry ? entry.bytes : new Uint8Array(await readFile(entry.file))
+        if (bytes.length === 0) {
+          stream.push(bytes, true)
+        } else {
+          for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+            const end = Math.min(offset + chunkSize, bytes.length)
+            stream.push(bytes.subarray(offset, end), end === bytes.length)
+            if (failure !== undefined) throw failure
+          }
+        }
+      }
+      zip.end()
+      if (failure !== undefined) throw failure
+    })().finally(() => closeSync(handle))
+  } catch (cause) {
+    closeSync(handle)
+    return Promise.reject(cause)
   }
 }
 
@@ -79,6 +130,7 @@ function stripUndefined(value: unknown): unknown {
 }
 
 export interface Store {
+  /** The run media directory containing the replay archive. */
   readonly directory: string
   /** Writes a terminal frame JSON to `frames/<sha>.json` and returns the relative path. */
   writeFrame(frame: Terminal.CapturedFrame): Effect.Effect<string, ReplayStoreError>
@@ -94,7 +146,10 @@ export interface Store {
   setOutcome(outcome: Outcome): Effect.Effect<void>
   /** Registers a host, replacing an existing host with the same id. */
   upsertHost(host: Host): Effect.Effect<void>
-  /** Atomically writes `replay.json` and returns its absolute path. */
+  /**
+   * Atomically writes the `replay-<id>.replay.zip` archive into the run media
+   * directory, removes the loose staging folder, and returns the archive path.
+   */
   finalize(): Effect.Effect<string, ReplayStoreError>
 }
 
@@ -103,12 +158,17 @@ export const make = Effect.fn("ReplayStore.make")(function* (
   options: Options,
 ) {
   const root = resolve(directory)
-  yield* attempt("replay.init", () => mkdir(root, { recursive: true }))
+  const id = options.id
+  const archiveName = replayArchiveName(id)
+  const staging = join(
+    root,
+    `.replay-${replayIdSafe(id)}-${process.pid}-${crypto.randomUUID()}.staging`,
+  )
+  yield* attempt("replay.init", () => mkdir(staging, { recursive: true }))
   const lock = yield* Semaphore.make(1)
   const written = new Set<string>()
   const hosts: Host[] = options.hosts.map((host) => stripUndefined(host))
   const source = options.source
-  const id = options.id
   let boot: Boot = { observe: {} }
   const steps: Step[] = []
   let outcome: Outcome = { status: "pass" }
@@ -116,7 +176,7 @@ export const make = Effect.fn("ReplayStore.make")(function* (
   const writeOnce = (relative: string, contents: string | Uint8Array) =>
     Effect.gen(function* () {
       if (written.has(relative)) return
-      const file = join(root, relative)
+      const file = join(staging, relative)
       yield* attempt("replay.write", async () => {
         await mkdir(dirname(file), { recursive: true })
         if (await Bun.file(file).exists()) return
@@ -250,8 +310,26 @@ export const make = Effect.fn("ReplayStore.make")(function* (
           Effect.mapError((cause) => error("replay.finalize", cause)),
         )
         const json = `${JSON.stringify(encoded, undefined, 2)}\n`
-        const file = resolve(root, "replay.json")
-        yield* attempt("replay.finalize", () => atomicWrite(file, json))
+        const entries: ZipEntry[] = [
+          { path: "replay.json", bytes: new TextEncoder().encode(json) },
+          ...[...written].sort().map((relative) => ({
+            path: relative,
+            file: join(staging, relative),
+          })),
+        ].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
+        const file = join(root, archiveName)
+        yield* attempt("replay.finalize", async () => {
+          const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+          try {
+            await writeReplayZip(temporary, entries)
+            await rename(temporary, file)
+          } finally {
+            await rm(temporary, { force: true })
+          }
+        })
+        yield* attempt("replay.cleanup", () =>
+          rm(staging, { recursive: true, force: true }),
+        )
         return file
       }),
     )

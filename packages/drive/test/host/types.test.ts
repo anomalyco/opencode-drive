@@ -10,6 +10,7 @@ import type {
   HostNetwork,
   HostsContext,
   LlmError,
+  OpenCodeDriverError,
   TuiError,
   TuiHost,
 } from "../../src/index.js"
@@ -43,7 +44,7 @@ const manualService: Host<unknown, NoOps, NoQueries, NoHelpers, "manual"> = {
 
 const hosts = {
   alice: tui(),
-  bob: tui({ open: "manual", recording: true }),
+  bob: tui({ open: "manual" }),
   service,
   manualService,
 }
@@ -61,14 +62,47 @@ declare const element: Frontend.Element
 declare const semanticNode: Frontend.SemanticNode
 
 describe("hosts core types", () => {
-  it("keeps literal open and typed recording queries", () => {
+  it("keeps literal open and always-available recording marks", () => {
     expectTypeOf(tui()["open"]).toEqualTypeOf<"auto">()
     expectTypeOf(tui({ open: "manual" })["open"]).toEqualTypeOf<"manual">()
-    expectTypeOf(tui({ recording: true })).toExtend<TuiHost<{ readonly recording: true }>>()
+    expectTypeOf(tui({ keypressOverlay: true })).toExtend<TuiHost<{ readonly keypressOverlay: true }>>()
     expectTypeOf<"recording" extends keyof Ctx["hosts"]["bob"] ? true : false>().toEqualTypeOf<true>()
-    expectTypeOf<"recording" extends keyof Ctx["hosts"]["alice"] ? true : false>().toEqualTypeOf<false>()
-    expectTypeOf<Ctx["hosts"]["bob"]["recording"]["path"]>().toEqualTypeOf<string>()
-    expectTypeOf<Ctx["hosts"]["bob"]["recording"]["timeline"]>().toEqualTypeOf<string>()
+    expectTypeOf<"recording" extends keyof Ctx["hosts"]["alice"] ? true : false>().toEqualTypeOf<true>()
+    expectTypeOf<keyof Ctx["hosts"]["bob"]["recording"]>().toEqualTypeOf<"mark">()
+    expectTypeOf<ReturnType<Ctx["hosts"]["bob"]["recording"]["mark"]>>().toEqualTypeOf<
+      Effect.Effect<void, OpenCodeDriverError>
+    >()
+  })
+
+  it("rejects removed script-level replay and recording options", () => {
+    const rejectsTuiRecording = () => {
+      // @ts-expect-error recording was removed from tui() options
+      return tui({ recording: true })
+    }
+    const rejectsGuiRecording = () => {
+      // @ts-expect-error recording was removed from gui() options
+      return gui({ recording: true })
+    }
+    const rejectsReplay = () => {
+      // @ts-expect-error replay was removed from driver options
+      return OpenCodeDriver.use({ hosts, replay: false }, () => Effect.void)
+    }
+    const rejectsUseExport = () => {
+      // @ts-expect-error export is a runner option, not a script option
+      return OpenCodeDriver.use({ hosts, export: ["video"] }, () => Effect.void)
+    }
+    const rejectsUseRunnerOptions = () => {
+      // @ts-expect-error exports come only from the CLI runner
+      return OpenCodeDriver.use({ hosts }, () => Effect.void, { export: ["video"] })
+    }
+    const acceptsMakeExport = () =>
+      OpenCodeDriver.make({ hosts, export: ["replay", "video"] })
+    void rejectsTuiRecording
+    void rejectsGuiRecording
+    void rejectsReplay
+    void rejectsUseExport
+    void rejectsUseRunnerOptions
+    void acceptsMakeExport
   })
 
   it("types the llm host respond args and queries", () => {
@@ -209,8 +243,7 @@ describe("hosts core types", () => {
       ctx.hosts.alice.focus(semanticNode)
       // @ts-expect-error wrong click argument
       ctx.hosts.alice.click("1")
-      // @ts-expect-error manual host cannot be queried as recording
-      ctx.hosts.alice.recording
+      ctx.hosts.alice.recording.mark("label")
       ctx.act({ host: "env", op: "start", args: { host: "bob" } })
       ctx.act({ host: "env", op: "start", args: { host: "server" } })
       ctx.act({ host: "env", op: "stop", args: { host: "alice" } })

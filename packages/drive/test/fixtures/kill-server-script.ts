@@ -13,8 +13,8 @@ export default OpenCodeDriver.use(
   {
     keepArtifacts: true,
     hosts: {
-      alice: tui({ open: "manual", recording: true }),
-      bob: tui({ open: "manual", recording: true }),
+      alice: tui({ open: "manual" }),
+      bob: tui({ open: "manual" }),
       llm: llm(),
       lookup: tool(lookupSpec),
     },
@@ -63,10 +63,7 @@ export default OpenCodeDriver.use(
         return yield* Effect.fail(new Error("the server was not relaunched"))
       yield* settleLookup
 
-      const recording = hosts.alice.recording
-      if (recording === undefined)
-        return yield* Effect.fail(new Error("alice recording was not configured"))
-      const aliceRecording = yield* recording.finish()
+      yield* hosts.alice.recording.mark("before stop")
       yield* act({ host: "env", op: "stop", args: { host: "alice" } })
       yield* act({ host: "env", op: "start", args: { host: "alice" } })
       yield* act({ host: "env", op: "stop", args: { host: "alice" } })
@@ -75,7 +72,7 @@ export default OpenCodeDriver.use(
       yield* Effect.tryPromise(() =>
         Bun.write(
           `${artifacts}/kill-server-result.json`,
-          JSON.stringify({ firstServer, secondServer, aliceRecording, lookupCalls }),
+          JSON.stringify({ firstServer, secondServer, lookupCalls }),
         ),
       )
     }),

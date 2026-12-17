@@ -9,8 +9,8 @@ import type {
   Observation,
   RecordedAction,
   StepRecorder,
-  TuiInstance,
 } from "../../src/index.js"
+import type { TuiInstance } from "../../src/host/tui.js"
 import type { Terminal } from "../../src/client/protocol.js"
 
 const fakeOpenCode = [
@@ -164,7 +164,7 @@ describe("hosts core runtime", () => {
           hosts: {
             alice: tui({ viewport: { cols: 80, rows: 24 } }),
             bob: tui({ open: "manual" }),
-            recording: tui({ open: "manual", recording: true }),
+            recording: tui({ open: "manual" }),
             llm: llm(),
           },
           recorder: rec.recorder,
@@ -175,12 +175,37 @@ describe("hosts core runtime", () => {
             yield* ctx.hosts.llm.serve((_request, index) =>
               Stream.make(Llm.text(`ok ${index}`, { delay: 0, chunkSize: 100 })),
             )
-            const unopenedRecording = yield* ctx.hosts.recording.recording
-              .finish()
+            const closedRecording = ctx.hosts.recording.recording
+            expect(typeof closedRecording.mark).toBe("function")
+            expect("path" in closedRecording).toBe(false)
+            expect("timeline" in closedRecording).toBe(false)
+            expect("finish" in closedRecording).toBe(false)
+            expect(
+              (closedRecording as unknown as { readonly path?: unknown }).path,
+            ).toBeUndefined()
+            const unopenedRecording = yield* closedRecording
+              .mark("unopened")
               .pipe(Effect.flip)
             expect(unopenedRecording).toMatchObject({
               _tag: "HostError",
               host: "recording",
+              reason: "not-open",
+            })
+            // Queries resolve the current instance when run, not when built.
+            const bobStateBeforeStart = ctx.hosts.bob.state()
+            const bobMarkBeforeStart = ctx.hosts.bob.recording.mark("before start")
+            expect(
+              yield* bobStateBeforeStart.pipe(Effect.flip),
+            ).toMatchObject({
+              _tag: "HostError",
+              host: "bob",
+              reason: "not-open",
+            })
+            expect(
+              yield* bobMarkBeforeStart.pipe(Effect.flip),
+            ).toMatchObject({
+              _tag: "HostError",
+              host: "bob",
               reason: "not-open",
             })
             const bobQuery = yield* ctx.hosts.bob.state().pipe(Effect.flip)
@@ -204,9 +229,10 @@ describe("hosts core runtime", () => {
             const aliceFrame = yield* ctx.hosts.alice.capture()
             expect(frameText(aliceFrame)).toContain("hello alice")
             expect(frameText(aliceFrame)).toContain("alice")
-            expect(
-              (ctx.hosts.alice as unknown as { recording?: unknown }).recording,
-            ).toBeUndefined()
+            expect("path" in ctx.hosts.alice.recording).toBe(false)
+            expect("timeline" in ctx.hosts.alice.recording).toBe(false)
+            expect("finish" in ctx.hosts.alice.recording).toBe(false)
+            yield* ctx.hosts.alice.recording.mark("ignored without video")
 
             yield* ctx.act({ host: "env", op: "start", args: { host: "bob" } })
             const already = yield* ctx.act({
@@ -222,6 +248,9 @@ describe("hosts core runtime", () => {
             const bobFrame = yield* ctx.hosts.bob.capture()
             expect(frameText(bobFrame)).toContain("bob")
             expect(frameText(bobFrame)).not.toContain("hello alice")
+            expect((yield* bobStateBeforeStart).focused.editor).toBe(true)
+            yield* bobMarkBeforeStart
+            const bobStateWhileOpen = ctx.hosts.bob.state()
 
             yield* ctx.hosts.bob.submit("hello bob")
             yield* ctx.hosts.bob.waitFor("hello bob")
@@ -262,6 +291,13 @@ describe("hosts core runtime", () => {
 
             yield* ctx.act({ host: "env", op: "stop", args: { host: "bob" } })
             expect(
+              yield* bobStateWhileOpen.pipe(Effect.flip),
+            ).toMatchObject({
+              _tag: "HostError",
+              host: "bob",
+              reason: "not-open",
+            })
+            expect(
               yield* ctx.hosts.bob.submit("stopped").pipe(Effect.flip),
             ).toMatchObject({
               _tag: "HostError",
@@ -288,6 +324,7 @@ describe("hosts core runtime", () => {
             })
 
             yield* ctx.act({ host: "env", op: "start", args: { host: "bob" } })
+            expect((yield* bobStateWhileOpen).focused.editor).toBe(true)
             yield* ctx.hosts.bob.submit("after restart")
             yield* ctx.hosts.bob.waitFor("after restart")
             expect(frameText(yield* ctx.hosts.bob.capture())).toContain("after restart")
@@ -378,17 +415,53 @@ describe("hosts core runtime", () => {
         rec.registrations.find((entry) => entry.hostId === "alice")?.host.meta,
       ).toMatchObject({
         viewport: { cols: 80, rows: 24 },
-        recording: false,
         keypressOverlay: false,
         pointerOverlay: false,
       })
       expect(
         rec.registrations.find((entry) => entry.hostId === "bob")?.host.meta,
       ).toEqual({
-        recording: false,
         keypressOverlay: false,
         pointerOverlay: false,
       })
+    }),
+  )
+
+  it.live("shows keypress overlays in screenshots without video export", () =>
+    Effect.gen(function* () {
+      let artifacts = ""
+      let screenshot = ""
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(async () => {
+          if (artifacts !== "") await rm(artifacts, { recursive: true, force: true })
+          if (screenshot !== "") await rm(screenshot, { force: true })
+        }),
+      )
+      yield* OpenCodeDriver.useReport(
+        {
+          keepArtifacts: true,
+          hosts: {
+            alice: tui({ keypressOverlay: true }),
+          },
+          opencode: { command: quietFakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            artifacts = ctx.artifacts
+            yield* ctx.hosts.alice.press("escape")
+            screenshot = yield* ctx.hosts.alice.screenshot("overlay")
+            expect(screenshot.endsWith("overlay.png")).toBe(true)
+            const bytes = yield* Effect.promise(() => readFile(screenshot))
+            expect(bytes.length).toBeGreaterThan(0)
+            const keypresses = yield* Effect.promise(() =>
+              readFile(
+                resolve(artifacts, "hosts", "alice", "input.keypresses.jsonl"),
+                "utf8",
+              ),
+            )
+            expect(keypresses).toContain('"label":"Esc"')
+          }),
+      )
     }),
   )
 
@@ -431,8 +504,8 @@ describe("hosts core runtime", () => {
             yield* ctx.act({ host: "env", op: "heal" })
 
             yield* ctx.act({ host: "env", op: "stop", args: { host: "probe" } })
-            const stoppedQuery = yield* ctx.hosts.probe.recording
-              .finish()
+            const stoppedQuery = yield* ctx.hosts.probe
+              .value()
               .pipe(Effect.flip)
             expect(stoppedQuery).toMatchObject({
               _tag: "HostError",
@@ -502,6 +575,74 @@ describe("hosts core runtime", () => {
       expect(failure.message).toContain(
         'OpenCode TUI "alice" exited with status 1',
       )
+    }),
+  )
+
+  it.live("includes the TUI stderr tail in an unexpected host TUI exit error", () =>
+    Effect.gen(function* () {
+      const failure = yield* OpenCodeDriver.use(
+        {
+          hosts: { alice: tui() },
+          opencode: {
+            command: [
+              ...quietFakeOpenCode,
+              "write-stdio",
+              "crash",
+              "exit-on-trigger",
+            ],
+          },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            yield* Effect.promise(() =>
+              Bun.write(`${ctx.artifacts}/exit-trigger`, ""),
+            )
+            return yield* Effect.never
+          }),
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: 10_000,
+          orElse: () => Effect.die(new Error("host TUI exit was not reported")),
+        }),
+        Effect.flip,
+      )
+
+      expect(failure).toMatchObject({
+        _tag: "OpenCodeDriverError",
+        operation: "tui.exit",
+      })
+      expect(failure.message).toContain(
+        'OpenCode TUI "alice" exited with status 1',
+      )
+      expect(failure.message).toContain("fake opencode client stderr")
+    }),
+  )
+
+  it.live("includes server stderr when the server exits before it is ready", () =>
+    Effect.gen(function* () {
+      const failure = yield* OpenCodeDriver.use(
+        {
+          hosts: {},
+          opencode: {
+            command: [
+              process.execPath,
+              "-e",
+              "console.error('server start stderr'); process.exit(1)",
+            ],
+          },
+        },
+        () => Effect.void,
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: 10_000,
+          orElse: () => Effect.die(new Error("server startup failure was not reported")),
+        }),
+        Effect.flip,
+      )
+
+      expect(failure).toMatchObject({ _tag: "OpenCodeDriverError" })
+      expect(failure.message).toContain("OpenCode exited with status 1")
+      expect(failure.message).toContain("server start stderr")
     }),
   )
 

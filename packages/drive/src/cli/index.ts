@@ -2,9 +2,11 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Effect } from "effect"
-import { Argument, Command } from "effect/cli"
+import { Argument, Command, Flag } from "effect/cli"
+import * as Option from "effect/Option"
 import packageJson from "../../package.json" with { type: "json" }
 import { check } from "./check.js"
+import { parseExportList } from "./export.js"
 import { runProgram } from "./run.js"
 import { initScript } from "./script-init.js"
 import { logError } from "../log.js"
@@ -47,17 +49,38 @@ const scriptCommand = Command.make("script").pipe(
 
 const runCommand = Command.make(
   "run",
-  { module: Argument.String("module") },
-  (config) => executeEffect(runProgram(config.module)),
+  {
+    module: Argument.String("script"),
+    export: Flag.optional(Flag.String("export")),
+  },
+  (config) =>
+    executeEffect(
+      Effect.try({
+        try: () =>
+          Option.isNone(config.export)
+            ? ([] as const)
+            : parseExportList(config.export.value),
+        catch: (cause) => cause,
+      }).pipe(
+        Effect.flatMap((exports) =>
+          runProgram(config.module, { export: exports }),
+        ),
+      ),
+    ),
 ).pipe(
   Command.withDescription("Type-check and run an OpenCode Drive script"),
   Command.withExamples([
     {
       command: "opencode-drive run ./drive.ts",
-      description: "Run a script",
+      description: "Run a script without exporting anything",
+    },
+    {
+      command: "opencode-drive run ./drive.ts --export replay,video",
+      description: "Run a script and export its replay and terminal videos",
     },
   ]),
 )
+
 
 const root = Command.make("opencode-drive").pipe(
   Command.withDescription("Drive real and simulated OpenCode instances"),

@@ -8,7 +8,7 @@ import { Llm, OpenCodeDriver, llm, tui, type JsonValue } from "../../../src/inde
 // as running because its child is running.
 //
 //   OPENCODE_DRIVE_MEDIA_DIR="$PWD/.drive-output" \
-//     bun run --cwd packages/drive drive run test/manual/tui-regressions/reconnect-child-family.ts
+//     bun run --cwd packages/drive drive run test/manual/tui-regressions/reconnect-child-family.ts --export video
 //
 // OPENCODE_DRIVE_LABEL prefixes the recording annotation, for example BEFORE or AFTER.
 
@@ -22,7 +22,7 @@ export default OpenCodeDriver.use(
     project: { git: true, files: { "README.md": "# Reconnect fixture\n" } },
     config: { autoupdate: false, username: "Drive" },
     hosts: {
-      tui: tui({ viewport: { cols: 100, rows: 24 }, recording: true }),
+      tui: tui({ viewport: { cols: 100, rows: 24 } }),
       llm: llm({ settlementTimeout: 60_000 }),
     },
   },
@@ -31,7 +31,6 @@ export default OpenCodeDriver.use(
       const ui = hosts.tui
       const recording = hosts.tui.recording
       const llm = hosts.llm
-      if (!recording) return yield* Effect.fail(new Error("recording is not enabled"))
       const gate = yield* Deferred.make<void>()
       yield* llm.serve((request) => {
         const body = JSON.stringify(request.body)
@@ -133,9 +132,8 @@ export default OpenCodeDriver.use(
       yield* recording.mark("")
 
       yield* Deferred.succeed(gate, undefined)
-      // Export before asserting so a failing (pre-fix) run still produces its recording.
-      const video = yield* recording.finish()
-      console.log(JSON.stringify({ child: child.id, rootRowRunning: running, video }))
+      // Settlement exports the recording even when this assertion fails.
+      console.log(JSON.stringify({ child: child.id, rootRowRunning: running }))
       assert(running, "root row must show the running background child after reconnect")
     }),
 )

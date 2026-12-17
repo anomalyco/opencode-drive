@@ -3,8 +3,8 @@
 This guide describes the v3 architecture behind the public API in
 [OpenCode Driver API](./open-code-driver-api.md). Drive is script-only: one
 default-exported `OpenCodeDriver.use` program owns one isolated OpenCode
-instance, drives declared hosts through one `act` dispatcher, and records
-`replay-v1` steps by default.
+instance, drives declared hosts through one `act` dispatcher, and exports
+nothing unless `run` is given `--export replay`, `--export video`, or both.
 
 ## Domain model
 
@@ -33,7 +33,7 @@ Run scope
   Environment
     reserved "env" host: start/stop/restart clients and "server", network/cut/heal
   StepRecorder
-    default ReplayRecorder over ReplayStore (replay-v1), disabled by replay: false or a custom recorder
+    default ReplayRecorder over ReplayStore (replay-v1) when "replay" is exported, or a custom recorder override
   HostsContext
     act, hosts, opencode, environment, directory, artifacts, fs, network?
 ```
@@ -42,8 +42,8 @@ The names distinguish client kinds:
 
 - **`tui()`** is an OpenCode frontend process with a terminal surface. Its
   queries expose `capture()`, `screenshot()`, `state()`, `snapshot()`,
-  `matches()`, `getElement()`, `getNode()`, `waitFor()`, and (when
-  `recording: true`) `recording`.
+  `matches()`, `getElement()`, `getNode()`, `waitFor()`, and the always-present
+  `recording` query (a no-op for `mark` when video is not exported).
 - **`gui()`** is the Rune desktop app over the canonical image surface. It has
   the same UI actions and queries minus `capture`, plus `captureImage()`.
 - **`llm()`** is a service host for the simulated model provider. It has one
@@ -131,9 +131,11 @@ dispatcher. Parameterless ops take no `args` field.
    write normalized JSON, and optionally commit the Git baseline.
 3. Create the `OpenCodeInstance` (isolation env, manifest directory, optional
    chaos proxy, free ports) and prepared driver (server not started yet).
-4. Create the step recorder. With no custom `recorder` and `replay !== false`,
-   create the default `ReplayRecorder` over `ReplayStore` at
-   `<media>/replay`. Add scope finalizers so replay finalizes on failure.
+4. Create the step recorder. With no custom `recorder` and `"replay"`
+   exported, create the default `ReplayRecorder` over `ReplayStore` in the
+   run media directory (namespaced `<media>/.replay-<id>-<pid>-<uuid>.staging`
+   directory, streamed into one `replay-<runId>.replay.zip` at finalize). Add
+   scope finalizers so replay finalizes on failure.
 5. Bind tool controls, start the server generation (attaching LLM/tool service
    bindings), attach dynamic tool specs, then start every `open: "auto"` host
    in declaration order.
@@ -172,8 +174,8 @@ program catches it. `UiWaitTimeoutError` stays catchable.
 `tui()` starts a headless frontend through the simulation connector with an
 explicit server connection. It negotiates protocol compatibility, waits for
 the composer before the program starts, reports its compatibility to the run
-report, optionally starts a terminal recording, and observes unexpected process
-exit. Its `observe` captures the raw terminal frame. `waitFor`, `getElement`,
+report, starts a terminal recording when `"video"` is exported, and observes
+unexpected process exit. Its `observe` captures the raw terminal frame. `waitFor`, `getElement`,
 `getNode`, and `screenshot` capture a settle cutoff when the query begins and
 call the recorder's `settled` hook only on success; queries are not actions.
 
@@ -243,30 +245,53 @@ All `tool()` hosts coordinate through one pre-project `ToolController` and one
 `packages/drive/src/replay/` contains:
 
 - `schema.ts`: Effect Schemas and types for `replay-v1` (`Replay`, `Host`,
-  `Source`, `Action`, `Round`, `StepAction`, `Observation`, `Event`,
-  `Boot`, `Step`, `Outcome`, plus `Json`/`Surface`) with sync and async
+  `Source` with open-string `tool`, `Action`, `Round`, `StepAction`,
+  `Observation`, `Event`, `Boot`, `Step`, `Outcome`, plus `Json`/`Surface`)
+  and `TerminalFrame` (`opencode-terminal-frame-v1`) with sync and async
   `decodeReplay`/`encodeReplay` helpers.
 - `hash.ts`: `maskScreenText`, `screenHash` (styled spans + masking of
   spinners, durations, clocks, timestamps, ids, composer suggestions, and
-  devtools/startup chrome), `imageHash`, `sha256Hex`.
-- `store.ts`: `ReplayStore.make(dir, options)` (id, source, hosts) —
-  content-addressed `frames/<sha>.json` and `shots/<sha>.<ext>`, serialized
-  writes behind a `Semaphore(1)`, `writeFrame`/`writeShot`/`renderShot`,
+  devtools/startup chrome), `imageHash`, and a browser-safe pure-JS
+  `sha256Hex` (no `node:crypto`).
+- `archive.ts`: browser-safe zip helpers — `encodeReplayArchive` (JSON
+  DEFLATE, PNG/other STORE), central-directory indexing in
+  `openReplayArchive` so only `replay.json` inflates eagerly (stored entries
+  are zero-copy views, frames inflate on demand), `readReplay`/`readReplaySync`
+  for `Uint8Array` bytes (validating `frames/` entries against
+  `TerminalFrame`), and `ReplayArchiveError`.
+- `index.ts`: the browser-safe `opencode-drive/replay` entry (schemas,
+  decoding, hashing, byte archive reader/writer).
+- `node.ts`: the Node-only `opencode-drive/replay/node` entry — path-reading
+  `readReplay`/`readReplaySync`/`decodeReplayArchive` plus `ReplayStore`
+  and `ReplayRecorder`.
+- `store.ts`: `ReplayStore.make(mediaDir, options)` (id, source, hosts) —
+  content-addressed `frames/<sha>.json` and `shots/<sha>.<ext>` staged in a
+  per-store namespaced `<mediaDir>/.replay-<id>-<pid>-<uuid>.staging/`,
+  serialized writes behind a `Semaphore(1)`,
+  `writeFrame`/`writeShot`/`renderShot`,
   `appendStep`/`updateStep`/`upsertHost`/`setBoot`/`setOutcome`, and
-  atomic `finalize()` returning `replay.json`.
+  atomic `finalize()` streaming entries through fflate `Zip` to
+  `replay-<id>.replay.zip`, removing the staging folder, and returning the
+  archive path.
 - `recorder.ts`: `ReplayRecorder` implements `StepRecorder`: registration and
   boot, foreground `step` reserving its store slot before applying the action,
   background `reserve`/`complete`, `settled` (wait cutoff captured when the
   wait begins) re-observing and recording wait descriptions under
   `meta.waits`, events, and finalize with outcome/failed-step attribution.
 
-The default recorder writes to `<media>/replay`, where `<media>` is the
-instance media directory (`<media-root>/<run-id>/generation-N`, defaulting to
+The default recorder targets the run media directory `<media>`
+(`<media-root>/<run-id>`, defaulting to
 `<system tmp>/opencode-drive/output` and overridable with
-`OPENCODE_DRIVE_MEDIA_DIR`). `finalize()` writes `replay.json` there and
-`RunReport.replay` carries the absolute path. `replay: false` (or supplying a
-custom `recorder`) disables the default replay recorder. Keep `frames/` and
-`shots/` next to `replay.json` when copying a replay.
+`OPENCODE_DRIVE_MEDIA_DIR`). `finalize()` atomically writes
+`<media>/replay-<runId>.replay.zip` (JSON DEFLATE, PNG STORE; paths inside
+unchanged: `replay.json`, `frames/`, `shots/`), removes the
+namespaced `<media>/.replay-<id>-<pid>-<uuid>.staging/` folder, and `run` prints
+`replay: <absolute path>` to stdout. `RunReport.replay` carries the archive
+path. Without `"replay"` export (or with a custom `recorder`) the default
+replay recorder does not run; `--export video` alone writes no replay archive.
+The single archive makes a replay easy to copy and lets a viewer read
+`replay.json` or individual screenshots through the zip central directory
+without extracting everything.
 
 Boot observations are captured after auto hosts start with `settled: true`;
 terminal boot entries store `frame` and `screenHash` without rendering a
@@ -282,7 +307,8 @@ store writes serialize through their locks while LLM streams stay unserialized
 on the foreground act lock.
 
 The replay tree viewer is a separate consumer of the format (not part of this
-package): it reads `replay.json` documents and builds a tree in memory keyed
+package): it reads replay archives (via `readReplay`) or `replay.json`
+documents and builds a tree in memory keyed
 by parent, semantic action, and combined host state hashes, so repeated runs
 share prefixes and differing screens after the same action become badged
 sibling nodes. Drive only writes the format; the tree is derived from it.
@@ -353,7 +379,10 @@ dependent at the directory level.
 - `opencode-drive/driver`: driver namespace and types.
 - `opencode-drive/llm`: pure LLM output schemas and constructors.
 - `opencode-drive/recording`: timeline/annotation/pointer/export utilities.
-- `opencode-drive/replay`: `replay-v1` schemas, hashing, store, recorder.
+- `opencode-drive/replay`: browser-safe `replay-v1` schemas
+  (`TerminalFrame` included), hashing, and lazy zip byte reader/writer.
+- `opencode-drive/replay/node`: Node-only path reader, store, recorder, and
+  PNG rendering.
 - `opencode-drive/client`: canonical simulation protocol schemas.
 - `opencode-drive/frame`: terminal frame utilities.
 

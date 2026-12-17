@@ -117,79 +117,81 @@ function exitStatus(cause: unknown): number {
     : 1
 }
 
-export function gui<const O extends GuiHostOptions = {}>(
-  options?: O,
-): GuiHost<O> {
-  function act<K extends keyof GuiOps & string>(
+function runeExitDetail(cause: unknown): string | undefined {
+  const status = exitStatus(cause)
+  const message = messageOf(cause)
+  const marker = `exited with status ${status}\n\n`
+  const index = message.indexOf(marker)
+  const detail = (index === -1 ? message : message.slice(index + marker.length)).trim()
+  return detail === "" ? undefined : detail
+}
+
+export function gui(
+  options: GuiHostOptions & { readonly open: "manual" },
+): GuiHost<{ readonly open: "manual" }>
+export function gui(options?: GuiHostOptions): GuiHost
+export function gui(
+  options?: GuiHostOptions,
+): GuiHost<{ readonly open: "manual" }> | GuiHost {
+  const handlers: {
+    [K in keyof GuiOps]: (
+      i: GuiInstance,
+      args: GuiOps[K]["args"],
+    ) => Effect.Effect<void, GuiError>
+  } = {
+    type: (i, args) => i.ui.type(args.text).pipe(Effect.asVoid),
+    press: (i, args) => i.ui.press(args.key, args.modifiers).pipe(Effect.asVoid),
+    enter: (i) => i.ui.enter().pipe(Effect.asVoid),
+    arrow: (i, args) => i.ui.arrow(args.direction).pipe(Effect.asVoid),
+    focus: (i, args) => {
+      const target = args.target
+      return (typeof target === "number"
+        ? resolveElement(i, "focus", target)
+        : Effect.succeed(target)
+      ).pipe(
+        Effect.flatMap((element) => i.ui.focus(element)),
+        Effect.asVoid,
+      )
+    },
+    click: (i, args) => {
+      const target = args.target
+      const resolved: Effect.Effect<
+        Frontend.Element | Frontend.SemanticNode,
+        OpenCodeUi.OperationError | OpenCodeUi.UiWaitTimeoutError
+      > =
+        typeof target === "number"
+          ? resolveElement(i, "click", target)
+          : Effect.succeed(target)
+      return resolved.pipe(
+        Effect.flatMap((element) => i.ui.click(element, args.position)),
+        Effect.asVoid,
+      )
+    },
+    mouse: (i, args) => i.ui.mouse(args).pipe(Effect.asVoid),
+    resize: (i, args) => i.ui.resize(args).pipe(Effect.asVoid),
+    submit: (i, args) => i.ui.submit(args.text).pipe(Effect.asVoid),
+  }
+
+  function act<K extends keyof GuiOps>(
     i: GuiInstance,
     op: K,
     args: GuiOps[K]["args"],
   ): Effect.Effect<void, GuiError> {
-    switch (op) {
-      case "type":
-        return i.ui
-          .type((args as GuiOps["type"]["args"]).text)
-          .pipe(Effect.asVoid)
-      case "press": {
-        const pressArgs = args as GuiOps["press"]["args"]
-        return i.ui
-          .press(pressArgs.key, pressArgs.modifiers)
-          .pipe(Effect.asVoid)
-      }
-      case "enter":
-        return i.ui.enter().pipe(Effect.asVoid)
-      case "arrow":
-        return i.ui
-          .arrow((args as GuiOps["arrow"]["args"]).direction)
-          .pipe(Effect.asVoid)
-      case "focus": {
-        const target = (args as GuiOps["focus"]["args"]).target
-        return (typeof target === "number"
-          ? resolveElement(i, "focus", target)
-          : Effect.succeed(target)
-        ).pipe(
-          Effect.flatMap((element) => i.ui.focus(element)),
-          Effect.asVoid,
-        )
-      }
-      case "click": {
-        const clickArgs = args as GuiOps["click"]["args"]
-        const target = clickArgs.target
-        const resolved: Effect.Effect<
-          Frontend.Element | Frontend.SemanticNode,
-          OpenCodeUi.OperationError | OpenCodeUi.UiWaitTimeoutError
-        > =
-          typeof target === "number"
-            ? resolveElement(i, "click", target)
-            : Effect.succeed(target)
-        return resolved.pipe(
-          Effect.flatMap((element) => i.ui.click(element, clickArgs.position)),
-          Effect.asVoid,
-        )
-      }
-      case "mouse":
-        return i.ui.mouse(args as Frontend.MouseParams).pipe(Effect.asVoid)
-      case "resize":
-        return i.ui.resize(args as Frontend.ResizeParams).pipe(Effect.asVoid)
-      case "submit":
-        return i.ui
-          .submit((args as GuiOps["submit"]["args"]).text)
-          .pipe(Effect.asVoid)
-      default:
-        return Effect.fail(
-          new HostError({
-            host: i.hostId,
-            reason: "unknown-op",
-            message: `host "${i.hostId}" does not support op "${String(op)}"`,
-          }),
-        )
-    }
+    const handler = handlers[op]
+    if (handler === undefined)
+      return Effect.fail(
+        new HostError({
+          host: i.hostId,
+          reason: "unknown-op",
+          message: `host "${i.hostId}" does not support op "${op}"`,
+        }),
+      )
+    return handler(i, args)
   }
 
-  return {
+  const base: Omit<GuiHost, "open"> = {
     kind: "opencode-desktop",
     surface: "image",
-    open: (options?.open === "manual" ? "manual" : "auto") as OpenOf<O>,
     lifecycle: true,
     meta: {
       viewport: options?.viewport ?? DEFAULT_VIEWPORT,
@@ -233,14 +235,17 @@ export function gui<const O extends GuiHostOptions = {}>(
         yield* launched.failure.pipe(
           Effect.catch((cause) =>
             Ref.get(stopping).pipe(
-              Effect.flatMap((stopping) =>
-                stopping
-                  ? Effect.void
-                  : (ctx.reportUnexpectedExit?.(
-                      ctx.hostId,
-                      exitStatus(cause),
-                    ) ?? Effect.void),
-              ),
+              Effect.flatMap((stopping) => {
+                if (stopping || ctx.reportUnexpectedExit === undefined)
+                  return Effect.void
+                const detail = runeExitDetail(cause)
+                return ctx.reportUnexpectedExit({
+                  hostId: ctx.hostId,
+                  kindLabel: "Rune desktop",
+                  status: exitStatus(cause),
+                  ...(detail === undefined ? {} : { detail }),
+                })
+              }),
             ),
           ),
           Effect.catchCause(() => Effect.void),
@@ -326,5 +331,7 @@ export function gui<const O extends GuiHostOptions = {}>(
       mouse: (params) => bound("mouse", params),
       resize: (size) => bound("resize", size),
     }),
-  } satisfies GuiHost<O>
+  }
+  if (options?.open === "manual") return { ...base, open: "manual" }
+  return { ...base, open: "auto" }
 }

@@ -1,5 +1,5 @@
 import { readFile, readdir, rm, stat } from "node:fs/promises"
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { expect, it } from "@effect/vitest"
 import { Cause, Effect, Exit } from "effect"
 import { Llm, OpenCodeDriver, llm, tool, tui } from "../../src/index.js"
@@ -11,7 +11,7 @@ const fakeOpenCode = [
 
 it.live("runs and settles a complete scoped driver", () =>
   Effect.gen(function* () {
-    const result = yield* OpenCodeDriver.use(
+    const result = yield* OpenCodeDriver.useReport(
       {
         keepArtifacts: true,
         project: {
@@ -38,7 +38,6 @@ it.live("runs and settles a complete scoped driver", () =>
           }),
         hosts: {
           tui: tui({
-            recording: true,
             viewport: { cols: 96, rows: 32 },
           }),
           secondary: tui({ open: "manual" }),
@@ -60,34 +59,34 @@ it.live("runs and settles a complete scoped driver", () =>
           yield* act({ host: "env", op: "start", args: { host: "secondary" } })
           yield* hosts.secondary.submit("hello from secondary")
           yield* hosts.secondary.waitFor("hello from secondary")
-          return {
-            artifacts,
-            recording: hosts.tui.recording?.path,
-          }
+          return artifacts
         }),
+      { export: ["video"] },
     )
+    const artifacts = result.value
+    const recording = result.report.recordings[0]
 
     yield* Effect.addFinalizer(() =>
       Effect.tryPromise({
         try: async () => {
-          await rm(result.artifacts, { recursive: true, force: true })
-          if (result.recording !== undefined)
-            await rm(result.recording, { force: true })
+          await rm(artifacts, { recursive: true, force: true })
+          if (recording !== undefined)
+            await rm(recording, { force: true })
         },
         catch: () => undefined,
       }).pipe(Effect.ignore),
     )
 
-    expect(result.recording).toBeDefined()
+    expect(recording).toBeDefined()
     expect(
       yield* Effect.promise(() =>
-        readFile(`${result.artifacts}/seeded-at-launch.txt`, "utf8"),
+        readFile(`${artifacts}/seeded-at-launch.txt`, "utf8"),
       ),
     ).toBe("export const seeded = true\n")
     expect(
       yield* Effect.promise(() =>
         readFile(
-          `${result.artifacts}/files/.opencode/opencode.jsonc`,
+          `${artifacts}/files/.opencode/opencode.jsonc`,
           "utf8",
         ).then(JSON.parse),
       ),
@@ -99,28 +98,26 @@ it.live("runs and settles a complete scoped driver", () =>
     expect(
       yield* Effect.promise(() =>
         readFile(
-          `${result.artifacts}/files/.opencode/cli.json`,
+          `${artifacts}/files/.opencode/cli.json`,
           "utf8",
         ).then(JSON.parse),
       ),
     ).toEqual({ theme: { name: "opencode", mode: "light" } })
     expect(
       yield* Effect.promise(() =>
-        readFile(`${result.artifacts}/backend-events.jsonl`, "utf8"),
+        readFile(`${artifacts}/backend-events.jsonl`, "utf8"),
       ),
     ).toContain("library response")
     expect(
-      result.recording === undefined
+      recording === undefined
         ? false
-        : yield* Effect.promise(() =>
-            stat(result.recording).then(() => true, () => false),
-          ),
+        : yield* exists(recording),
     ).toBe(true)
 
     for (const file of ["service.pid", "child.pid"]) {
       const pid = Number(
         yield* Effect.promise(() =>
-          readFile(`${result.artifacts}/${file}`, "utf8"),
+          readFile(`${artifacts}/${file}`, "utf8"),
         ),
       )
       expect(isRunning(pid)).toBe(false)
@@ -163,7 +160,8 @@ it.live("rejects a setup callback that does not return an Effect", () =>
 
 it.live("rejects pointer overlays on endpoints without recorded input evidence", () => Effect.gen(function* () {
   const failure = yield* OpenCodeDriver.make({
-    hosts: { tui: tui({ recording: true, pointerOverlay: true }) },
+    hosts: { tui: tui({ pointerOverlay: true }) },
+    export: ["video"],
     opencode: { command: [...fakeOpenCode, "omit-pointer-capability"] },
   }).pipe(Effect.scoped, Effect.flip)
   expect(failure).toMatchObject({
@@ -470,31 +468,39 @@ it.live("settles and exports recordings when the user program fails", () =>
     let artifacts = ""
     let recording = ""
     const result = yield* Effect.exit(
-      OpenCodeDriver.use(
+      OpenCodeDriver.useReport(
         {
           keepArtifacts: true,
           hosts: {
-            tui: tui({ recording: true }),
+            tui: tui(),
             llm: llm(),
           },
           opencode: { command: fakeOpenCode },
         },
-        ({ artifacts: current, hosts }) => {
+        ({ artifacts: current }) => {
           artifacts = current
-          recording = hosts.tui.recording?.path ?? ""
           return Effect.fail("user program failed")
         },
+        { export: ["video"] },
       ),
     )
 
     yield* Effect.addFinalizer(() =>
       Effect.promise(async () => {
-        await rm(artifacts, { recursive: true, force: true })
-        await rm(recording, { force: true })
+        if (artifacts !== "") {
+          const media = await mediaDirectory(artifacts).catch(() => undefined)
+          if (media !== undefined) recording = join(media, "recording-tui.mp4")
+          await rm(artifacts, { recursive: true, force: true })
+        }
+        if (recording !== "") await rm(recording, { force: true })
       }),
     )
 
     expect(Exit.isFailure(result)).toBe(true)
+    if (artifacts !== "") {
+      const media = yield* Effect.promise(() => mediaDirectory(artifacts))
+      recording = join(media, "recording-tui.mp4")
+    }
     expect(yield* exists(recording)).toBe(true)
     for (const file of ["service.pid", "child.pid"]) {
       const pid = Number(
@@ -511,11 +517,11 @@ it.live("preserves user and settlement failures", () =>
   Effect.gen(function* () {
     let artifacts = ""
     const result = yield* Effect.exit(
-      OpenCodeDriver.use(
+      OpenCodeDriver.useReport(
         {
           keepArtifacts: true,
           hosts: {
-            tui: tui({ recording: true }),
+            tui: tui(),
             llm: llm(),
           },
           opencode: { command: fakeOpenCode },
@@ -545,6 +551,7 @@ it.live("preserves user and settlement failures", () =>
             })
             return yield* Effect.fail("user program failed")
           }),
+        { export: ["video"] },
       ),
     )
 
@@ -616,13 +623,15 @@ it.live("closes TUIs and exports recordings after LLM settlement fails", () =>
         const driver = yield* OpenCodeDriver.make({
           keepArtifacts: true,
           hosts: {
-            tui: tui({ recording: true }),
+            tui: tui(),
             llm: llm(),
           },
+          export: ["video"],
           opencode: { command: fakeOpenCode },
         })
         artifacts = driver.artifacts
-        recording = driver.hosts.tui.recording?.path ?? ""
+        const media = yield* Effect.promise(() => mediaDirectory(artifacts))
+        recording = join(media, "recording-tui.mp4")
         yield* driver.hosts.llm.queue(
           Llm.finish(),
           Llm.text("too late", { delay: 0 }),
@@ -707,6 +716,24 @@ it.live("force kills unresponsive processes and preserves their logs", () =>
 
 const exists = (path: string) =>
   Effect.promise(() => stat(path).then(() => true, () => false))
+
+async function mediaDirectory(artifacts: string): Promise<string> {
+  const directory = join(artifacts, "drive")
+  for (const file of await readdir(directory)) {
+    if (!file.endsWith(".json")) continue
+    const manifest: unknown = JSON.parse(
+      await readFile(join(directory, file), "utf8"),
+    )
+    if (
+      typeof manifest === "object" &&
+      manifest !== null &&
+      "media" in manifest &&
+      typeof manifest.media === "string"
+    )
+      return manifest.media
+  }
+  throw new Error("no host manifest with a media directory")
+}
 
 function isRunning(pid: number) {
   try {

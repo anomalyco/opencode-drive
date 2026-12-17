@@ -6,7 +6,7 @@ export default OpenCodeDriver.use(
   {
     keepArtifacts: true,
     hosts: {
-      tui: tui({ recording: true, pointerOverlay: true, viewport: { cols: 90, rows: 30 } }),
+      tui: tui({ pointerOverlay: true, viewport: { cols: 90, rows: 30 } }),
       secondary: tui({ open: "manual" }),
       llm: llm(),
     },
@@ -15,14 +15,12 @@ export default OpenCodeDriver.use(
     Effect.gen(function* () {
       yield* hosts.llm.serve(() => Stream.make(Llm.finish("stop")))
       yield* act({ host: "env", op: "start", args: { host: "secondary" } })
+      yield* hosts.tui.recording.mark("options")
+      yield* hosts.secondary.recording.mark("options")
       yield* Effect.tryPromise(() =>
         Bun.write(
           `${artifacts}/tui-options.json`,
-          `${JSON.stringify({
-            primaryRecording: hosts.tui.recording !== undefined,
-            secondaryRecording:
-              (hosts.secondary as { readonly recording?: unknown }).recording !== undefined,
-          })}\n`,
+          `${JSON.stringify({ marked: true })}\n`,
         ),
       )
     }),

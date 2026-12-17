@@ -8,13 +8,13 @@ import { Effect, Stream } from "effect"
 // at a narrow width. The footer must adapt at every width and the run must
 // emit zero MaxListeners warnings (check the TUI stderr log afterwards).
 //
-//   OPENCODE_DRIVE_MEDIA_DIR=... bun run --cwd packages/drive drive run test/manual/tui-regressions/resize-storm.ts
+//   OPENCODE_DRIVE_MEDIA_DIR=... bun run --cwd packages/drive drive run test/manual/tui-regressions/resize-storm.ts --export video
 
 export default OpenCodeDriver.use(
   {
     opencode: { dev: process.env.OPENCODE_DEV },
     hosts: {
-      tui: tui({ recording: true, viewport: { cols: 100, rows: 32 } }),
+      tui: tui({ viewport: { cols: 100, rows: 32 } }),
       llm: llm({ settlementTimeout: 120_000 }),
     },
   },

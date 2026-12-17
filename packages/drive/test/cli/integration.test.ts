@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
+import { readReplaySync } from "../../src/replay/node.js"
 
 const roots: string[] = []
 
@@ -24,7 +25,7 @@ describe("opencode-drive", () => {
     ])
     expect(status).toBe(0)
     expect(Date.now() - started).toBeLessThan(10_000)
-    const artifacts = artifactPath(stderr)
+    const artifacts = await artifactPath(root)
     expect(await Bun.file(join(artifacts, "script-result.json")).json()).toMatchObject({
       frame: { cols: 80, rows: 24 },
       gitWriteError: expect.stringContaining("must not modify Git metadata"),
@@ -81,6 +82,187 @@ describe("opencode-drive", () => {
     expect(await Bun.file(join(root, "registry", `${name}.json`)).exists()).toBe(false)
   })
 
+  test("prints one line per export for --export replay,video and writes a replay zip", async () => {
+    const root = await temporary()
+    const child = spawn(["run", fixture("script.ts"), "--export", "replay,video"], root)
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status, stderr).toBe(0)
+    const artifacts = await artifactPath(root)
+    const media = runOutputDirectory(root, artifacts)
+    const replayZip = join(media, `replay-${basename(artifacts)}.replay.zip`)
+    const recording = join(media, "recording-tui.mp4")
+    const lines = stdout.split("\n").filter((line) => line.length > 0)
+    expect(lines).toEqual([
+      `recording: ${recording}`,
+      `replay: ${replayZip}`,
+    ])
+    expect(stderr).toBe("")
+    expect(await Bun.file(replayZip).exists()).toBe(true)
+    expect(await Bun.file(recording).exists()).toBe(true)
+    expect(await Bun.file(join(media, "replay")).exists()).toBe(false)
+    const archive = readReplaySync(replayZip)
+    expect(archive.replay.format).toBe("replay-v1")
+    expect(archive.replay.source.script).toBe(fixture("script.ts"))
+    expect(archive.replay.outcome).toEqual({ status: "pass" })
+    expect(archive.files).toContain("replay.json")
+    expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
+    expect(archive.files.some((entry) => entry.startsWith("frames/"))).toBe(true)
+  }, 60_000)
+
+  test("exports nothing by default", async () => {
+    const root = await temporary()
+    const child = spawn(["run", fixture("script.ts")], root)
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status, stderr).toBe(0)
+    expect(stdout).toBe("")
+    expect(stderr).not.toContain("opencode-drive: replay folder")
+    expect(stderr).not.toContain("opencode-drive: replay.json")
+    expect(stderr).not.toContain("opencode-drive: recording ")
+    expect(stderr).not.toContain("using artifacts")
+    const artifacts = await artifactPath(root)
+    const media = runOutputDirectory(root, artifacts)
+    expect(await Bun.file(join(media, "replay")).exists()).toBe(false)
+    const entries = await readdir(media).catch(() => [] as Array<string>)
+    expect(entries.some((entry) => entry.endsWith(".replay.zip"))).toBe(false)
+    expect(entries.some((entry) => entry.endsWith(".mp4"))).toBe(false)
+  }, 60_000)
+
+  test("prints recording lines even when settlement fails", async () => {
+    const root = await temporary()
+    const script = join(root, "settlement-failure.ts")
+    await Bun.write(
+      script,
+      `import { Effect } from "effect"
+import { OpenCodeDriver, tui } from "opencode-drive"
+export default OpenCodeDriver.use({ hosts: { tui: tui() } }, ({ hosts }) =>
+  hosts.tui.waitFor((state) => state.focused.editor).pipe(Effect.asVoid),
+)
+`,
+    )
+    const child = spawn(["run", script, "--export", "video"], root)
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status, stderr).toBe(1)
+    const lines = stdout.split("\n").filter((line) => line.length > 0)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/^recording: /)
+    const recording = lines[0]!.slice("recording: ".length)
+    expect(await Bun.file(recording).exists()).toBe(true)
+    expect(recording).not.toContain("generation-")
+    expect(stderr).toContain("unexpected LLM request")
+  }, 60_000)
+
+  test("prints replay lines when startup fails after replay recording began", async () => {
+    const root = await temporary()
+    const script = join(root, "startup-failure.ts")
+    await Bun.write(
+      script,
+      `import { Effect } from "effect"
+import { OpenCodeDriver, gui } from "opencode-drive"
+export default OpenCodeDriver.use({ hosts: { desktop: gui() } }, () => Effect.void)
+`,
+    )
+    const child = spawn(["run", script, "--export", "replay"], root, {
+      fakeOpenCodeArgs: ["no-llm-request"],
+    })
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status, stderr).toBe(1)
+    const lines = stdout.split("\n").filter((line) => line.length > 0)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/^replay: /)
+    const replay = lines[0]!.slice("replay: ".length)
+    expect(replay).not.toContain("generation-")
+    expect(await Bun.file(replay).exists()).toBe(true)
+    expect(stderr).toContain("gui() requires binary or checkout")
+  }, 60_000)
+
+  test("keeps runner stdout to export lines while routing logs to stderr", async () => {
+    const root = await temporary()
+    const script = join(root, "stdout-discipline.ts")
+    await Bun.write(
+      script,
+      `import { Effect } from "effect"
+import { OpenCodeDriver, tui } from "opencode-drive"
+export default OpenCodeDriver.use({ hosts: { tui: tui() } }, ({ hosts }) =>
+  Effect.gen(function* () {
+    yield* Effect.log("effect log noise")
+    console.log("console log noise")
+    yield* hosts.tui.waitFor((state) => state.focused.editor)
+  }),
+)
+`,
+    )
+    const child = spawn(["run", script, "--export", "video"], root, {
+      fakeOpenCodeArgs: ["no-llm-request"],
+    })
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status, stderr).toBe(0)
+    const lines = stdout.split("\n").filter((line) => line.length > 0)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/^recording: /)
+    expect(stderr).toContain("effect log noise")
+    expect(stderr).toContain("console log noise")
+    expect(stdout).not.toContain("effect log noise")
+    expect(stdout).not.toContain("console log noise")
+  }, 60_000)
+
+  test("keeps OpenCode child stdout and stderr out of Drive's stdout", async () => {
+    const root = await temporary()
+    const script = join(root, "child-stdio.ts")
+    await Bun.write(
+      script,
+      `import { Effect } from "effect"
+import { OpenCodeDriver, tui } from "opencode-drive"
+export default OpenCodeDriver.use({ keepArtifacts: true, hosts: { tui: tui() } }, ({ hosts }) =>
+  hosts.tui.waitFor((state) => state.focused.editor).pipe(Effect.asVoid),
+)
+`,
+    )
+    const child = spawn(["run", script], root, {
+      fakeOpenCodeArgs: ["stdio-markers", "no-llm-request"],
+    })
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status, stderr).toBe(0)
+    expect(stdout).toBe("")
+    expect(stderr).toBe("")
+    const artifacts = await artifactPath(root)
+    expect(await Bun.file(join(artifacts, "logs", "service.stdout.log")).text()).toContain(
+      "fake-service-stdout",
+    )
+    expect(await Bun.file(join(artifacts, "logs", "service.stderr.log")).text()).toContain(
+      "fake-service-stderr",
+    )
+    expect(await Bun.file(join(artifacts, "logs", "tui-tui.stdout.log")).text()).toContain(
+      "fake-client-stdout",
+    )
+    expect(await Bun.file(join(artifacts, "logs", "tui-tui.stderr.log")).text()).toContain(
+      "fake-client-stderr",
+    )
+  }, 60_000)
+
   test("protects Git metadata in scripts", async () => {
     const root = await temporary()
     const script = join(root, "prepared-git-script.ts")
@@ -127,7 +309,7 @@ export default OpenCodeDriver.use({
     )
     const started = spawn(["run", script], root, { fakeOpenCodeArgs: ["no-llm-request"] })
     expect(await started.exited).toBe(0)
-    const artifacts = artifactPath(await new Response(started.stderr).text())
+    const artifacts = await artifactPath(root)
     expect(await Bun.file(join(artifacts, "prepared-git-result.json")).json()).toEqual({
       runGitError: expect.stringContaining("must not modify Git metadata"),
       setupGitError: expect.stringContaining("must not modify Git metadata"),
@@ -146,18 +328,22 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
     )
     const child = spawn(["run", script], root, { fakeOpenCodeArgs: ["no-llm-request"] })
     const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
-    expect(status).toBe(0)
-    const artifacts = artifactPath(stderr)
-    expect(await Bun.file(artifacts).exists()).toBe(false)
+    expect(status, stderr).toBe(0)
+    expect(await readdir(join(root, "opencode-drive"))).toEqual([])
   })
 
   test("continues the script run when it catches a UI wait timeout", async () => {
     const root = await temporary()
     const name = "caught-timeout-test"
     const child = spawn(["run", fixture("caught-timeout-script.ts")], root)
-    const [status, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()])
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
     expect(status).toBe(0)
-    expect(stdout).toContain("caught wait timeout: UiWaitTimeoutError")
+    expect(stdout).toBe("")
+    expect(stderr).toContain("caught wait timeout: UiWaitTimeoutError")
     expect(await Bun.file(join(root, "registry", `${name}.json`)).exists()).toBe(false)
   }, 10_000)
 
@@ -167,7 +353,7 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
     const child = spawn(["run", fixture("crashing-script.ts")], root)
     const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
     expect(status).toBe(1)
-    const artifacts = artifactPath(stderr)
+    const artifacts = await artifactPath(root)
     expect(stderr).toContain("script crashed")
     expect(await Bun.file(join(root, "registry", `${name}.json`)).exists()).toBe(false)
     const pid = Number(await Bun.file(join(artifacts, "child.pid")).text())
@@ -277,7 +463,7 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
     const stderr = new Response(child.stderr).text()
     expect(await child.exited).toBe(0)
     const error = await stderr
-    const artifacts = artifactPath(error)
+    const artifacts = await artifactPath(root)
     expect(await Bun.file(join(artifacts, "manual-clients.json")).json()).toEqual({
       apiVersion: "test",
       aliceFrame: { cols: 80, rows: 24 },
@@ -285,8 +471,8 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
       bobMatches: true,
       tuiBeforeServer: "launch the script server before launching TUIs",
       duplicateServer: 'host "server" is already running',
-      aliceScreenshot: join(runOutputDirectory(root, artifacts, 0), "alice.png"),
-      bobScreenshot: join(runOutputDirectory(root, artifacts, 0), "bob.png"),
+      aliceScreenshot: join(runOutputDirectory(root, artifacts), "alice.png"),
+      bobScreenshot: join(runOutputDirectory(root, artifacts), "bob.png"),
     })
     expect((await Bun.file(join(artifacts, "launches.txt")).text()).trim().split("\n")).toHaveLength(2)
   }, 60_000)
@@ -296,7 +482,7 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
     const child = spawn(["run", fixture("tool-control-script.ts")], root)
     const stderr = new Response(child.stderr).text()
     expect(await child.exited).toBe(0)
-    const artifacts = artifactPath(await stderr)
+    const artifacts = await artifactPath(root)
     const events = (await Bun.file(join(artifacts, "tool-control-events.jsonl")).text())
       .trim()
       .split("\n")
@@ -316,11 +502,14 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
 
   test("kills and relaunches the scripted server and TUIs", async () => {
     const root = await temporary()
-    const child = spawn(["run", fixture("kill-server-script.ts")], root, { fakeOpenCodeArgs: ["dynamic-tool"] })
+    const child = spawn(["run", fixture("kill-server-script.ts"), "--export", "video"], root, { fakeOpenCodeArgs: ["dynamic-tool"] })
+    const stdout = new Response(child.stdout).text()
     const stderr = new Response(child.stderr).text()
     expect(await child.exited).toBe(0)
+    const output = await stdout
     const error = await stderr
-    const artifacts = artifactPath(error)
+    expect(error).toBe("")
+    const artifacts = await artifactPath(root)
     const result = await Bun.file(join(artifacts, "kill-server-result.json")).json()
     expect(Number.isInteger(result.firstServer)).toBe(true)
     expect(Number.isInteger(result.secondServer)).toBe(true)
@@ -332,11 +521,14 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
       .map((line) => JSON.parse(line) as { method: string; params: unknown })
     expect(toolEvents.filter((event) => event.method === "tool.attach")).toHaveLength(2)
     expect(toolEvents.filter((event) => event.method === "tool.finish")).toHaveLength(2)
-    expect(dirname(result.aliceRecording)).toBe(runOutputDirectory(root, artifacts, 0))
-    expect(basename(result.aliceRecording)).toMatch(/^recording-.*\.mp4$/)
-    expect(await Bun.file(result.aliceRecording).exists()).toBe(true)
-    const recordings = [...error.matchAll(/opencode-drive: recording (.+\.mp4)/g)].map((match) => match[1]!)
-    expect(recordings).toHaveLength(3)
+    const media = runOutputDirectory(root, artifacts)
+    const lines = output.split("\n").filter((line) => line.length > 0)
+    expect(lines).toEqual([
+      `recording: ${join(media, "recording-alice.mp4")}`,
+      `recording: ${join(media, "recording-bob.mp4")}`,
+      `recording: ${join(media, "recording-alice-2.mp4")}`,
+    ])
+    const recordings = lines.map((line) => line.slice("recording: ".length))
     expect(await Promise.all(recordings.map((path) => Bun.file(path).exists()))).toEqual([true, true, true])
     expect((await Bun.file(join(artifacts, "launches.txt")).text()).trim().split("\n")).toHaveLength(3)
   }, 60_000)
@@ -346,7 +538,7 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
     const child = spawn(["run", fixture("failed-launch-retry-script.ts")], root, { fakeOpenCodeArgs: ["omit-service-registration-after-first"] })
     const stderr = new Response(child.stderr).text()
     expect(await child.exited).toBe(0)
-    const artifacts = artifactPath(await stderr)
+    const artifacts = await artifactPath(root)
     const result = await Bun.file(join(artifacts, "failed-launch-retry.json")).json()
     expect(Number.isInteger(result.firstPid)).toBe(true)
     expect(Number.isInteger(result.secondPid)).toBe(true)
@@ -416,6 +608,48 @@ export default OpenCodeDriver.use({ hosts: {} }, () => Effect.void)
     expect(stderr).toContain("use a neutral TMPDIR")
   })
 
+  test("rejects removed replay and recording options when checking a script", async () => {
+    const root = await temporary()
+    for (const [name, source, message] of [
+      [
+        "replay",
+        `import { Effect } from "effect"
+import { OpenCodeDriver } from "opencode-drive"
+export default OpenCodeDriver.use({ hosts: {}, replay: false }, () => Effect.void)
+`,
+        "replay",
+      ],
+      [
+        "tui-recording",
+        `import { Effect } from "effect"
+import { OpenCodeDriver, tui } from "opencode-drive"
+export default OpenCodeDriver.use({ hosts: { tui: tui({ recording: true }) } }, () => Effect.void)
+`,
+        "recording",
+      ],
+      [
+        "gui-recording",
+        `import { Effect } from "effect"
+import { OpenCodeDriver, gui } from "opencode-drive"
+export default OpenCodeDriver.use({ hosts: { desktop: gui({ recording: true }) } }, () => Effect.void)
+`,
+        "recording",
+      ],
+    ] as const) {
+      const script = join(root, `removed-${name}.ts`)
+      await Bun.write(script, source)
+      const child = spawn(["check", script], root)
+      const [status, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ])
+      expect(status, `${name}: ${stdout}\n${stderr}`).toBe(1)
+      expect(`${stdout}\n${stderr}`).toContain("error TS")
+      expect(`${stdout}\n${stderr}`).toContain(message)
+    }
+  })
+
   test("rejects invalid gui host options", async () => {
     const root = await temporary()
     for (const [field, expression] of [
@@ -444,28 +678,47 @@ export default OpenCodeDriver.use({
     }
   })
 
-  test("does not apply primary TUI options to additional TUIs", async () => {
+  test("ignores overlays without video and records every TUI with --export video", async () => {
     const root = await temporary()
-    const child = spawn(["run", fixture("tui-options-script.ts")], root)
-    const stderr = new Response(child.stderr).text()
-    expect(await child.exited).toBe(0)
-    const artifacts = artifactPath(await stderr)
-    expect(await Bun.file(join(artifacts, "tui-options.json")).json()).toEqual({
-      primaryRecording: true,
-      secondaryRecording: false,
+    const none = spawn(["run", fixture("tui-options-script.ts")], root)
+    const noneStdout = new Response(none.stdout).text()
+    const noneStderr = new Response(none.stderr).text()
+    expect(await none.exited).toBe(0)
+    expect(await noneStdout).toBe("")
+    expect(await noneStderr).toBe("")
+    const noneArtifacts = await artifactPath(root)
+    expect(await Bun.file(join(noneArtifacts, "tui-options.json")).json()).toEqual({
+      marked: true,
     })
+
+    const root2 = await temporary()
+    const video = spawn(["run", fixture("tui-options-script.ts"), "--export", "video"], root2)
+    const videoStdout = new Response(video.stdout).text()
+    const videoStderr = new Response(video.stderr).text()
+    expect(await video.exited).toBe(0)
+    expect(await videoStderr).toBe("")
+    const videoArtifacts = await artifactPath(root2)
+    expect(await Bun.file(join(videoArtifacts, "tui-options.json")).json()).toEqual({
+      marked: true,
+    })
+    const media = runOutputDirectory(root2, videoArtifacts)
+    const lines = (await videoStdout).split("\n").filter((line) => line.length > 0)
+    expect(lines.sort()).toEqual([
+      `recording: ${join(media, "recording-secondary.mp4")}`,
+      `recording: ${join(media, "recording-tui.mp4")}`,
+    ].sort())
+    const recordings = lines.map((line) => line.slice("recording: ".length))
+    expect(await Promise.all(recordings.map((path) => Bun.file(path).exists()))).toEqual([true, true])
   })
 
-  test("requires recording for pointerOverlay and keeps recording primary-only", async () => {
+  test("ignores pointerOverlay without video even on an endpoint without pointer evidence", async () => {
     const root = await temporary()
-    const child = spawn(["run", fixture("pointer-options-script.ts")], root)
+    const child = spawn(["run", fixture("pointer-options-script.ts")], root, { fakeOpenCodeArgs: ["omit-pointer-capability"] })
     const stderr = new Response(child.stderr).text()
     expect(await child.exited).toBe(0)
-    const artifacts = artifactPath(await stderr)
+    const artifacts = await artifactPath(root)
     expect(await Bun.file(join(artifacts, "pointer-options.json")).json()).toEqual({
-      primaryRecording: true,
-      secondaryRecording: false,
-      rejected: expect.stringContaining("pointerOverlay requires recording"),
+      rejected: null,
     })
   })
 
@@ -506,7 +759,7 @@ export default OpenCodeDriver.use({
       const child = spawn(["run", fixture("title-script.ts")], root, { fakeOpenCodeArgs: ["keep", "100", mode] })
       const stderr = new Response(child.stderr).text()
       expect(await child.exited).toBe(0)
-      const artifacts = artifactPath(await stderr)
+      const artifacts = await artifactPath(root)
       const events = (await Bun.file(join(artifacts, "backend-events.jsonl")).text())
         .trim()
         .split("\n")
@@ -528,7 +781,7 @@ export default OpenCodeDriver.use({
     const child = spawn(["run", fixture("serve-script.ts")], root)
     const stderr = new Response(child.stderr).text()
     expect(await child.exited).toBe(0)
-    const artifacts = artifactPath(await stderr)
+    const artifacts = await artifactPath(root)
     const events = (await Bun.file(join(artifacts, "backend-events.jsonl")).text())
       .trim()
       .split("\n")
@@ -769,8 +1022,8 @@ function fixture(name: string) {
   return resolve("test", "fixtures", name)
 }
 
-function runOutputDirectory(root: string, artifacts: string, generation: number) {
-  return join(root, "output", basename(artifacts), `generation-${generation}`)
+function runOutputDirectory(root: string, artifacts: string) {
+  return join(root, "output", basename(artifacts))
 }
 
 async function temporary() {
@@ -788,10 +1041,21 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixture("fake-opencode
   return root
 }
 
-function artifactPath(stderr: string) {
-  const line = stderr.split("\n").find((value) => value.startsWith("opencode-drive: using artifacts "))
-  if (!line) throw new Error("artifact path was not reported")
-  return line.slice("opencode-drive: using artifacts ".length)
+async function artifactPath(root: string) {
+  const base = join(root, "opencode-drive")
+  const entries = await readdir(base).catch(() => [] as Array<string>)
+  const runs = await Promise.all(
+    entries
+      .filter((entry) => entry.startsWith("run-"))
+      .map(async (entry) => {
+        const path = join(base, entry)
+        const stats = await stat(path)
+        return { path, mtime: stats.mtimeMs }
+      }),
+  )
+  runs.sort((a, b) => b.mtime - a.mtime)
+  if (runs[0] === undefined) throw new Error("no artifact directory was created")
+  return runs[0].path
 }
 
 function running(pid: number) {

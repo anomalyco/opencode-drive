@@ -1,14 +1,11 @@
-import { readFile, rm, stat } from "node:fs/promises"
-import { resolve } from "node:path"
+import { readFile, readdir, rm, stat } from "node:fs/promises"
+import { join, resolve } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
 import { Cause, Effect, Exit, Ref } from "effect"
 import { Llm, OpenCodeDriver, tui } from "../../src/index.js"
-import type {
-  Host,
-  HostContext,
-  HostError,
-  HostRecordingHandle,
-} from "../../src/index.js"
+import { setExportReporter } from "../../src/log.js"
+import type { Host, HostContext, HostError } from "../../src/index.js"
+import type { HostRecordingHandle } from "../../src/host/types.js"
 
 const fakeOpenCode = [
   process.execPath,
@@ -18,6 +15,24 @@ const quietFakeOpenCode = [...fakeOpenCode, "no-llm-request"]
 
 const exists = (file: string) =>
   Effect.promise(() => stat(file).then(() => true, () => false))
+
+async function mediaDirectory(artifacts: string): Promise<string> {
+  const directory = join(artifacts, "drive")
+  for (const file of await readdir(directory)) {
+    if (!file.endsWith(".json")) continue
+    const manifest: unknown = JSON.parse(
+      await readFile(join(directory, file), "utf8"),
+    )
+    if (
+      typeof manifest === "object" &&
+      manifest !== null &&
+      "media" in manifest &&
+      typeof manifest.media === "string"
+    )
+      return manifest.media
+  }
+  throw new Error("no host manifest with a media directory")
+}
 
 const cleanup = (artifacts: string, ...paths: string[]) =>
   Effect.promise(async () => {
@@ -131,7 +146,11 @@ const exitHost: Host<
   start: (ctx) =>
     Effect.succeed({
       report: (status) =>
-        (ctx.reportUnexpectedExit ?? (() => Effect.void))(ctx.hostId, status),
+        (ctx.reportUnexpectedExit ?? (() => Effect.void))({
+          hostId: ctx.hostId,
+          kindLabel: "OpenCode TUI",
+          status,
+        }),
     }),
   act: (instance) => instance.report(1),
   stop: () => Effect.void,
@@ -163,6 +182,8 @@ describe("hosts settlement and recording lifecycle", () => {
   it.live("attempts every recording export and preserves LLM settlement failures", () =>
     Effect.gen(function* () {
       const exported: string[] = []
+      const reported: Array<{ kind: string; path: string }> = []
+      setExportReporter((kind, path) => reported.push({ kind, path }))
       const result = yield* Effect.exit(
         OpenCodeDriver.useReport(
           {
@@ -186,9 +207,14 @@ describe("hosts settlement and recording lifecycle", () => {
           },
           () => Effect.sleep(100),
         ),
+      ).pipe(
+        Effect.ensuring(Effect.sync(() => setExportReporter(undefined))),
       )
 
       expect(exported).toEqual(["ok"])
+      expect(reported).toEqual([
+        { kind: "recording", path: "/tmp/opencode-drive-ok.mp4" },
+      ])
       if (Exit.isSuccess(result))
         return yield* Effect.die(new Error("settlement unexpectedly succeeded"))
       const failures = result.cause.reasons
@@ -222,14 +248,16 @@ describe("hosts settlement and recording lifecycle", () => {
           const driver = yield* OpenCodeDriver.make({
             keepArtifacts: true,
             hosts: {
-              alive: tui({ recording: true }),
+              alive: tui(),
               timeout: timeoutHost,
             },
+            export: ["video"],
             opencode: { command: quietFakeOpenCode },
           })
           artifacts = driver.artifacts
-          video = driver.hosts.alive.recording.path
-          timeline = driver.hosts.alive.recording.timeline
+          const media = yield* Effect.promise(() => mediaDirectory(artifacts))
+          video = join(media, "recording-alive.mp4")
+          timeline = join(media, "recording-alive.jsonl")
           const caught = yield* driver
             .act({ host: "timeout", op: "state" })
             .pipe(Effect.flip)
@@ -270,7 +298,7 @@ describe("hosts settlement and recording lifecycle", () => {
           {
             keepArtifacts: true,
             hosts: {
-              alive: tui({ recording: true }),
+              alive: tui(),
               timeout: timeoutHost,
             },
             opencode: { command: quietFakeOpenCode },
@@ -278,13 +306,17 @@ describe("hosts settlement and recording lifecycle", () => {
           (ctx) =>
             Effect.gen(function* () {
               artifacts = ctx.artifacts
-              video = ctx.hosts.alive.recording.path
-              timeline = ctx.hosts.alive.recording.timeline
+              const media = yield* Effect.promise(() =>
+                mediaDirectory(artifacts),
+              )
+              video = join(media, "recording-alive.mp4")
+              timeline = join(media, "recording-alive.jsonl")
               yield* ctx
                 .act({ host: "timeout", op: "state" })
                 .pipe(Effect.ignore)
               return yield* Effect.never
             }),
+          { export: ["video"] },
         ),
       ).pipe(
         Effect.timeoutOrElse({
@@ -323,7 +355,7 @@ describe("hosts settlement and recording lifecycle", () => {
           {
             keepArtifacts: true,
             hosts: {
-              alive: tui({ recording: true }),
+              alive: tui(),
               exiting: exitHost,
             },
             opencode: { command: quietFakeOpenCode },
@@ -331,11 +363,15 @@ describe("hosts settlement and recording lifecycle", () => {
           (ctx) =>
             Effect.gen(function* () {
               artifacts = ctx.artifacts
-              video = ctx.hosts.alive.recording.path
-              timeline = ctx.hosts.alive.recording.timeline
+              const media = yield* Effect.promise(() =>
+                mediaDirectory(artifacts),
+              )
+              video = join(media, "recording-alive.mp4")
+              timeline = join(media, "recording-alive.jsonl")
               yield* ctx.act({ host: "exiting", op: "crash" })
               return yield* Effect.never
             }),
+          { export: ["video"] },
         ),
       ).pipe(
         Effect.timeoutOrElse({
@@ -377,7 +413,7 @@ describe("hosts settlement and recording lifecycle", () => {
         {
           keepArtifacts: true,
           hosts: {
-            rec: tui({ open: "manual", recording: true }),
+            rec: tui({ open: "manual" }),
           },
           opencode: { command: quietFakeOpenCode },
         },
@@ -388,12 +424,14 @@ describe("hosts settlement and recording lifecycle", () => {
               op: "start",
               args: { host: "rec" },
             })
+            artifacts = ctx.artifacts
+            const media = yield* Effect.promise(() =>
+              mediaDirectory(artifacts),
+            )
+            video = join(media, "recording-rec.mp4")
+            timeline = join(media, "recording-rec.jsonl")
             yield* ctx.hosts.rec.submit("hello recorded")
             yield* ctx.hosts.rec.waitFor("hello recorded")
-            const recording = ctx.hosts.rec.recording
-            artifacts = ctx.artifacts
-            video = recording.path
-            timeline = recording.timeline
             yield* ctx.act({
               host: "env",
               op: "stop",
@@ -408,6 +446,7 @@ describe("hosts settlement and recording lifecycle", () => {
             })
             return ctx.artifacts
           }),
+        { export: ["video"] },
       )
 
       expect(report.report.recordings).toContain(video)

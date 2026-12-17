@@ -7,6 +7,7 @@ import type * as LlmController from "../driver/llm-controller.js"
 import type { NetworkConditions } from "../driver/network.js"
 import type * as OpenCodeSdk from "../driver/opencode.js"
 import type { RunReport } from "../driver/report.js"
+import type { ExportKind } from "../driver/runner-options.js"
 import type * as OpenCodeUi from "../driver/ui.js"
 import type { ReplayStoreError } from "../replay/store.js"
 import type * as OpenCodeInstance from "../instance/runtime.js"
@@ -41,6 +42,15 @@ export interface HostRecordingHandle {
   readonly finish: () => Effect.Effect<string, unknown>
 }
 
+export interface UnexpectedHostExit {
+  readonly hostId: string
+  /** Human-readable host process label, e.g. "OpenCode TUI" or "Rune desktop". */
+  readonly kindLabel: string
+  readonly status: number
+  /** Captured stderr tail, when the host process wrote one. */
+  readonly detail?: string
+}
+
 export interface HostContext {
   readonly hostId: string
   readonly instance: OpenCodeInstance.Instance
@@ -49,12 +59,14 @@ export interface HostContext {
   readonly compatibility: CompatibilityPolicy
   readonly llm: LlmController.Controller
   readonly recorder: StepRecorder
+  /** Run-level exports selected for this run (for hosts that can record video). */
+  readonly exports: ReadonlyArray<ExportKind>
   /** Records an endpoint compatibility for RunReport.compatibility. */
   readonly reportCompatibility?: (compatibility: EndpointCompatibility) => void
   /** Keeps a recording across host stops so RunReport.recordings includes it. */
   readonly addRecording?: (recording: HostRecordingHandle) => void
   /** Reports a host process that exited without being stopped; fails the run. */
-  readonly reportUnexpectedExit?: (hostId: string, status: number) => Effect.Effect<void>
+  readonly reportUnexpectedExit?: (exit: UnexpectedHostExit) => Effect.Effect<void>
 }
 
 export interface Host<
@@ -82,10 +94,20 @@ export interface Host<
     op: K,
     args: Ops[K]["args"],
   ): Effect.Effect<Ops[K]["reply"], E>
+  /**
+   * Enriches the recorded action arguments for a foreground step before it
+   * starts (for example, resolved click/focus element identity). Failures keep
+   * the original recorded arguments.
+   */
+  refineAction?(
+    i: Instance,
+    op: string,
+    args: unknown,
+  ): Effect.Effect<unknown, unknown>
   observe?(i: Instance): Effect.Effect<Observation, unknown>
   stop(i: Instance): Effect.Effect<void>
   queries(i: Instance, ctx: QueryContext): Queries
-  helpers(act: BoundAct<Ops, E>): Helpers
+  helpers(this: void, act: BoundAct<Ops, E>): Helpers
 }
 
 export type BoundAct<Ops extends OpMap, E> = <K extends keyof Ops & string>(
@@ -109,7 +131,11 @@ export interface StepHandle {
 export interface StepRecorder {
   register(
     hostId: string,
-    host: { readonly kind: string; readonly surface?: "terminal" | "image"; readonly meta?: unknown },
+    host: {
+      readonly kind: string
+      readonly surface?: "terminal" | "image"
+      readonly meta?: unknown
+    },
     observe?: Effect.Effect<Observation, unknown>,
   ): Effect.Effect<void>
   unregister(hostId: string): Effect.Effect<void>
@@ -124,10 +150,15 @@ export interface StepRecorder {
       readonly args?: unknown
       readonly status?: string
       readonly error?: unknown
+      readonly meta?: Record<string, unknown>
     },
   ): Effect.Effect<void>
   settled(description: string): Effect.Effect<void>
-  event(event: { readonly host: string; readonly name: string; readonly data?: unknown }): Effect.Effect<void>
+  event(event: {
+    readonly host: string
+    readonly name: string
+    readonly data?: unknown
+  }): Effect.Effect<void>
 }
 
 export const noopRecorder: StepRecorder = {
@@ -206,12 +237,16 @@ export interface Act<HS extends Hosts> {
       readonly op: Op
     } & ArgsField<OpsOf<HS[K]>[Op]["args"]>,
   ): Effect.Effect<OpsOf<HS[K]>[Op]["reply"], ErrorOf<HS[K]> | HostError>
-  <K extends ManualKeys<HS> | "server">(
-    action: { readonly host: "env"; readonly op: "start"; readonly args: { readonly host: K } },
-  ): Effect.Effect<void, EnvError>
-  <K extends ClientKeys<HS> | "server">(
-    action: { readonly host: "env"; readonly op: "stop"; readonly args: { readonly host: K } },
-  ): Effect.Effect<void, EnvError>
+  (action: {
+    readonly host: "env"
+    readonly op: "start"
+    readonly args: { readonly host: ManualKeys<HS> | "server" }
+  }): Effect.Effect<void, EnvError>
+  (action: {
+    readonly host: "env"
+    readonly op: "stop"
+    readonly args: { readonly host: ClientKeys<HS> | "server" }
+  }): Effect.Effect<void, EnvError>
   (action: { readonly host: "env"; readonly op: "restart"; readonly args: { readonly host: "server" } }): Effect.Effect<void, EnvError>
   (action: { readonly host: "env"; readonly op: "network"; readonly args: NetworkConditions }): Effect.Effect<void, EnvError>
   (action: { readonly host: "env"; readonly op: "cut"; readonly args?: never }): Effect.Effect<number, EnvError>

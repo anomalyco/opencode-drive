@@ -182,11 +182,24 @@ export const make = Effect.fn("OpenCodeServer.make")(function* (
         Ref.get(generation).pipe(
           Effect.flatMap((active) =>
             active?.process === process
-              ? toolProducer.endGeneration.pipe(
-                  Effect.andThen(
-                    Deferred.fail(unexpectedExit, error("server.exit", `OpenCode server exited with status ${status}`)),
-                  ),
-                  Effect.asVoid,
+              ? process.stderrTail.pipe(
+                  Effect.flatMap((tail) => {
+                    const detail = tail.trim()
+                    return toolProducer.endGeneration.pipe(
+                      Effect.andThen(
+                        Deferred.fail(
+                          unexpectedExit,
+                          error(
+                            "server.exit",
+                            `OpenCode server exited with status ${status}${
+                              detail === "" ? "" : `\n\n${detail}`
+                            }`,
+                          ),
+                        ),
+                      ),
+                      Effect.asVoid,
+                    )
+                  }),
                 )
               : Effect.void,
           ),
