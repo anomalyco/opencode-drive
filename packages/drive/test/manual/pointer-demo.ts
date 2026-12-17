@@ -66,7 +66,6 @@ export default OpenCodeDriver.use({
   yield* hosts.tui.mouse({ action: "up", x: 19, y: 23 })
   yield* hosts.tui.waitFor("Switch to light")
   yield* Effect.sleep(1_400)
-  console.log("video:", yield* recording.finish())
 }))
 
 function locate(frame: Terminal.CapturedFrame, text: string) {

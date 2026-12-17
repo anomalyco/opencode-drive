@@ -132,9 +132,8 @@ export default OpenCodeDriver.use(
       yield* recording.mark("")
 
       yield* Deferred.succeed(gate, undefined)
-      // Export before asserting so a failing (pre-fix) run still produces its recording.
-      const video = yield* recording.finish()
-      console.log(JSON.stringify({ child: child.id, rootRowRunning: running, video }))
+      // Settlement exports the recording even when this assertion fails.
+      console.log(JSON.stringify({ child: child.id, rootRowRunning: running }))
       assert(running, "root row must show the running background child after reconnect")
     }),
 )

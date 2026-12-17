@@ -15,13 +15,12 @@ export default OpenCodeDriver.use(
     Effect.gen(function* () {
       yield* hosts.llm.serve(() => Stream.make(Llm.finish("stop")))
       yield* act({ host: "env", op: "start", args: { host: "secondary" } })
+      yield* hosts.tui.recording.mark("options")
+      yield* hosts.secondary.recording.mark("options")
       yield* Effect.tryPromise(() =>
         Bun.write(
           `${artifacts}/tui-options.json`,
-          `${JSON.stringify({
-            primaryRecording: hosts.tui.recording.path !== undefined,
-            secondaryRecording: hosts.secondary.recording.path !== undefined,
-          })}\n`,
+          `${JSON.stringify({ marked: true })}\n`,
         ),
       )
     }),

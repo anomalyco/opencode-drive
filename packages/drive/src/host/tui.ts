@@ -287,16 +287,12 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
           Effect.onError(() => Scope.close(scope, Exit.void)),
         )
         ctx.reportCompatibility?.(started.compatibility)
-        if (
-          started.recording.path !== undefined &&
-          started.recording.timeline !== undefined
-        ) {
-          const path = started.recording.path
+        const recordingHandle = started._recording
+        if (recordingHandle !== undefined) {
           ctx.addRecording?.({
-            path,
-            timeline: started.recording.timeline,
-            finish: () =>
-              started.recording.finish().pipe(Effect.map((value) => value ?? path)),
+            path: recordingHandle.path,
+            timeline: recordingHandle.timeline,
+            finish: recordingHandle.finish,
           })
         }
         const stopping = yield* Ref.make(false)

@@ -314,7 +314,7 @@ Queries read state and are not recorded as actions:
 - `matches(text)` reports whether text is currently visible.
 - `capture()` returns the raw terminal frame as data.
 - `screenshot(name?)` captures the current frame, renders it to a PNG, and returns its absolute path.
-- `recording` is always available; it exposes `mark(label)`, `finish()`, `path`, and `timeline`. Without `--export video`, `mark` is a no-op and `path`, `timeline`, and `finish()` are undefined.
+- `recording` is always available and exposes only `mark(label)`. Without `--export video`, `mark` is a no-op. Scripts get no `path`, `timeline`, or `finish()`; export happens at settlement.
 
 Successful `waitFor`, `getElement`, `getNode`, and `screenshot` queries mark
 the latest eligible step's replay observation as settled (or refresh `boot`
@@ -903,20 +903,21 @@ export default OpenCodeDriver.use(
       yield* hosts.alice.submit("Read src/value.ts")
       yield* hosts.alice.waitFor("The value is 1.")
       yield* hosts.alice.recording.mark("")
-      const video = yield* hosts.alice.recording.finish()
-      yield* Effect.log(`recording exported to ${video}`)
     }),
 )
 ```
 
 - Scripts have no export option: remove `recording: true` from `tui()` and
-  `replay: false` from the driver. Programmatic `OpenCodeDriver.make` and
-  `useReport` take `export: ["replay" | "video"]` (default none).
-- `keypressOverlay` and `pointerOverlay` style the exported video. When video
-  is not exported they are ignored.
+  `replay: false` from the driver, and `OpenCodeDriver.use` takes no runner
+  options. Exports come only from `run --export`; programmatic
+  `OpenCodeDriver.make` and `useReport` take `export: ["replay" | "video"]`
+  (default none).
 - `keypressOverlay: true` briefly renders the latest semantic `press`,
   `enter`, and `arrow` operations as KeyCastr-style pills over screenshots and
-  recording frames. Batched `type` text is deliberately omitted.
+  recording frames, including when video is not exported. Batched `type` text
+  is deliberately omitted.
+- `pointerOverlay` styles exported videos and is ignored when video is not
+  exported.
 - `pointerOverlay` animates real mouse input with an eased cursor in exported
   videos. A configuration object accepts `leadMs` (180), `lingerMs` (700),
   `motionMs` (500), and `curve` (0.06). Travel arrives exactly at input time
@@ -927,10 +928,9 @@ export default OpenCodeDriver.use(
   To exercise hover, send real intermediate `mouse` moves and use state-based
   waits.
 - `recording.mark(label)` labels the current instant; marks become burned-in
-  footer labels in the exported video (`""` clears). `recording.finish()`
-  exports early; otherwise settlement exports. Without video, `mark` is a
-  no-op and `finish()` resolves undefined. `RunReport.recordings` includes
-  recordings of hosts stopped mid-run.
+  footer labels in the exported video (`""` clears). Settlement exports the
+  video; only `mark` is available to scripts. Without video, `mark` is a
+  no-op. `RunReport.recordings` includes recordings of hosts stopped mid-run.
 - `exportRecording(timeline, output, options)` from
   `opencode-drive/recording` accepts `annotations` (labelled raw-timeline
   instants), `clips` (`{ fromMs, toMs, speed?, holdMs?, label? }` segments

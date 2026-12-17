@@ -1,3 +1,4 @@
+import { join } from "node:path"
 import * as Effect from "effect/Effect"
 import type * as OpenCodeInstance from "../instance/runtime.js"
 import type * as SimulationConnector from "../simulation/connector.js"
@@ -21,19 +22,19 @@ export interface TuiOptions {
 }
 
 export interface Recording {
-  /** Absolute MP4 path when video is exported; undefined otherwise. */
-  readonly path: string | undefined
-  /** Raw timeline path when video is exported; undefined otherwise. */
-  readonly timeline: string | undefined
   /**
    * Label the current instant. Marks become footer annotations in the
    * exported video: the label shows bottom-left from its mark until the
    * next one (an empty label clears it). A no-op when video is not exported.
    */
   readonly mark: (label: string) => Effect.Effect<void, OpenCodeDriverError>
-  /** Exports early when video is exported; resolves undefined otherwise. */
+}
+
+interface ManagedRecordingHandle {
+  readonly path: string
+  readonly timeline: string
   readonly finish: () => Effect.Effect<
-    string | undefined,
+    string,
     OpenCodeDriverError | OpenCodeUi.OperationError
   >
 }
@@ -41,6 +42,8 @@ export interface Recording {
 interface ManagedTui {
   readonly ui: OpenCodeUi.TerminalUi
   readonly recording: Recording
+  /** Internal export handle for settlement; absent when video is not exported. */
+  readonly _recording?: ManagedRecordingHandle
   readonly compatibility: SimulationConnector.EndpointCompatibility
   readonly _exitCode: Effect.Effect<number, OpenCodeDriverError>
 }
@@ -73,11 +76,13 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
     !supportsUiCapability(connection, "ui.recording.pointer")
   )
     return yield* Effect.fail(error("tui.launch", "pointerOverlay requires an OpenCode endpoint with ui.recording.pointer"))
+  const keypressTimeline = options.keypressOverlay
+    ? launched.recording?.timeline ??
+      join(instance.artifacts, "hosts", identity, "input.jsonl")
+    : undefined
   const ui = OpenCodeUi.make(connection, {
     screenshotDirectory: launched.media,
-    ...(options.keypressOverlay && launched.recording
-      ? { keypressTimeline: launched.recording.timeline }
-      : {}),
+    ...(keypressTimeline === undefined ? {} : { keypressTimeline }),
   })
   yield* ui.waitFor((state) => state.focused.editor, {
     timeout: 30_000,
@@ -134,26 +139,27 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
   }
 
   const publicRecording: Recording =
-    recording === undefined || managedRecording === undefined
-      ? {
-          path: undefined,
-          timeline: undefined,
-          mark: () => Effect.void,
-          finish: () => Effect.succeed(undefined),
-        }
+    recording === undefined
+      ? { mark: () => Effect.void }
       : {
-          path: recording.video,
-          timeline: recording.timeline,
           mark: (label: string) =>
             Effect.tryPromise({
               try: () => appendMark(recording.timeline, label),
               catch: (cause) => error("recording.mark", cause),
             }),
-          finish: () => managedRecording.exportRecording,
         }
   return {
     ui,
     recording: publicRecording,
+    ...(recording === undefined || managedRecording === undefined
+      ? {}
+      : {
+          _recording: {
+            path: recording.video,
+            timeline: recording.timeline,
+            finish: () => managedRecording.exportRecording,
+          },
+        }),
     compatibility: connection.compatibility,
     _exitCode: launched.process.exitCode.pipe(
       Effect.mapError((cause) => error("tui.exit", cause)),
