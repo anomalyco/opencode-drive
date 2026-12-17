@@ -26,6 +26,7 @@ export const runProgram = Effect.fn("Cli.runProgram")((
           stdin: "inherit",
           stdout: "capture",
           stderr: "inherit",
+          terminateGraceMs: 10_000,
         })
         yield* Effect.sync(() => forwardRunnerOutput(result.stdout))
         if (result.status !== 0) {

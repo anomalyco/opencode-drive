@@ -30,9 +30,8 @@ export async function prepareModule(
   await Bun.write(
     runner,
     [
-      'import * as Effect from "effect/Effect"',
-      `import { runModuleFile } from ${JSON.stringify(runModule)}`,
-      `await Effect.runPromise(runModuleFile(${JSON.stringify(program)}, ${JSON.stringify(options)}))`,
+      `import { runModuleFileMain } from ${JSON.stringify(runModule)}`,
+      `runModuleFileMain(${JSON.stringify(program)}, ${JSON.stringify(options)})`,
       "",
     ].join("\n"),
   )

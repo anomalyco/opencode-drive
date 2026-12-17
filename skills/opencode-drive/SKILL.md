@@ -65,7 +65,10 @@ nothing else on stdout: `replay: <absolute path to .replay.zip>` and one
 startup fails after the file was written. Effect logs, script output, child
 processes, and errors go to stderr; programmatic `make`/`useReport` print no
 export lines. The same paths are on `RunReport.replay` and
-`RunReport.recordings`. `check` type-checks without running and appends focused
+`RunReport.recordings`. `SIGINT` and `SIGTERM` interrupt the run, run Effect
+finalizers to stop spawned OpenCode, TUI and Rune processes, and remove temp
+directories; unexpected server, TUI and Rune exit errors include the child's
+stderr tail. `check` type-checks without running and appends focused
 migration hints when it finds Promise-style script callbacks. `script init`
 creates a starter and refuses to overwrite an existing file.
 

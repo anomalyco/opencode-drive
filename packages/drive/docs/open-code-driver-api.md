@@ -31,7 +31,10 @@ opencode-drive script init <file.ts>
   fails after the file was written. Effect logs, script output, child
   processes, and errors go to stderr; programmatic `make`/`useReport` print
   no export lines. The same archive and MP4 paths are on `RunReport.replay`
-  and `RunReport.recordings`.
+  and `RunReport.recordings`. `SIGINT`/`SIGTERM` interrupt the program and run
+  Effect finalizers, stopping spawned OpenCode, TUI and Rune processes and
+  removing temp directories. Unexpected server, TUI and Rune exit errors include
+  the tail of that child's stderr log.
 - **`check`** type-checks a script without running it, using the launching
   installation's Drive API, Effect, Bun declarations, and `tsgo`. It does not
   modify the script's directory.

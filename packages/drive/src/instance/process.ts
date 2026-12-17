@@ -25,12 +25,16 @@ export interface SpawnOptions {
   readonly stdin?: "inherit" | "ignore"
   readonly stdout?: "inherit" | "ignore" | { readonly path: string }
   readonly stderr?: "inherit" | "ignore" | { readonly path: string }
+  /** How long termination waits after SIGTERM before escalating to SIGKILL. Defaults to 1 second for spawn and 10 seconds for run. */
+  readonly terminateGraceMs?: number
 }
 
 export interface Running {
   readonly pid: number
   readonly exitCode: Effect.Effect<number, ProcessError>
   readonly isRunning: Effect.Effect<boolean, ProcessError>
+  /** Last 4000 characters of this process's stderr log, when it writes to a file. */
+  readonly stderrTail: Effect.Effect<string>
   readonly terminate: Effect.Effect<void, ProcessError>
 }
 
@@ -72,7 +76,8 @@ export const spawn = Effect.fn("Process.spawn")(function* (
       stdin: options.stdin ?? "ignore",
       stdout: outputMode(options.stdout),
       stderr: outputMode(options.stderr),
-      killSignal: "SIGKILL",
+      killSignal: "SIGTERM",
+      forceKillAfter: options.terminateGraceMs ?? 1_000,
     }),
   ).pipe(
     Scope_.provide(processScope),
@@ -116,7 +121,7 @@ export const spawn = Effect.fn("Process.spawn")(function* (
         return undefined
       }
       const graceful = yield* handle.kill({ killSignal: "SIGTERM" }).pipe(
-        Effect.timeoutOption(1_000),
+        Effect.timeoutOption(options.terminateGraceMs ?? 1_000),
         Effect.mapError((cause) => processError("terminate", command, cause)),
       )
       if (Option.isNone(graceful))
@@ -134,12 +139,23 @@ export const spawn = Effect.fn("Process.spawn")(function* (
     Effect.forkIn(parentScope),
   )
 
+  const stderrPath =
+    typeof options.stderr === "object" ? options.stderr.path : undefined
   return {
     pid: Number(handle.pid),
     exitCode,
     isRunning: handle.isRunning.pipe(
       Effect.mapError((cause) => processError("status", command, cause)),
     ),
+    stderrTail: stderrPath === undefined
+      ? Effect.succeed("")
+      : Effect.tryPromise({
+          try: () => Bun.file(stderrPath).text(),
+          catch: (cause) => cause,
+        }).pipe(
+          Effect.map((text) => text.slice(-4_000)),
+          Effect.catch(() => Effect.succeed("")),
+        ),
     terminate,
   } satisfies Running
 })
@@ -162,7 +178,8 @@ export const run = Effect.fn("Process.run")(function* (
           stdin: options.stdin ?? "ignore",
           stdout: captureMode(options.stdout),
           stderr: captureMode(options.stderr),
-          killSignal: "SIGKILL",
+          killSignal: "SIGTERM",
+          forceKillAfter: options.terminateGraceMs ?? 10_000,
         }),
       ).pipe(Effect.mapError((cause) => processError("spawn", command, cause)))
       const stdout = yield* collectOutput(

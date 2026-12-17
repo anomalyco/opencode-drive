@@ -1,3 +1,4 @@
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -30,7 +31,7 @@ const runModuleFileEffect = Effect.fn("DriveCli.runModuleFile")(function* (
   if (Cause.hasInterruptsOnly(result.cause))
     return yield* Effect.failCause(result.cause)
   logError(formatFailure(Cause.squash(result.cause)))
-  process.exit(1)
+  process.exitCode = 1
 })
 
 export const runModuleFile = (file: string, options: RunnerOptions = {}) =>
@@ -67,6 +68,14 @@ function installCliOutput() {
     console.debug = originalDebug
     setExportReporter(undefined)
   }
+}
+
+/**
+ * Runs the program as the process main fiber so SIGINT/SIGTERM interrupt it
+ * and run all scoped finalizers before the runner exits.
+ */
+export const runModuleFileMain = (file: string, options: RunnerOptions = {}) => {
+  NodeRuntime.runMain(runModuleFile(file, options))
 }
 
 function isProvidedEffect(value: unknown): value is Effect.Effect<unknown, unknown> {

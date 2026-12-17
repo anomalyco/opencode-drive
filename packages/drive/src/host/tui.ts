@@ -299,11 +299,21 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
         yield* started._exitCode.pipe(
           Effect.flatMap((status) =>
             Ref.get(stopping).pipe(
-              Effect.flatMap((stopping) =>
-                stopping
-                  ? Effect.void
-                  : ctx.reportUnexpectedExit?.(ctx.hostId, status) ?? Effect.void,
-              ),
+              Effect.flatMap((stopping) => {
+                if (stopping || ctx.reportUnexpectedExit === undefined)
+                  return Effect.void
+                return started._stderrTail.pipe(
+                  Effect.flatMap((tail) => {
+                    const detail = tail.trim()
+                    return ctx.reportUnexpectedExit?.({
+                      hostId: ctx.hostId,
+                      kindLabel: "OpenCode TUI",
+                      status,
+                      ...(detail === "" ? {} : { detail }),
+                    }) ?? Effect.void
+                  }),
+                )
+              }),
             ),
           ),
           Effect.catchCause(() => Effect.void),

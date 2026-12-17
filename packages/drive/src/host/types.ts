@@ -42,6 +42,15 @@ export interface HostRecordingHandle {
   readonly finish: () => Effect.Effect<string, unknown>
 }
 
+export interface UnexpectedHostExit {
+  readonly hostId: string
+  /** Human-readable host process label, e.g. "OpenCode TUI" or "Rune desktop". */
+  readonly kindLabel: string
+  readonly status: number
+  /** Captured stderr tail, when the host process wrote one. */
+  readonly detail?: string
+}
+
 export interface HostContext {
   readonly hostId: string
   readonly instance: OpenCodeInstance.Instance
@@ -57,7 +66,7 @@ export interface HostContext {
   /** Keeps a recording across host stops so RunReport.recordings includes it. */
   readonly addRecording?: (recording: HostRecordingHandle) => void
   /** Reports a host process that exited without being stopped; fails the run. */
-  readonly reportUnexpectedExit?: (hostId: string, status: number) => Effect.Effect<void>
+  readonly reportUnexpectedExit?: (exit: UnexpectedHostExit) => Effect.Effect<void>
 }
 
 export interface Host<

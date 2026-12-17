@@ -24,6 +24,7 @@ import {
   type HostRecordingHandle,
   type QueryContext,
   type StepRecorder,
+  type UnexpectedHostExit,
 } from "./types.js"
 
 export interface EnvironmentHostSlot extends HostSlot {
@@ -56,7 +57,7 @@ export interface EnvironmentOptions {
   }
   readonly network: OpenCodeNetworkService
   readonly guard?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
-  readonly reportUnexpectedExit?: (hostId: string, status: number) => Effect.Effect<void>
+  readonly reportUnexpectedExit?: (exit: UnexpectedHostExit) => Effect.Effect<void>
 }
 
 export interface EnvironmentController {
