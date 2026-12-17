@@ -15,23 +15,26 @@ const runModuleFileEffect = Effect.fn("DriveCli.runModuleFile")(function* (
   options: RunnerOptions = {},
 ) {
   setRunnerOptions(options)
-  const value = yield* Effect.tryPromise({
-    try: async () => {
-      const module: unknown = await import(pathToFileURL(resolve(file)).href)
-      return isRecord(module) ? module.default : undefined
-    },
-    catch: (cause) => cause,
-  })
-  if (!isProvidedEffect(value))
-    return yield* Effect.fail(
-      new Error("program must default-export a fully provided Effect"),
-    )
-  const result = yield* Effect.exit(value)
+  const result = yield* Effect.exit(
+    Effect.gen(function* () {
+      const value = yield* Effect.tryPromise({
+        try: async () => {
+          const module: unknown = await import(pathToFileURL(resolve(file)).href)
+          return isRecord(module) ? module.default : undefined
+        },
+        catch: (cause) => cause,
+      })
+      if (!isProvidedEffect(value))
+        return yield* Effect.fail(
+          new Error("program must default-export a fully provided Effect"),
+        )
+      return yield* value
+    }),
+  )
   if (Exit.isSuccess(result)) return undefined
-  if (Cause.hasInterruptsOnly(result.cause))
-    return yield* Effect.failCause(result.cause)
-  logError(formatFailure(Cause.squash(result.cause)))
-  process.exitCode = 1
+  if (!Cause.hasInterruptsOnly(result.cause))
+    logError(formatFailure(Cause.squash(result.cause)))
+  return yield* Effect.failCause(result.cause)
 })
 
 export const runModuleFile = (file: string, options: RunnerOptions = {}) =>
@@ -75,7 +78,13 @@ function installCliOutput() {
  * and run all scoped finalizers before the runner exits.
  */
 export const runModuleFileMain = (file: string, options: RunnerOptions = {}) => {
-  NodeRuntime.runMain(runModuleFile(file, options))
+  NodeRuntime.runMain(runModuleFile(file, options), {
+    disableErrorReporting: true,
+    teardown: (exit, onExit) => {
+      if (Exit.isSuccess(exit)) return onExit(0)
+      onExit(Cause.hasInterruptsOnly(exit.cause) ? 130 : 1)
+    },
+  })
 }
 
 function isProvidedEffect(value: unknown): value is Effect.Effect<unknown, unknown> {
