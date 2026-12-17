@@ -136,7 +136,11 @@ function applyMaskRule(
     let end = start
     const matchEnd = match.index + match[0].length
     while (end < cells.length && starts[end]! < matchEnd) end += 1
-    if (uniformStyle) {
+    // A complete quoted suggestion (closing quote present) masks across
+    // styled spans, e.g. a dim prompt followed by a differently styled hint.
+    // A truncated hint without its closing quote stays bounded to the starting
+    // style so adjacent panels styled differently are not swallowed.
+    if (uniformStyle && !match[0].endsWith('"')) {
       const style = cells[start]!
       let bounded = start + 1
       while (bounded < end && sameStyle(cells[bounded]!, style)) bounded += 1

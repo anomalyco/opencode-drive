@@ -232,7 +232,10 @@ Numeric `focus`/`click` targets resolve with one `ui.state()` lookup and
 fail `UiWaitTimeoutError` if the element is absent; waiting belongs in queries.
 `Element` targets are sent using their `num` and geometry; `SemanticNode`
 clicks require the `ui.click.semantic` capability and include
-`{ id, instance?, element }`.
+`{ id, instance?, element }`. Replay steps keep the numeric `target` and add
+a `resolved` element identity (`{ id, role?, label? }`) from the state lookup
+and matching semantic node, so action keys stay stable when element numbers
+shift.
 
 Queries:
 
@@ -649,7 +652,10 @@ frames inflate on demand; `readFrame` only accepts `frames/` entries and
 validates them as `TerminalFrame`. `decodeReplay` and `decodeReplaySync`
 validate a parsed `replay.json` object. `Source.tool` is an open string.
 Drive sets `id` to the run artifact directory name and `source` to
-`{ tool: "drive", version }`.
+`{ tool: "drive", version }`, plus `script` (the resolved script path) when
+started with `opencode-drive run`. When replay is exported,
+`tuiConfig.animations` defaults to `false` unless the script sets it
+explicitly.
 
 A replay is one zip archive, `<media>/replay-<runId>.replay.zip`, where
 `<media>` is `<tmp>/opencode-drive/output/<run-id>` unless
@@ -677,16 +683,17 @@ Producer behavior with the default recorder:
   in `hosts`. Each host record has `id`, `kind`, `surface?`, and host-specific
   `meta` (TUI viewport and overlay flags, GUI viewport/scale/theme, tool name).
   Boot observations are recorded with `settled: true`; terminal hosts carry
-  `frame` and `screenHash` (no `screenshot` PNG is rendered for boot), while
-  image hosts carry `screenshot`, `screenHash`, and `snapshot` when available.
+  `frame`, `screenHash`, and a rendered `screenshot` PNG, while image hosts
+  carry `screenshot`, `screenHash`, and `snapshot` when available.
 - **Foreground steps**: one per `act`. The step slot records
   `{ host, op, args }` (omitting `args` when absent) and `tStartNs` before the
   act runs, so steps stay in start order even if the act triggers background
-  steps; after the act it records monotonic nanosecond `tEndNs` since run start,
-  `failures` if the act fails, and `events` emitted during the act. Then it
-  observes every live surface host with `settled: false`, writes terminal
-  frames to `frames/`, and defers PNG rendering until the step's final
-  observation is known.
+  steps; numeric `focus`/`click` args include the resolved element identity
+  alongside the numeric index; after the act it records monotonic nanosecond
+  `tEndNs` since run start, `failures` if the act fails, and `events` emitted
+  during the act. Then it observes every live surface host with
+  `settled: false`, writes terminal frames to `frames/`, and defers PNG
+  rendering until the step's final observation is known.
 - **Settling**: a query captures its wait-start cutoff when the wait begins.
   `settled(description)` re-observes all live surface hosts, merges the fresh
   observations over the selected step's previous ones (fresh ones carry
@@ -700,12 +707,12 @@ Producer behavior with the default recorder:
   after the wait began are never settled by it. Before the first step,
   descriptions go to `boot.meta.waits` and boot is re-observed.
 - **Background steps**: `reserve(action)` appends a step with no observations
-  and a start time; `complete(handle, { args?, status?, error? })` fills the
-  action args (for example LLM outputs), status meta, observations, end time,
-  and `failures` when `error` is set. LLM `respond` steps are reserved when an
-  answer starts and completed with outputs/status
-  `completed | interrupted | abandoned`. Tool handle callbacks reserve/complete
-  `progress`/`succeed`/`fail` steps.
+  and a start time; `complete(handle, { args?, status?, error?, meta? })` fills
+  the action args (for example LLM outputs), status/meta, observations, end
+  time, and `failures` when `error` is set. LLM `respond` steps are reserved
+  when an answer starts and completed with outputs, `meta.status`
+  (`completed | interrupted | abandoned`), and `meta.requestId`. Tool handle
+  callbacks reserve/complete `progress`/`succeed`/`fail` steps.
 - **Events**: title requests record
   `{ host: <llm host id>, name: "title", data: { requestId, title } }`. Events
   emitted during a foreground act attach to that step; otherwise they attach to
@@ -724,7 +731,7 @@ Producer behavior with the default recorder:
   (text, RGB fg/bg, attributes), trailing blank cells trimmed, after masking:
   spinner glyphs (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏▪▫⋯`), the 8-cell `[■⬝]` activity bar followed by
   `" esc interrupt"` at line start (style normalized), composer suggestions after
-  `Ask anything… "` and `Run a command… "` (bounded, uniform style), the devtools
+  `Ask anything… "` and `Run a command… "` (complete quoted suggestions mask across styled spans; truncated hints stay bounded to the starting style), the devtools
   `Server … ○/⦿/● UI` status item, startup overlay lines
   (`Finishing startup…`/`Loading plugins…`), ISO timestamps, compound
   (`1m 2s`) and simple (`12ms`, `3s`, `1m`) durations, clock times,

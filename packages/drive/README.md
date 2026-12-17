@@ -786,7 +786,9 @@ directories, rejects absolute paths, `..` escapes, symlinks, directories, and
 Drive pins `OPENCODE_CONFIG_DIR` to the isolated project's `.opencode`, so
 `cli.json` is global terminal configuration for the fixture. Do not write
 `tui.jsonc`, or write `cli.json` manually in `setup` instead of mutating
-`tuiConfig`; the normalized object is written after setup.
+`tuiConfig`; the normalized object is written after setup. When replay is
+exported, `tuiConfig.animations` defaults to `false` unless the script sets it
+explicitly.
 
 ### Simulated model naming
 
@@ -1002,7 +1004,7 @@ with a surface looked like afterwards.
 {
   "format": "replay-v1",
   "id": "run-7f3a",
-  "source": { "tool": "drive", "version": "3.0.0" },
+  "source": { "tool": "drive", "version": "3.0.0", "script": "examples/patch.ts" },
   "hosts": [
     { "id": "alice", "kind": "opencode-tui", "surface": "terminal",
       "meta": { "viewport": { "cols": 118, "rows": 34 },
@@ -1032,12 +1034,13 @@ with a surface looked like afterwards.
 ```
 
 - **Boot observations**: auto surface hosts are observed before the first step
-  with `settled: true`. Terminal hosts record only `frame` and `screenHash`
-  at boot (no `screenshot` PNG is rendered for boot); image hosts record
-  `screenshot` and `screenHash` (and `snapshot` when available).
-- **Steps**: each foreground act becomes a step. After the act, the recorder
-  observes every live surface host with `settled: false`, writing frames but
-  no PNG yet. A successful `waitFor`, `getElement`, `getNode`, or
+  with `settled: true`. Terminal hosts record `frame`, `screenHash`, and a
+  rendered `screenshot` PNG at boot; image hosts record `screenshot` and
+  `screenHash` (and `snapshot` when available).
+- **Steps**: each foreground act becomes a step; numeric `focus`/`click`
+  targets keep the numeric index plus a `resolved` element identity
+  (`{ id, role?, label? }`). After the act, the recorder observes every live
+  surface host with `settled: false`, writing frames but no PNG yet. A successful `waitFor`, `getElement`, `getNode`, or
   `screenshot` refreshes the latest eligible step's observations with
   `settled: true`, records the wait descriptions in `meta.waits`, and for
   terminal hosts renders that step's final PNG (the `screenshot` field) when
@@ -1047,8 +1050,8 @@ with a surface looked like afterwards.
   once.
 - **LLM answers** are background steps: reserved as
   `{ host: "llm", op: "respond", args: { call: "llm#1" } }` when the answer
-  starts, then completed with the actual `outputs` and `meta.status`
-  (`completed`, `interrupted`, or `abandoned`).
+  starts, then completed with the actual `outputs`, `meta.status`
+  (`completed`, `interrupted`, or `abandoned`), and `meta.requestId`.
 - **Tool handles** reserve and complete background
   `progress`/`succeed`/`fail` steps; raw tool acts are foreground steps.
 - **Client lifecycle**: auto hosts are observed in `boot`; manual hosts join
@@ -1062,7 +1065,8 @@ with a surface looked like afterwards.
 - **Screen hash**: terminal `screenHash` is `sha256:` over styled spans after
   trailing blank cells are trimmed and volatile text is masked: spinner glyphs
   and the 8-cell activity bar, composer example hints
-  (`Ask anything… "..."` / `Run a command… "..."`), the devtools `○ UI`
+  (`Ask anything… "..."` / `Run a command… "..."`, complete suggestions across
+  styled spans), the devtools `○ UI`
   runtime status, startup overlay lines, durations (`12ms`, `3s`, `1m 2s`),
   clock times, ISO timestamps, and ids (`ses_`, `msg_`, `call_`, `prt_`,
   `per_`, `inv_`, `tool_`). Image hosts hash the PNG bytes.

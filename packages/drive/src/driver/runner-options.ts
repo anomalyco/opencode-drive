@@ -4,6 +4,8 @@ export type ExportKind = "replay" | "video"
 /** Runner-level options supplied by the CLI (or programmatically to make/useReport). */
 export interface RunnerOptions {
   readonly export?: ReadonlyArray<ExportKind>
+  /** Resolved script path, recorded in replay source.script. */
+  readonly script?: string
 }
 
 let current: RunnerOptions = {}

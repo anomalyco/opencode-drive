@@ -206,6 +206,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   const pendingFrames = new Map<number, Map<string, Terminal.CapturedFrame>>()
   const stepFailures = new Map<number, unknown>()
   let bootObserve: Record<string, ReplayObservation> = {}
+  let bootFrames = new Map<string, Terminal.CapturedFrame>()
   let bootEvents: Event[] = []
   let bootMeta: Json | undefined
   let bootCaptured = false
@@ -312,12 +313,29 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     })
   })
 
+  const renderBootShotsUnlocked = Effect.gen(function* () {
+    if (bootFrames.size === 0) return
+    let changed = false
+    for (const [hostId, frame] of bootFrames) {
+      const current = bootObserve[hostId]
+      if (current === undefined) continue
+      const shot = yield* store.renderShot(frame)
+      bootObserve = {
+        ...bootObserve,
+        [hostId]: { ...current, screenshot: shot },
+      }
+      changed = true
+    }
+    if (changed) yield* writeBootUnlocked
+  })
+
   const ensureBootUnlocked = (force = false) =>
     Effect.gen(function* () {
       if (bootCaptured) return
       if (!bootReady && !force) return
-      const { observe } = yield* observeAllUnlocked(true)
+      const { observe, frames } = yield* observeAllUnlocked(true)
       bootObserve = observe
+      bootFrames = mergeFrames(bootFrames, frames)
       bootCaptured = true
       yield* writeBootUnlocked
     })
@@ -499,6 +517,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
       readonly args?: unknown
       readonly status?: string
       readonly error?: unknown
+      readonly meta?: Record<string, unknown>
     },
   ) => {
     // Rule for a step that a wait settled while it was still in flight:
@@ -537,6 +556,10 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
           }
         }
         let nextMeta: Json | undefined = metas.get(handle.index)
+        if (update.meta !== undefined) {
+          nextMeta = mergeMeta(nextMeta, update.meta)
+          metas.set(handle.index, nextMeta)
+        }
         if (update.status !== undefined) {
           nextMeta = mergeMeta(nextMeta, { status: update.status })
           metas.set(handle.index, nextMeta)
@@ -548,9 +571,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
           ...(update.error === undefined
             ? {}
             : { failures: [toJson(update.error)] }),
-          ...(update.status === undefined || nextMeta === undefined
-            ? {}
-            : { meta: nextMeta }),
+          ...(nextMeta === undefined ? {} : { meta: nextMeta }),
         }
         yield* store.updateStep(handle.index, patch)
         actions.set(handle.index, action)
@@ -642,12 +663,14 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         }
         if (index === undefined) {
           if (!bootCaptured && bootReady) {
-            const { observe } = yield* observeAllUnlocked(true)
+            const { observe, frames } = yield* observeAllUnlocked(true)
             bootObserve = observe
+            bootFrames = mergeFrames(bootFrames, frames)
             bootCaptured = true
           } else if (bootCaptured) {
-            const { observe } = yield* observeAllUnlocked(true)
+            const { observe, frames } = yield* observeAllUnlocked(true)
             bootObserve = mergeObservations(bootObserve, observe)
+            bootFrames = mergeFrames(bootFrames, frames)
           }
           const base = isRecord(bootMeta) ? { ...bootMeta } : {}
           const waits = Array.isArray(base.waits) ? [...base.waits] : []
@@ -726,6 +749,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         if (finalized !== undefined) return finalized
         yield* flushPendingUnlocked
         yield* ensureBootUnlocked(true)
+        yield* renderBootShotsUnlocked
         const status: "pass" | "fail" = input.status ?? "pass"
         const failedStep = input.failedStep ?? findFailedStep(input)
         const outcome: Outcome =
