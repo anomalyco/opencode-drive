@@ -22,7 +22,10 @@ which also selects its matching protocol and schema packages.
 
 Drive does not download or pin an OpenCode executable: it runs `opencode2` from
 `PATH` unless the script's `opencode` option selects a checkout with `dev` or
-an explicit command with `command`. Drive prefers
+an explicit command with `command`. Launch targets come only from script
+options: there are no `--dev`/`--gui` flags and ambient
+`OPENCODE_DRIVE_DEV`, `OPENCODE_DRIVE_GUI`, and `OPENCODE_DRIVE_RUNE`
+variables are ignored. Drive prefers
 `simulation.handshake` and reports explicit legacy fallback. Set
 `opencode.compatibility` to `"required"` when protocol skew must fail before
 the program runs.
@@ -115,16 +118,17 @@ export default OpenCodeDriver.use(
   },
   ({ act, hosts }) =>
     Effect.gen(function* () {
-      yield* hosts.llm.queue(Llm.text("Hello from the simulated model."))
+      yield* hosts.llm.queue(Llm.text("Hello from Alice's model."))
 
       // Helper: calls act({ host: "alice", op: "submit", args: { text } })
       yield* hosts.alice.submit("Read src/value.ts")
-      yield* hosts.alice.waitFor("Hello from the simulated model.")
+      yield* hosts.alice.waitFor("Hello from Alice's model.")
 
       // Raw act: open the manual host, then press a key on it.
       yield* act({ host: "env", op: "start", args: { host: "bob" } })
+      yield* hosts.llm.queue(Llm.text("Hello from Bob's model."))
       yield* act({ host: "bob", op: "submit", args: { text: "Hello from Bob" } })
-      yield* hosts.bob.waitFor("Hello from the simulated model.")
+      yield* hosts.bob.waitFor("Hello from Bob's model.")
       yield* act({ host: "bob", op: "press", args: { key: "escape" } })
     }),
 )
@@ -183,7 +187,7 @@ OpenCodeDriver.use(
 ### Reports and settlement
 
 Use `OpenCodeDriver.useReport` when the program also needs the schema-validated
-`RunReport`:
+`RunReport`; it returns `{ value, report }`:
 
 ```ts
 import { Effect } from "effect"
@@ -212,19 +216,20 @@ export default OpenCodeDriver.useReport(
 - `retained`: whether `keepArtifacts: true` kept the artifact directory.
 - `recordings`: absolute paths of every exported TUI recording, including ones from hosts stopped mid-run.
 - `compatibility`: negotiated or legacy `EndpointCompatibility` records for the server and every frontend host.
-- `replay`: absolute path to `replay.json` when replay recording ran; absent with `replay: false`.
+- `replay`: absolute path to `replay.json` when the default replay recorder ran; absent with `replay: false` or a custom `recorder`.
 
 ```ts
 import { Effect } from "effect"
-import { OpenCodeDriver, tui } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
 export default Effect.scoped(
   Effect.gen(function* () {
     const driver = yield* OpenCodeDriver.make({
-      hosts: { alice: tui() },
+      hosts: { alice: tui(), llm: llm() },
     })
+    yield* driver.hosts.llm.queue(Llm.text("Hello from the simulated model."))
     yield* driver.hosts.alice.submit("Hello")
-    yield* driver.hosts.alice.waitFor("Hello")
+    yield* driver.hosts.alice.waitFor("Hello from the simulated model.")
     const report = yield* driver.settle()
     yield* Effect.log(`replay: ${report.replay}`)
   }),
@@ -237,9 +242,9 @@ scope, and the program must call `settle()` before leaving that scope.
 stops hosts, finishes recordings, and finalizes the replay.
 
 Settlement failures are program failures. Settlement fails when a normal LLM
-request is unanswered, when a static tool call remains unsettled, or when an
-export fails. An unexpected host process exit fails the run. Timeout severity
-is split: `UiWaitTimeoutError` (a wait or immediate numeric-target deadline) is
+request is unanswered, when a static tool call remains unsettled, when a
+dynamic tool invocation remains unsettled, or when an export fails. An
+unexpected host process exit fails the run. Timeout severity is split: `UiWaitTimeoutError` (a wait or immediate numeric-target deadline) is
 catchable and safe to branch on; `UiTimeoutError` (an unanswered UI RPC) aborts
 the whole run even when caught.
 
@@ -298,8 +303,8 @@ Queries read state and are not recorded as actions:
 - `recording` is typed only on hosts created with `recording: true`; it exposes `mark(label)`, `finish()`, `path`, and `timeline`.
 
 Successful `waitFor`, `getElement`, `getNode`, and `screenshot` queries mark
-the current step's replay observation as settled and refresh every observed
-host.
+the latest eligible step's replay observation as settled (or refresh `boot`
+before the first act) and refresh every observed host.
 
 ### `gui` hosts
 
@@ -312,19 +317,20 @@ set), `viewport?: { width, height }` (points; default 1280×800),
 `scale?: number` (device pixels per point; default 2), `theme?: "dark" | "light"`
 (system appearance; default `"dark"`), `open?: "auto" | "manual"`,
 `env?: Record<string, string>`, and `timeout?: number` (startup deadline in
-milliseconds, including a checkout build). One of `binary` or `checkout` is
-required.
+milliseconds, including a checkout build; defaults to 120000 for a `binary`
+and 900000 for a `checkout` build). One of `binary` or `checkout` is required.
 
-`gui()` accepts the same UI action helpers and raw ops as `tui()`, including
-`focus`/`click` targets: numeric targets resolve with one `state()` lookup and
-fail `UiWaitTimeoutError` when absent, while `Element` and `SemanticNode`
-targets are sent identity-checked. Its queries
+`gui()` accepts the same UI action helpers and raw ops as `tui()`. Numeric
+`focus`/`click` targets resolve with one `state()` lookup and fail
+`UiWaitTimeoutError` when absent; an `Element` target (`focus` or `click`) or
+a `SemanticNode` target (`click`) is sent identity-checked. Its queries
 are the same minus `capture`, plus `captureImage()` returning Rune's PNG frame.
 `screenshot(name?)` saves that image. Coordinates and sizes (mouse, click
 positions, element bounds, resize) are logical points. On macOS the Cmd key is
 `super`; elsewhere Rune maps `ctrl` to the shortcut modifier. Rune renders with
 Mesa lavapipe on Linux when `VK_ICD_FILENAMES` is unset, needs no GPU or display,
-and does not support recording.
+and does not support recording. This is the only desktop host; there is no
+Electron/Playwright desktop path.
 
 ```ts
 import { Effect } from "effect"
@@ -355,7 +361,7 @@ export default OpenCodeDriver.use(
 `llm(options?)` attaches the simulated model controller to the run's backend
 endpoint and records answers. Options: `requestTimeout?: number` (per backend
 RPC, milliseconds) and `settlementTimeout?: number` (time allowed for queued
-and active responses to settle, milliseconds).
+and active responses to settle, milliseconds). Both default to 30,000 ms.
 
 `hosts.<id>` queries:
 
@@ -463,8 +469,10 @@ export default OpenCodeDriver.use(
         }),
         Llm.finish("tool-calls"),
       )
+      yield* hosts.llm.queue(Llm.text("Compiled successfully."))
       yield* hosts.alice.submit("Compile the project")
       yield* hosts.alice.waitFor("Controlled success")
+      yield* hosts.alice.waitFor("Compiled successfully.")
     }),
 )
 ```
@@ -510,21 +518,23 @@ export default OpenCodeDriver.use(
         }),
         Llm.finish("tool-calls"),
       )
+      yield* hosts.llm.queue(Llm.text("Compiled successfully."))
       yield* hosts.alice.submit("Compile the project")
       const shell = yield* hosts.shell.take("call_shell")
       yield* hosts.shell.progress(shell.id, `Running ${shell.input.command}\n`)
       yield* hosts.shell.succeed(shell.id, { output: "Controlled success\n", exit: 0 })
+      yield* hosts.alice.waitFor("Compiled successfully.")
     }),
 )
 ```
 
 All `tool()` hosts are coordinated through one controller and one dynamic
 attachment batch. Static adapters append their OpenCode plugin configuration
-to `config.plugins` after `setup` runs (before the project is written), and
-undeclared tools keep their real OpenCode implementations. Each call may emit
-progress and then succeed or fail exactly once. Handle callbacks are recorded
-as background `progress`/`succeed`/`fail` steps; raw acts and helpers are
-foreground steps. Settlement fails if a foreground static tool call remains
+to `config.plugins` after `setup` runs (before the configs are written and
+committed), and undeclared tools keep their real OpenCode implementations.
+Each call may emit progress and then succeed or fail exactly once. Handle
+callbacks are recorded as background `progress`/`succeed`/`fail` steps; raw
+acts and helpers are foreground steps. Settlement fails if a foreground static tool call remains
 unsettled; detached background shells are excluded and interrupted at
 shutdown. Settlement also clears dynamic registrations on the server.
 
@@ -535,7 +545,7 @@ namespace may not collide with the configured static adapters.
 
 ```ts
 import { Effect } from "effect"
-import { OpenCodeDriver, tool } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tool, tui } from "opencode-drive"
 
 const lookup = {
   name: "lookup",
@@ -549,9 +559,26 @@ const lookup = {
 } as const
 
 export default OpenCodeDriver.use(
-  { hosts: { lookup: tool(lookup) } },
+  {
+    hosts: {
+      alice: tui(),
+      llm: llm(),
+      lookup: tool(lookup),
+    },
+  },
   ({ act, hosts }) =>
     Effect.gen(function* () {
+      yield* hosts.llm.queue(
+        Llm.toolCall({
+          index: 0,
+          id: "call_lookup",
+          name: "lookup",
+          input: { query: "answer" },
+        }),
+        Llm.finish("tool-calls"),
+      )
+      yield* hosts.llm.queue(Llm.text("The answer is 42."))
+      yield* hosts.alice.submit("Look up the answer")
       const call = yield* hosts.lookup.take("call_lookup")
       yield* act({
         host: "lookup",
@@ -569,6 +596,7 @@ export default OpenCodeDriver.use(
           },
         },
       })
+      yield* hosts.alice.waitFor("The answer is 42.")
     }),
 )
 ```
@@ -662,10 +690,10 @@ export default OpenCodeDriver.use(
 
 ### Network chaos
 
-Set `network: true` to route every launched TUI through a controllable chaos
-TCP proxy (each TUI is pinned to `--server` through the proxy, so reconnects
-always cross it). The Drive control plane and `opencode` SDK stay clean; only
-the TUI's HTTP and SSE traffic degrades.
+Set `network: true` to route every launched TUI and `gui` host through a
+controllable chaos TCP proxy (frontends are pinned to `--server` through the
+proxy, so reconnects always cross it). The Drive control plane and `opencode`
+SDK stay clean; only the frontend's HTTP and SSE traffic degrades.
 
 ```ts
 import { Effect } from "effect"
@@ -685,10 +713,10 @@ export default OpenCodeDriver.use(
         args: { latencyMs: 400, jitterMs: 200 },
       })
       yield* hosts.alice.submit("How slow is this?")
+      yield* hosts.alice.waitFor("Recovered.")
       yield* act({ host: "env", op: "network", args: { blackhole: true } })
       const dropped = yield* act({ host: "env", op: "cut" })
       yield* act({ host: "env", op: "heal" })
-      yield* hosts.alice.waitFor("Recovered.")
       yield* Effect.log(`${yield* network.connections()} connections, dropped ${dropped}`)
     }),
 )
@@ -726,10 +754,12 @@ The isolated project and configuration are applied in a fixed order:
    first and Drive's tool plugin is appended last.
 6. Drive writes both configs as stable formatted JSON. With `project.git: true`,
    it creates a repository and commits the complete pre-launch state with fixed
-   Git identity and timestamps. Existing Git metadata is never replaced.
+   Git identity and timestamps. If Git metadata already exists,
+   `project.git: true` fails instead of replacing it.
 
 `fs.writeFile` is rooted inside the simulated project, creates parent
 directories, rejects absolute paths, `..` escapes, symlinks, directories, and
+(when the project uses Git: `project.git: true` or existing Git metadata)
 `.git` writes.
 
 `tuiConfig` contains current V2 CLI settings under its public option name.
@@ -798,10 +828,18 @@ export default OpenCodeDriver.use(
 
 ```ts
 import { Effect, Stream } from "effect"
-import { Llm } from "opencode-drive"
+import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
-yield* hosts.llm.serve((_request, index) =>
-  Stream.make(Llm.text(`Response ${index + 1}`)),
+export default OpenCodeDriver.use(
+  { hosts: { alice: tui(), llm: llm() } },
+  ({ hosts }) =>
+    Effect.gen(function* () {
+      yield* hosts.llm.serve((_request, index) =>
+        Stream.make(Llm.text(`Response ${index + 1}`)),
+      )
+      yield* hosts.alice.submit("Hello")
+      yield* hosts.alice.waitFor("Response 1")
+    }),
 )
 ```
 
@@ -892,10 +930,11 @@ Every hosts run records `replay-v1` by default. Opt out with `replay: false`
   shots/<sha256>.<ext>          # PNG screenshots, content-addressed and shared
 ```
 
-The default media directory is
-`<system tmp>/opencode-drive/output/<run-id>/generation-0`; set
-`OPENCODE_DRIVE_MEDIA_DIR` to a stable directory. Screenshots and recordings
-use the same media root.
+The default media root is `<system tmp>/opencode-drive/output`, giving
+`<system tmp>/opencode-drive/output/<run-id>/generation-0` for a run; set
+`OPENCODE_DRIVE_MEDIA_DIR` to choose another root (runs still nest
+`<run-id>/generation-0` under it). Screenshots and recordings use the same
+media root.
 
 A replay is one run: a list of hosts, a boot observation, steps, and an
 outcome. Each step is one action `{ host, op, args }` plus what every live host
@@ -941,11 +980,13 @@ with a surface looked like afterwards.
 - **Steps**: each foreground act becomes a step. After the act, the recorder
   observes every live surface host with `settled: false`, writing frames but
   no PNG yet. A successful `waitFor`, `getElement`, `getNode`, or
-  `screenshot` refreshes the last step's observations with `settled: true`,
-  records the wait descriptions in `meta.waits`, and renders that step's
-  final PNG (the `screenshot` field) when the next step starts or at
-  finalize. Frames written for every observation are content-addressed, so
-  identical frames are stored once.
+  `screenshot` refreshes the latest eligible step's observations with
+  `settled: true`, records the wait descriptions in `meta.waits`, and for
+  terminal hosts renders that step's final PNG (the `screenshot` field) when
+  the next step starts or at finalize. Before the first act, a successful wait
+  refreshes the boot observation and records `boot.meta.waits`. Frames written
+  for every observation are content-addressed, so identical frames are stored
+  once.
 - **LLM answers** are background steps: reserved as
   `{ host: "llm", op: "respond", args: { call: "llm#1" } }` when the answer
   starts, then completed with the actual `outputs` and `meta.status`
@@ -957,16 +998,23 @@ with a surface looked like afterwards.
   `stop`. Stopped host recordings are still exported.
 - **Outcome**: `pass` or `fail` with optional `failure` and `failedStep`. A
   caught `UiWaitTimeoutError` can still end in a passing run (the step keeps its
-  `failures` entry). A failing program attributes its active step; errors
-  outside any act do not set `failedStep`.
+  `failures` entry). A failing program attributes the failing act step when
+  the fatal error matches its recorded failure; errors outside any act do not
+  set `failedStep`.
 - **Screen hash**: terminal `screenHash` is `sha256:` over styled spans after
-  trailing blank cells are trimmed and volatile text is masked: spinner glyphs,
-  durations (`12ms`, `3s`, `1m 2s`), clock times, ISO timestamps, and ids
-  (`ses_`, `msg_`, `call_`, `prt_`, `per_`, `inv_`, `tool_`). Image hosts
-  hash the PNG bytes.
-- **Replay tree viewer concept**: each run is one path through the tree. The
-  viewer reads every `*/replay/replay.json` under a root (or receives replay
-  documents directly) and builds the tree in memory with a pure `buildTree`:
+  trailing blank cells are trimmed and volatile text is masked: spinner glyphs
+  and the 8-cell activity bar, composer example hints
+  (`Ask anything… "..."` / `Run a command… "..."`), the devtools `○ UI`
+  runtime status, startup overlay lines, durations (`12ms`, `3s`, `1m 2s`),
+  clock times, ISO timestamps, and ids (`ses_`, `msg_`, `call_`, `prt_`,
+  `per_`, `inv_`, `tool_`). Image hosts hash the PNG bytes.
+- **Using replays**: each run writes plain JSON at `RunReport.replay`; read it
+  directly or decode it with `decodeReplay` from `opencode-drive/replay` (the
+  module also exports the replay schemas/types, `screenHash`,
+  `maskScreenText`, and `ReplayStore`). The replay tree viewer is a separate
+  consumer: each run is one path through the tree. It reads every
+  `*/replay/replay.json` under a root (or receives replay documents directly)
+  and builds the tree in memory with a pure `buildTree`:
   roots group by host signature (sorted host ids, kinds, and rendering meta such
   as viewport/surface/renderer), and node keys combine `parentId`, a semantic
   action key, and the state key of all keyed hosts' `screenHash`/`stateHash`.
@@ -1012,8 +1060,9 @@ yield* hosts.alice.click(allow)
 `snapshot`, semantic nodes, and identity-checked semantic clicks are
 negotiated optional capabilities; unsupported endpoints fail locally with
 `UiCapabilityError`. `getElement`/`getNode` fail with ambiguous match errors
-when more than one element matches. Concrete error classes are exported as
-named classes and under `Errors`.
+when more than one element matches. Driver and UI error classes (including
+`HostError`) are exported by name and under `Errors`; tool errors are exported
+as `Tool.Failure`, `Tool.ControlError`, and `Tool.LifecycleError`.
 
 ## OpenCode targets, SDK, and external processes
 
@@ -1056,16 +1105,17 @@ export default OpenCodeDriver.use(
 ```
 
 The environment contains the isolation variables (simulation, registry,
-config, DB, home/XDG paths), not Drive control variables. External processes
-share the service, sessions, and simulated LLM, but Drive does not drive or
-record their terminals.
+config, DB, home/XDG paths, logging) rather than per-process variables such as
+`OPENCODE_DRIVE` and `OPENCODE_DRIVE_MEDIA_DIR`. External processes share the
+service, sessions, and simulated LLM, but Drive does not drive or record their
+terminals.
 
 ## Cancellation
 
 Cancellation uses Effect interruption. Interrupting the script or an
 operation's fiber interrupts in-flight work and runs scoped finalizers; do not
-introduce `AbortSignal` or Promise cancellation wrappers. There is no Promise
-API or compatibility shim.
+introduce `AbortSignal` or Promise cancellation wrappers. The script API is
+Effect-only: there is no Promise API or compatibility shim.
 
 ## Release validation
 

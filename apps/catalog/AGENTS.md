@@ -13,7 +13,7 @@ OpenCode simulation protocol
   ui.capture -> normalized terminal frame
             |
 OpenCode Drive
-  isolated lifecycle + typed UI/LLM control
+  isolated lifecycle + hosts/act + typed UI/LLM/tool control
             |
 Terminal catalog capture runner
   authored scenario + variants + deterministic manifest
@@ -83,14 +83,13 @@ bun run capture -- \
   --theme rosepine
 ```
 
-Each variant must have:
+Each variant records:
 
-- A unique lowercase slug ID.
-- An OpenCode checkout path.
-- A recorded checkout basename and Git revision.
+- A unique lowercase slug ID (derived from the theme and, when multiple revisions are captured, a commit-SHA prefix).
+- The source checkout basename, resolved Git revision and ref, and commit timestamp.
 - An optional OpenCode theme name.
 
-Variants run concurrently with separate `OpenCodeDriver` instances. Steps inside a variant are sequential because later permission, question, subagent, and session states depend on earlier actions. Preserve deterministic manifest ordering regardless of execution concurrency.
+Multiple capture sets run in separate Bun worker processes up to `--jobs` (default 3), each with its own `OpenCodeDriver` lifecycle. Within one set, the baseline and each lifecycle scenario run sequentially in isolated Drive runs; steps inside a scenario are sequential because later permission, question, subagent, and session states depend on earlier actions. Preserve deterministic manifest ordering regardless of execution concurrency.
 
 The MVP displays one active variant at a time. In the viewer, left/right moves through flow steps and up/down changes the active variant. Do not add split comparison unless explicitly requested.
 
@@ -134,8 +133,8 @@ For UI changes, verify in a real browser at desktop and mobile widths:
 
 - Every expected canvas loads without console errors.
 - Intrinsic dimensions equal `cols * 10` by `rows * 20`.
-- Left/right moves through flow steps; up/down switches variants.
-- Up/down moves screens only inside the viewer.
+- In the viewer, left/right moves through flow steps and up/down switches capture sets; outside the viewer, Shift+Up/Down switches capture sets.
+- Plain up/down outside the viewer scrolls the page without changing screens or capture sets.
 - The page has no horizontal overflow on mobile.
 
 For protocol changes, also run the OpenCode simulation tests and the full OpenCode Drive test suite.
@@ -161,4 +160,4 @@ Do not deploy from a feature branch. For an exceptional local deployment, run `b
 
 ## Dependencies
 
-The catalog consumes OpenCode Drive as a Bun workspace dependency (`"opencode-drive": "workspace:*"`) and imports only its published entry points (`opencode-drive`, `opencode-drive/driver`, `opencode-drive/client` for protocol schemas, and the browser-safe `opencode-drive/frame` for renderer geometry). Never import package-internal `src/` paths.
+The catalog consumes OpenCode Drive as a Bun workspace dependency (`"opencode-drive": "workspace:*"`) and imports only its published entry points (`opencode-drive`, `opencode-drive/driver`, `opencode-drive/llm` for LLM outputs, `opencode-drive/client` for protocol schemas, and the browser-safe `opencode-drive/frame` for renderer geometry). Never import package-internal `src/` paths.
