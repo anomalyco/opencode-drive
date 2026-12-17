@@ -17,7 +17,6 @@ import type {
   Project,
   Setup,
 } from "../project.js"
-import type * as OpenCodeSdk from "./opencode.js"
 import packageJson from "../../package.json" with { type: "json" }
 import * as ReplayRecorder from "../replay/recorder.js"
 import * as ReplayStore from "../replay/store.js"
@@ -42,7 +41,6 @@ import { isLlmHost, llmOptionsOf } from "../host/llm.js"
 import { bindToolHosts } from "../host/tool.js"
 import {
   noopRecorder,
-  type Host,
   type Hosts,
   type HostsContext,
   type HostsDriver,
@@ -83,7 +81,6 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
     const exports = normalizeExports(
       runnerOptions.export ?? getRunnerOptions().export,
     )
-    const video = exports.includes("video")
     const replay = exports.includes("replay")
     const script = runnerOptions.script ?? getRunnerOptions().script
     if (
@@ -105,9 +102,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
           ),
         )
     }
-    const declaredEntries = Object.entries(options.hosts) as Array<
-      [string, Host<any, any, any, any, any, any>]
-    >
+    const declaredEntries = Object.entries(options.hosts)
     const llmHosts = declaredEntries.filter(([, host]) => isLlmHost(host))
     if (llmHosts.length > 1)
       return yield* Effect.fail(
@@ -137,7 +132,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
       prepare: entries.flatMap(([hostId, host]) =>
         host.prepare === undefined
           ? []
-          : [{ hostId, prepare: host.prepare }],
+          : [{ hostId, prepare: (ctx) => host.prepare!(ctx) }],
       ),
     })
     const target = OpenCodeServer.resolveTarget(options.opencode)
@@ -183,7 +178,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
         ? Effect.succeed<string | undefined>(undefined)
         : activeReplayRecorder.finalize(input).pipe(
             Effect.mapError((cause) => error("replay.finalize", cause)),
-            Effect.map((path) => path as string),
+            Effect.map((path) => path),
             Effect.tap((path) =>
               Effect.sync(() => {
                 if (replayReported) return
@@ -198,7 +193,13 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
     ): Effect.Effect<RunReport, OpenCodeDriverError> =>
       replay === undefined
         ? Effect.succeed(report)
-        : decodeRunReport({ ...report, replay }).pipe(
+        : decodeRunReport({
+            artifacts: report.artifacts,
+            retained: report.retained,
+            recordings: report.recordings,
+            compatibility: report.compatibility,
+            replay,
+          }).pipe(
             Effect.mapError((cause) => error("report.make", cause)),
           )
     if (activeReplayRecorder !== undefined)
@@ -253,7 +254,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
         ).pipe(Effect.asVoid),
     })
     yield* toolHosts.bindControls(prepared.tools)
-    const opencode = (yield* controller.startServer()) as OpenCodeSdk.OpenCode
+    const opencode = yield* controller.startServer()
     yield* toolHosts.attachDynamic()
     yield* controller.startAuto()
     if (activeReplayRecorder !== undefined)
@@ -347,7 +348,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
         if (Exit.isFailure(settlement))
           return yield* Effect.failCause(settlement.cause)
         return settlement.value
-      }) as Effect.Effect<RunReport, HostsSettleError>
+      })
     const settle = () =>
       Effect.gen(function* () {
         const settled = yield* Effect.exit(settleWithFailure())
@@ -370,7 +371,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
         if (Exit.isFailure(finalizeExit))
           return yield* Effect.failCause(finalizeExit.cause)
         return yield* withReplay(settled.value, finalizeExit.value)
-      }) as Effect.Effect<RunReport, HostsSettleError>
+      })
     return {
       context,
       failure: Effect.raceFirst(prepared.failure, Deferred.await(hostExitFailure)),

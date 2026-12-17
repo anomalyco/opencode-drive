@@ -9,6 +9,7 @@ import { error as driverError, type OpenCodeDriverError } from "../driver/error.
 import type * as LlmController from "../driver/llm-controller.js"
 import type { Network as OpenCodeNetworkService, NetworkConditions } from "../driver/network.js"
 import type * as OpenCodeInstance from "../instance/runtime.js"
+import type * as OpenCodeSdk from "../driver/opencode.js"
 import type { ExportKind } from "../driver/runner-options.js"
 import type { ReplayStoreError } from "../replay/store.js"
 import type {
@@ -30,7 +31,7 @@ import {
 export interface EnvironmentHostSlot extends HostSlot {
   readonly id: string
   readonly scopes: Ref.Ref<Option.Option<Scope.Closeable>>
-  current: unknown | undefined
+  current: unknown
   readonly queries: Map<unknown, Record<string, unknown>>
 }
 
@@ -52,7 +53,7 @@ export interface EnvironmentOptions {
   readonly recorder: StepRecorder
   readonly exports: ReadonlyArray<ExportKind>
   readonly server: {
-    readonly launch: () => Effect.Effect<unknown, EnvError>
+    readonly launch: () => Effect.Effect<OpenCodeSdk.OpenCode, EnvError>
     readonly kill: () => Effect.Effect<void, EnvError>
   }
   readonly network: OpenCodeNetworkService
@@ -63,7 +64,7 @@ export interface EnvironmentOptions {
 export interface EnvironmentController {
   readonly slots: ReadonlyMap<string, EnvironmentHostSlot>
   readonly act: (op: string, args: unknown) => Effect.Effect<unknown, EnvError>
-  readonly startServer: () => Effect.Effect<unknown, EnvError>
+  readonly startServer: () => Effect.Effect<OpenCodeSdk.OpenCode, EnvError>
   readonly startAuto: () => Effect.Effect<void, HostError | ReplayStoreError>
   readonly stopAll: () => Effect.Effect<void>
   readonly hostApi: (
@@ -90,6 +91,22 @@ function messageOf(cause: unknown): string {
 
 function hostError(host: string, reason: HostError["reason"], message: string) {
   return new HostError({ host, reason, message })
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+const isNetworkConditions = (value: unknown): value is NetworkConditions => {
+  if (!isRecord(value)) return false
+  for (const key of ["latencyMs", "jitterMs"]) {
+    if (key in value && value[key] !== undefined && typeof value[key] !== "number")
+      return false
+  }
+  for (const key of ["blackhole", "refuseNew"]) {
+    if (key in value && value[key] !== undefined && typeof value[key] !== "boolean")
+      return false
+  }
+  return true
 }
 
 export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
@@ -135,6 +152,7 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
         return yield* Effect.failCause(stopExit.cause)
       if (Exit.isFailure(unregisterExit))
         return yield* Effect.failCause(unregisterExit.cause)
+      return undefined
     })
 
   const startSlot = (
@@ -224,7 +242,7 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
       return undefined
     })
 
-  const startServer = (): Effect.Effect<unknown, EnvError> =>
+  const startServer = (): Effect.Effect<OpenCodeSdk.OpenCode, EnvError> =>
     Effect.gen(function* () {
       if (yield* Ref.get(serverRunning))
         return yield* Effect.fail(
@@ -243,19 +261,17 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
         )
       yield* options.server.kill()
       yield* Ref.set(serverRunning, false)
+      return undefined
     })
 
   const readTarget = (
     op: string,
     args: unknown,
   ): Effect.Effect<string, HostError> => {
-    if (
-      typeof args === "object" &&
-      args !== null &&
-      "host" in args &&
-      typeof (args as { readonly host: unknown }).host === "string"
-    )
-      return Effect.succeed((args as { readonly host: string }).host)
+    if (typeof args === "object" && args !== null && "host" in args) {
+      const target = args.host
+      if (typeof target === "string") return Effect.succeed(target)
+    }
     return Effect.fail(
       hostError(
         "env",
@@ -319,7 +335,15 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
           return undefined
         }
         case "network":
-          yield* options.network.set(args as NetworkConditions)
+          if (!isNetworkConditions(args))
+            return yield* Effect.fail(
+              hostError(
+                "env",
+                "unknown-op",
+                "env network requires network conditions",
+              ),
+            )
+          yield* options.network.set(args)
           return undefined
         case "cut":
           return yield* options.network.killConnections()
@@ -366,6 +390,11 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
       ? options.guard(result)
       : result
 
+  const asEffect = (result: unknown) =>
+    Effect.isEffect(result)
+      ? result
+      : Effect.die(new Error("host method did not return an Effect"))
+
   const cachedQueries = (
     slot: EnvironmentHostSlot,
     current: unknown,
@@ -373,7 +402,8 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
   ): Record<string, unknown> => {
     let cached = slot.queries.get(current)
     if (cached === undefined) {
-      cached = slot.host.queries(current, queryContext) as Record<string, unknown>
+      const queries: unknown = slot.host.queries(current, queryContext)
+      cached = isRecord(queries) ? queries : {}
       slot.queries.set(current, cached)
     }
     return cached
@@ -400,12 +430,7 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
           Effect.flatMap((current) => {
             const cached = cachedQueries(slot, current, queryContext)
             const recording = cached.recording
-            if (
-              typeof recording !== "object" ||
-              recording === null ||
-              !Object.hasOwn(recording, member) ||
-              typeof (recording as Record<string, unknown>)[member] !== "function"
-            )
+            if (!isRecord(recording) || !Object.hasOwn(recording, member))
               return Effect.fail(
                 hostError(
                   slot.id,
@@ -413,13 +438,16 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
                   `host "${slot.id}" does not expose recording.${member}`,
                 ),
               )
-            const fn = (recording as Record<string, unknown>)[member] as (
-              ...args: unknown[]
-            ) => unknown
-            return applyGuard(fn.apply(recording, args)) as Effect.Effect<
-              unknown,
-              unknown
-            >
+            const fn: unknown = recording[member]
+            if (typeof fn !== "function")
+              return Effect.fail(
+                hostError(
+                  slot.id,
+                  "unknown-op",
+                  `host "${slot.id}" does not expose recording.${member}`,
+                ),
+              )
+            return asEffect(applyGuard(Reflect.apply(fn, recording, args)))
           }),
         ),
       )
@@ -461,9 +489,7 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
                   `host "${slot.id}" has no query "${property}"`,
                 ),
               )
-            return applyGuard(
-              (member as (...args: unknown[]) => unknown).apply(cached, args),
-            ) as Effect.Effect<unknown, unknown>
+            return asEffect(applyGuard(Reflect.apply(member, cached, args)))
           }),
         ),
       )
@@ -476,7 +502,10 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
   ): unknown => {
     const slot = slots.get(id)
     if (slot === undefined) return {}
-    const helpers = slot.host.helpers(boundAct as never) as Record<string, unknown>
+    const helpersResult: unknown = Reflect.apply(slot.host.helpers, slot.host, [
+      boundAct,
+    ])
+    const helpers = isRecord(helpersResult) ? helpersResult : {}
     return new Proxy(
       {},
       {
@@ -510,8 +539,8 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
       if (Exit.isSuccess(result)) paths.push(result.value)
     const settled = Exit.asVoidAll(results)
     return {
-      paths: paths as ReadonlyArray<string>,
-      exit: settled as Exit.Exit<void, OpenCodeDriverError>,
+      paths,
+      exit: settled,
     }
   })
 

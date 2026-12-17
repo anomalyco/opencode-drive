@@ -121,13 +121,12 @@ describe("public exports", () => {
 
   it("ships every public entry and root source file in the package", () => {
     const files = packageJson.files
-    expect(files).toContain("src/errors.ts")
-    expect(files).toContain("src/index.ts")
+    const included = (relative: string) =>
+      files.some((entry) => relative === entry || relative.startsWith(entry + "/"))
+    expect(included("src/errors.ts")).toBe(true)
+    expect(included("src/index.ts")).toBe(true)
     for (const target of Object.values(packageJson.exports)) {
-      const relative = target.replace(/^\.\//, "")
-      expect(
-        files.some((entry) => relative === entry || relative.startsWith(entry + "/")),
-      ).toBe(true)
+      expect(included(target.replace(/^\.\//, ""))).toBe(true)
     }
   })
 

@@ -107,7 +107,7 @@ export interface Host<
   observe?(i: Instance): Effect.Effect<Observation, unknown>
   stop(i: Instance): Effect.Effect<void>
   queries(i: Instance, ctx: QueryContext): Queries
-  helpers(act: BoundAct<Ops, E>): Helpers
+  helpers(this: void, act: BoundAct<Ops, E>): Helpers
 }
 
 export type BoundAct<Ops extends OpMap, E> = <K extends keyof Ops & string>(
@@ -131,7 +131,11 @@ export interface StepHandle {
 export interface StepRecorder {
   register(
     hostId: string,
-    host: { readonly kind: string; readonly surface?: "terminal" | "image"; readonly meta?: unknown },
+    host: {
+      readonly kind: string
+      readonly surface?: "terminal" | "image"
+      readonly meta?: unknown
+    },
     observe?: Effect.Effect<Observation, unknown>,
   ): Effect.Effect<void>
   unregister(hostId: string): Effect.Effect<void>
@@ -150,7 +154,11 @@ export interface StepRecorder {
     },
   ): Effect.Effect<void>
   settled(description: string): Effect.Effect<void>
-  event(event: { readonly host: string; readonly name: string; readonly data?: unknown }): Effect.Effect<void>
+  event(event: {
+    readonly host: string
+    readonly name: string
+    readonly data?: unknown
+  }): Effect.Effect<void>
 }
 
 export const noopRecorder: StepRecorder = {
@@ -229,12 +237,16 @@ export interface Act<HS extends Hosts> {
       readonly op: Op
     } & ArgsField<OpsOf<HS[K]>[Op]["args"]>,
   ): Effect.Effect<OpsOf<HS[K]>[Op]["reply"], ErrorOf<HS[K]> | HostError>
-  <K extends ManualKeys<HS> | "server">(
-    action: { readonly host: "env"; readonly op: "start"; readonly args: { readonly host: K } },
-  ): Effect.Effect<void, EnvError>
-  <K extends ClientKeys<HS> | "server">(
-    action: { readonly host: "env"; readonly op: "stop"; readonly args: { readonly host: K } },
-  ): Effect.Effect<void, EnvError>
+  (action: {
+    readonly host: "env"
+    readonly op: "start"
+    readonly args: { readonly host: ManualKeys<HS> | "server" }
+  }): Effect.Effect<void, EnvError>
+  (action: {
+    readonly host: "env"
+    readonly op: "stop"
+    readonly args: { readonly host: ClientKeys<HS> | "server" }
+  }): Effect.Effect<void, EnvError>
   (action: { readonly host: "env"; readonly op: "restart"; readonly args: { readonly host: "server" } }): Effect.Effect<void, EnvError>
   (action: { readonly host: "env"; readonly op: "network"; readonly args: NetworkConditions }): Effect.Effect<void, EnvError>
   (action: { readonly host: "env"; readonly op: "cut"; readonly args?: never }): Effect.Effect<number, EnvError>
