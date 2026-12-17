@@ -9,8 +9,9 @@ import { prepareModule } from "../script/tooling.js"
 export const runProgram = Effect.fn("Cli.runProgram")((
   file: string,
   options: RunnerOptions = {},
-) =>
-  Effect.acquireUseRelease(
+) => {
+  const script = resolve(file)
+  return Effect.acquireUseRelease(
     Effect.tryPromise({
       try: () => mkdtemp(join(tmpdir(), "opencode-drive-run-")),
       catch: (cause) => cause,
@@ -18,7 +19,7 @@ export const runProgram = Effect.fn("Cli.runProgram")((
     (artifacts) =>
       Effect.gen(function* () {
         const runner = yield* Effect.tryPromise({
-          try: () => prepareModule(artifacts, resolve(file), options),
+          try: () => prepareModule(artifacts, script, { ...options, script }),
           catch: (cause) => cause,
         })
         const result = yield* Process.run([process.execPath, runner], {
@@ -39,8 +40,8 @@ export const runProgram = Effect.fn("Cli.runProgram")((
         return undefined
       }),
     (artifacts) => Effect.promise(() => rm(artifacts, { recursive: true, force: true })),
-  ),
-)
+  )
+})
 
 /**
  * The runner's stdout is kept machine-readable: only Drive's `replay:` and

@@ -106,6 +106,7 @@ describe("opencode-drive", () => {
     expect(await Bun.file(join(media, "replay")).exists()).toBe(false)
     const archive = readReplaySync(replayZip)
     expect(archive.replay.format).toBe("replay-v1")
+    expect(archive.replay.source.script).toBe(fixture("script.ts"))
     expect(archive.replay.outcome).toEqual({ status: "pass" })
     expect(archive.files).toContain("replay.json")
     expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)

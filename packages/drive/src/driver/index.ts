@@ -85,6 +85,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
     )
     const video = exports.includes("video")
     const replay = exports.includes("replay")
+    const script = runnerOptions.script ?? getRunnerOptions().script
     if (
       options === undefined ||
       typeof (options as { readonly hosts?: unknown }).hosts !== "object" ||
@@ -123,10 +124,14 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
     const bound = yield* bindToolHosts(declaredEntries)
     const entries = bound.entries
     const toolHosts = bound.coordinator
+    const tuiConfig =
+      replay && options.tuiConfig?.animations === undefined
+        ? { ...options.tuiConfig, animations: false }
+        : options.tuiConfig
     const project = yield* OpenCodeProject.make({
       project: options.project,
       config: options.config,
-      tui: options.tuiConfig,
+      tui: tuiConfig,
       setup: ToolController.composeSetup(toolHosts.controller, options.setup),
       keepArtifacts: options.keepArtifacts,
       prepare: entries.flatMap(([hostId, host]) =>
@@ -158,7 +163,11 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
       const media = yield* instance.media
       const store = yield* ReplayStore.make(media, {
         id: basename(instance.artifacts),
-        source: { tool: "drive", version: packageJson.version },
+        source: {
+          tool: "drive",
+          version: packageJson.version,
+          ...(script === undefined ? {} : { script }),
+        },
         hosts: [],
       }).pipe(Effect.mapError((cause) => error("replay.init", cause)))
       const created = yield* ReplayRecorder.make(store, { deferBoot: true })

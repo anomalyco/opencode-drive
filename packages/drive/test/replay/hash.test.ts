@@ -168,6 +168,27 @@ describe("screenHash", () => {
     }),
   )
 
+  it.effect("masks complete composer suggestions split across styled spans", () =>
+    Effect.sync(() => {
+      const twoSpan = (hint: string) =>
+        spanFrame([
+          { text: "Ask anything… ", color: fg },
+          { text: `"${hint}"`, color: blue },
+        ])
+      expect(screenHash(twoSpan("Fix broken tests"))).toBe(
+        screenHash(twoSpan("What is the tech stack of this project?")),
+      )
+      const command = (hint: string) =>
+        spanFrame([
+          { text: "Run a command… ", color: fg },
+          { text: `"${hint}"`, color: blue },
+        ])
+      expect(screenHash(command("ls -la"))).toBe(
+        screenHash(command("git status")),
+      )
+    }),
+  )
+
   it.effect("bounds prompt suggestion masking to the hint text", () =>
     Effect.sync(() => {
       // Real rotating prompt/command placeholders still collapse.

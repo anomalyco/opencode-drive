@@ -74,6 +74,20 @@ export const makeAct = Effect.fn("Hosts.makeAct")(function* (
         )
       return yield* slot.host.act(instance.value, action.op, action.args)
     })
+  const refine = (
+    action: ActAction,
+    slot: HostSlot | undefined,
+  ): Effect.Effect<unknown> => {
+    if (action.host === "env" || slot?.host.refineAction === undefined)
+      return Effect.succeed(undefined)
+    return Effect.gen(function* () {
+      const instance = yield* Ref.get(slot.instances)
+      if (Option.isNone(instance)) return undefined
+      return yield* slot.host
+        .refineAction!(instance.value, action.op, action.args)
+        .pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+    })
+  }
   return (action: ActAction): Effect.Effect<unknown, unknown> => {
     const recorded: RecordedAction =
       action.args === undefined
@@ -100,7 +114,16 @@ export const makeAct = Effect.fn("Hosts.makeAct")(function* (
         ),
       )
     return semaphore.withPermit(
-      Effect.suspend(() => options.recorder.step(recorded, apply)),
+      Effect.suspend(() =>
+        Effect.gen(function* () {
+          const refined = yield* refine(action, slot)
+          const enriched =
+            refined === undefined
+              ? recorded
+              : { host: recorded.host, op: recorded.op, args: refined }
+          return yield* options.recorder.step(enriched, apply)
+        }),
+      ),
     )
   }
 })

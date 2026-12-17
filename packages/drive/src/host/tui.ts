@@ -183,6 +183,9 @@ function resolveElement(
 }
 
 export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O> {
+  // Numeric click/focus targets resolved by refineAction for replay recording
+  // are reused by act so each action performs one state lookup.
+  const refinedElements = new WeakMap<object, Frontend.Element>()
   const launchOptions: Omit<OpenCodeTui.TuiOptions, "record"> = {
     ...(options?.keypressOverlay === undefined ? {} : { keypressOverlay: options.keypressOverlay }),
     ...(options?.pointerOverlay === undefined ? {} : { pointerOverlay: options.pointerOverlay }),
@@ -207,8 +210,16 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
         return i.ui.arrow((args as TuiOps["arrow"]["args"]).direction).pipe(Effect.asVoid)
       case "focus": {
         const target = (args as TuiOps["focus"]["args"]).target
+        const cached =
+          typeof target === "number" &&
+          typeof args === "object" &&
+          args !== null
+            ? refinedElements.get(args as object)
+            : undefined
         return (typeof target === "number"
-          ? resolveElement(i, "focus", target)
+          ? cached === undefined
+            ? resolveElement(i, "focus", target)
+            : Effect.succeed(cached)
           : Effect.succeed(target)
         ).pipe(
           Effect.flatMap((element) => i.ui.focus(element)),
@@ -218,12 +229,20 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
       case "click": {
         const clickArgs = args as TuiOps["click"]["args"]
         const target = clickArgs.target
+        const cached =
+          typeof target === "number" &&
+          typeof args === "object" &&
+          args !== null
+            ? refinedElements.get(args as object)
+            : undefined
         const resolved: Effect.Effect<
           Frontend.Element | Frontend.SemanticNode,
           OpenCodeUi.OperationError | OpenCodeUi.UiWaitTimeoutError
         > =
           typeof target === "number"
-            ? resolveElement(i, "click", target)
+            ? cached === undefined
+              ? resolveElement(i, "click", target)
+              : Effect.succeed(cached)
             : Effect.succeed(target)
         return resolved.pipe(
           Effect.flatMap((element) => i.ui.click(element, clickArgs.position)),
@@ -329,6 +348,43 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
         } satisfies TuiInstance
       }),
     act,
+    refineAction: (i, op, args) => {
+      if (
+        (op !== "focus" && op !== "click") ||
+        typeof args !== "object" ||
+        args === null
+      )
+        return Effect.succeed(undefined)
+      const record = args as Record<string, unknown>
+      const target = record.target
+      if (typeof target !== "number") return Effect.succeed(undefined)
+      return Effect.gen(function* () {
+        const state = yield* i.ui.state()
+        const element = state.elements.find((candidate) => candidate.num === target)
+        if (element === undefined) return undefined
+        refinedElements.set(record, element)
+        const node = yield* i.ui
+          .snapshot()
+          .pipe(
+            Effect.map((snapshot) =>
+              snapshot.nodes.find((candidate) => candidate.element === element.num),
+            ),
+            Effect.catchCause(() => Effect.succeed(undefined)),
+          )
+        return {
+          ...record,
+          resolved: {
+            id: element.id,
+            ...(node === undefined
+              ? {}
+              : {
+                  role: node.role,
+                  ...(node.label === undefined ? {} : { label: node.label }),
+                }),
+          },
+        }
+      }).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+    },
     observe: (i) =>
       Effect.gen(function* () {
         const frame = yield* i.ui.capture()

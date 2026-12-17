@@ -509,15 +509,19 @@ recorder ran, unset otherwise; `run` prints `replay: <absolute path>` to
 stdout. Default media is `<system tmp>/opencode-drive/output/<run-id>`;
 set `OPENCODE_DRIVE_MEDIA_DIR` for a stable root.
 
-`replay.json` holds `hosts` (id, kind, surface, metadata such as viewport and
-overlay flags), `boot` (observations after auto hosts open), `steps`, and
-`outcome`. Each step records one action `{ host, op, args }` (or a background
-step), the `observe` map of every live surface host afterwards (terminal
-`frame` path and `screenHash`; image `screenshot` and `screenHash`, plus
-`snapshot` when available), monotonic `tStartNs`/`tEndNs`, and `failures` or
-`events` when present. Terminal observations get a `screenshot` PNG rendered
-lazily once the step's final observation is known; boot terminal observations
-have `settled: true` but no `screenshot` PNG.
+`replay.json` holds `source` (`script` is the resolved script path for
+`opencode-drive run`), `hosts` (id, kind, surface, metadata such as viewport
+and overlay flags), `boot` (observations after auto hosts open), `steps`, and
+`outcome`. With replay exported, `tuiConfig.animations` defaults to `false`
+unless the script sets it. Each step records one action `{ host, op, args }` (or
+a background step; numeric `focus`/`click` targets include a resolved
+`{ id, role?, label? }` element identity alongside the numeric index), the
+`observe` map of every live surface host afterwards (terminal `frame` path
+and `screenHash`; image `screenshot` and `screenHash`, plus `snapshot` when
+available), monotonic `tStartNs`/`tEndNs`, and `failures` or `events` when
+present. Terminal observations get a `screenshot` PNG rendered lazily once the
+step's final observation is known, and terminal boot observations carry a
+rendered `screenshot` PNG too.
 
 Settling rules:
 
@@ -528,8 +532,8 @@ Settling rules:
   not settled by it; waits before the first step go to `boot.meta.waits`.
   Repeated waits re-settle the latest step only when no unsettled step remains.
 - LLM answers are background `respond` steps reserved at start and completed
-  with actual outputs and `meta.status` (`completed`, `interrupted`,
-  `abandoned`); tool handle callbacks reserve/complete background
+  with actual outputs, `meta.status` (`completed`, `interrupted`,
+  `abandoned`), and `meta.requestId`; tool handle callbacks reserve/complete background
   `progress`/`succeed`/`fail` steps, while raw tool acts are foreground steps.
 - `env` `start`/`stop` steps add or remove manual client observations; stopped
   hosts' recordings are still exported.
@@ -551,7 +555,7 @@ schema, and `Source.tool` is an open string. Render a frame with `renderFrame`
 from `opencode-drive/recording`, or validate a parsed `replay.json` with
 `decodeReplay`/`decodeReplaySync`. Terminal `screenHash` is `sha256:` over styled spans
 after trailing blank cells are trimmed and volatile text is masked (spinner
-glyphs and the 8-cell activity bar, composer prompt suggestions, devtools
+glyphs and the 8-cell activity bar, composer prompt suggestions (across styled spans when complete), devtools
 runtime status, startup overlay, durations, clock times, ISO timestamps, and
 `ses_/msg_/call_/prt_/per_/inv_/tool_` ids); image observations hash the PNG
 bytes. `maskScreenText` and `screenHash` are exported from

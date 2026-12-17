@@ -94,6 +94,16 @@ export interface Host<
     op: K,
     args: Ops[K]["args"],
   ): Effect.Effect<Ops[K]["reply"], E>
+  /**
+   * Enriches the recorded action arguments for a foreground step before it
+   * starts (for example, resolved click/focus element identity). Failures keep
+   * the original recorded arguments.
+   */
+  refineAction?(
+    i: Instance,
+    op: string,
+    args: unknown,
+  ): Effect.Effect<unknown, unknown>
   observe?(i: Instance): Effect.Effect<Observation, unknown>
   stop(i: Instance): Effect.Effect<void>
   queries(i: Instance, ctx: QueryContext): Queries
@@ -136,6 +146,7 @@ export interface StepRecorder {
       readonly args?: unknown
       readonly status?: string
       readonly error?: unknown
+      readonly meta?: Record<string, unknown>
     },
   ): Effect.Effect<void>
   settled(description: string): Effect.Effect<void>
