@@ -10,7 +10,7 @@
     },
     "packages/drive": {
       "name": "opencode-drive",
-      "version": "2.5.0",
+      "version": "3.0.0",
       "bin": {
         "opencode-drive": "bin/opencode-drive",
       },
@@ -36,7 +36,7 @@
         "vitest": "5.0.3",
       },
       "peerDependencies": {
-        "effect": "4.0.1",
+        "effect": "^4.0.1",
       },
     },
   },
