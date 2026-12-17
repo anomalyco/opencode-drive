@@ -124,7 +124,7 @@ export interface TuiBaseQueries {
 
 export type TuiRecording = Recording
 
-export type TuiQueries<O extends TuiHostOptions = TuiHostOptions> = TuiBaseQueries & {
+export type TuiQueries = TuiBaseQueries & {
   readonly recording: TuiRecording
 }
 
@@ -140,7 +140,7 @@ export interface TuiInstance {
 export type TuiHost<O extends TuiHostOptions = {}> = Host<
   TuiInstance,
   TuiOps,
-  TuiQueries<O>,
+  TuiQueries,
   TuiHelpers,
   OpenOf<O>,
   TuiError
@@ -182,7 +182,13 @@ function resolveElement(
   })
 }
 
-export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O> {
+export function tui(
+  options: TuiHostOptions & { readonly open: "manual" },
+): TuiHost<{ readonly open: "manual" }>
+export function tui(options?: TuiHostOptions): TuiHost
+export function tui(
+  options?: TuiHostOptions,
+): TuiHost<{ readonly open: "manual" }> | TuiHost {
   // Numeric click/focus targets resolved by refineAction for replay recording
   // are reused by act so each action performs one state lookup.
   const refinedElements = new WeakMap<object, Frontend.Element>()
@@ -192,84 +198,73 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
     ...(options?.viewport === undefined ? {} : { viewport: options.viewport }),
   }
 
-  function act<K extends keyof TuiOps & string>(
+  const handlers: {
+    [K in keyof TuiOps]: (
+      i: TuiInstance,
+      args: TuiOps[K]["args"],
+    ) => Effect.Effect<void, TuiError>
+  } = {
+    type: (i, args) => i.ui.type(args.text).pipe(Effect.asVoid),
+    press: (i, args) => i.ui.press(args.key, args.modifiers).pipe(Effect.asVoid),
+    enter: (i) => i.ui.enter().pipe(Effect.asVoid),
+    arrow: (i, args) => i.ui.arrow(args.direction).pipe(Effect.asVoid),
+    focus: (i, args) => {
+      const target = args.target
+      const cached =
+        typeof target === "number" ? refinedElements.get(args) : undefined
+      return (typeof target === "number"
+        ? cached === undefined
+          ? resolveElement(i, "focus", target)
+          : Effect.succeed(cached)
+        : Effect.succeed(target)
+      ).pipe(
+        Effect.flatMap((element) => i.ui.focus(element)),
+        Effect.asVoid,
+      )
+    },
+    click: (i, args) => {
+      const target = args.target
+      const cached =
+        typeof target === "number" ? refinedElements.get(args) : undefined
+      const resolved: Effect.Effect<
+        Frontend.Element | Frontend.SemanticNode,
+        OpenCodeUi.OperationError | OpenCodeUi.UiWaitTimeoutError
+      > =
+        typeof target === "number"
+          ? cached === undefined
+            ? resolveElement(i, "click", target)
+            : Effect.succeed(cached)
+          : Effect.succeed(target)
+      return resolved.pipe(
+        Effect.flatMap((element) => i.ui.click(element, args.position)),
+        Effect.asVoid,
+      )
+    },
+    mouse: (i, args) => i.ui.mouse(args).pipe(Effect.asVoid),
+    resize: (i, args) => i.ui.resize(args).pipe(Effect.asVoid),
+    submit: (i, args) => i.ui.submit(args.text).pipe(Effect.asVoid),
+  }
+
+  function act<K extends keyof TuiOps>(
     i: TuiInstance,
     op: K,
     args: TuiOps[K]["args"],
   ): Effect.Effect<void, TuiError> {
-    switch (op) {
-      case "type":
-        return i.ui.type((args as TuiOps["type"]["args"]).text).pipe(Effect.asVoid)
-      case "press": {
-        const pressArgs = args as TuiOps["press"]["args"]
-        return i.ui.press(pressArgs.key, pressArgs.modifiers).pipe(Effect.asVoid)
-      }
-      case "enter":
-        return i.ui.enter().pipe(Effect.asVoid)
-      case "arrow":
-        return i.ui.arrow((args as TuiOps["arrow"]["args"]).direction).pipe(Effect.asVoid)
-      case "focus": {
-        const target = (args as TuiOps["focus"]["args"]).target
-        const cached =
-          typeof target === "number" &&
-          typeof args === "object" &&
-          args !== null
-            ? refinedElements.get(args as object)
-            : undefined
-        return (typeof target === "number"
-          ? cached === undefined
-            ? resolveElement(i, "focus", target)
-            : Effect.succeed(cached)
-          : Effect.succeed(target)
-        ).pipe(
-          Effect.flatMap((element) => i.ui.focus(element)),
-          Effect.asVoid,
-        )
-      }
-      case "click": {
-        const clickArgs = args as TuiOps["click"]["args"]
-        const target = clickArgs.target
-        const cached =
-          typeof target === "number" &&
-          typeof args === "object" &&
-          args !== null
-            ? refinedElements.get(args as object)
-            : undefined
-        const resolved: Effect.Effect<
-          Frontend.Element | Frontend.SemanticNode,
-          OpenCodeUi.OperationError | OpenCodeUi.UiWaitTimeoutError
-        > =
-          typeof target === "number"
-            ? cached === undefined
-              ? resolveElement(i, "click", target)
-              : Effect.succeed(cached)
-            : Effect.succeed(target)
-        return resolved.pipe(
-          Effect.flatMap((element) => i.ui.click(element, clickArgs.position)),
-          Effect.asVoid,
-        )
-      }
-      case "mouse":
-        return i.ui.mouse(args as Frontend.MouseParams).pipe(Effect.asVoid)
-      case "resize":
-        return i.ui.resize(args as Frontend.ResizeParams).pipe(Effect.asVoid)
-      case "submit":
-        return i.ui.submit((args as TuiOps["submit"]["args"]).text).pipe(Effect.asVoid)
-      default:
-        return Effect.fail(
-          new HostError({
-            host: i.hostId,
-            reason: "unknown-op",
-            message: `host "${i.hostId}" does not support op "${String(op)}"`,
-          }),
-        )
-    }
+    const handler = handlers[op]
+    if (handler === undefined)
+      return Effect.fail(
+        new HostError({
+          host: i.hostId,
+          reason: "unknown-op",
+          message: `host "${i.hostId}" does not support op "${op}"`,
+        }),
+      )
+    return handler(i, args)
   }
 
-  return {
+  const base: Omit<TuiHost, "open"> = {
     kind: "opencode-tui",
     surface: "terminal",
-    open: (options?.open === "manual" ? "manual" : "auto") as OpenOf<O>,
     lifecycle: true,
     meta: {
       ...(options?.viewport === undefined ? {} : { viewport: options.viewport }),
@@ -355,14 +350,13 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
         args === null
       )
         return Effect.succeed(undefined)
-      const record = args as Record<string, unknown>
-      const target = record.target
+      const target = "target" in args ? args.target : undefined
       if (typeof target !== "number") return Effect.succeed(undefined)
       return Effect.gen(function* () {
         const state = yield* i.ui.state()
         const element = state.elements.find((candidate) => candidate.num === target)
         if (element === undefined) return undefined
-        refinedElements.set(record, element)
+        refinedElements.set(args, element)
         const node = yield* i.ui
           .snapshot()
           .pipe(
@@ -371,8 +365,7 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
             ),
             Effect.catchCause(() => Effect.succeed(undefined)),
           )
-        return {
-          ...record,
+        return Object.assign({}, args, {
           resolved: {
             id: element.id,
             ...(node === undefined
@@ -382,7 +375,7 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
                   ...(node.label === undefined ? {} : { label: node.label }),
                 }),
           },
-        }
+        })
       }).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
     },
     observe: (i) =>
@@ -433,7 +426,7 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
             return i.ui.screenshot(name).pipe(Effect.tap(() => settled))
           }),
       }
-      return { ...base, recording: i.recording } as TuiQueries<O>
+      return { ...base, recording: i.recording }
     },
     helpers: (bound) => ({
       submit: (text) => bound("submit", { text }),
@@ -448,5 +441,7 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
       mouse: (params) => bound("mouse", params),
       resize: (size) => bound("resize", size),
     }),
-  } satisfies TuiHost<O>
+  }
+  if (options?.open === "manual") return { ...base, open: "manual" }
+  return { ...base, open: "auto" }
 }
