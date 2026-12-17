@@ -4,8 +4,6 @@ Host `act` operations and typed helpers mirror the canonical OpenCode simulation
 
 `submit` on UI hosts and `screenshot` on UI queries are the two deliberate Drive-local conveniences. A terminal exposes `capture` (a renderer-neutral RGBA terminal frame); Drive implements `screenshot` by calling `capture`, rendering that frame to a PNG, and returning its absolute path. An image frontend exposes `captureImage` (a PNG); its `screenshot` writes that image as is. Do not add `screenshot` to the OpenCode wire protocol, require an OpenCode endpoint to declare a media directory, or expose media-directory bookkeeping in normal usage. Backend LLM and tool control belongs in scripts through hosts and `act`, never CLI flags.
 
-`packages/drive` is the generic published package. `apps/catalog` owns OpenCode-specific flow IDs, taxonomies, captures, and review UI; the package must not import the app.
-
 ## Writing Probe Scripts
 
 Gotchas learned the hard way in `packages/drive/test/manual/`; prefer the helpers in `test/manual/tui-regressions/support.ts` over reimplementing them.
