@@ -51,6 +51,22 @@ export type DriverExportsCompleteErrors = Assert<
     HasExport<typeof import("../src/driver/index.js"), "ToolLifecycleError">
 >
 
+export type RootErrorTypesAreExported = [
+  import("../src/index.js").ToolFailure,
+  import("../src/index.js").ToolControlError,
+  import("../src/index.js").ToolLifecycleError,
+  import("../src/index.js").RpcClientError,
+]
+export type DriverErrorTypesAreExported = [
+  import("../src/driver/index.js").FileSystemError,
+  import("../src/driver/index.js").ReplayStoreError,
+  import("../src/driver/index.js").ReplayArchiveError,
+  import("../src/driver/index.js").RpcClientError,
+  import("../src/driver/index.js").ToolFailure,
+  import("../src/driver/index.js").ToolControlError,
+  import("../src/driver/index.js").ToolLifecycleError,
+]
+
 // @ts-expect-error TuiLaunchError is not exported from the root entry.
 export type RemovedRootTuiLaunchError = import("../src/index.js").TuiLaunchError
 // @ts-expect-error GuiInstance is not exported from the root entry.
