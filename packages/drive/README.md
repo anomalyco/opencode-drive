@@ -98,7 +98,10 @@ written. The same paths are on `RunReport.replay` and
 `RunReport.recordings`. All other output goes to stderr: Effect logs, script
 `console.log` output, and child processes. Programmatic
 `OpenCodeDriver.make`/`useReport` never print export lines. There is no
-environment variable for exports.
+environment variable for exports. `SIGINT` and `SIGTERM` interrupt the run,
+wait for Effect finalizers to stop OpenCode, TUI and Rune processes, and remove
+temp directories before exiting; an unexpected server, TUI or Rune exit error
+includes the tail of that child's stderr log.
 
 Create a starter and type-check scripts with:
 

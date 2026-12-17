@@ -232,12 +232,14 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
       network: prepared.network,
       exports,
       guard,
-      reportUnexpectedExit: (hostId, status) =>
+      reportUnexpectedExit: ({ hostId, kindLabel, status, detail }) =>
         Deferred.fail(
           hostExitFailure,
           error(
-            "tui.exit",
-            `OpenCode TUI "${hostId}" exited with status ${status}`,
+            kindLabel === "Rune desktop" ? "gui.exit" : "tui.exit",
+            `${kindLabel} "${hostId}" exited with status ${status}${
+              detail === undefined || detail === "" ? "" : `\n\n${detail}`
+            }`,
           ),
         ).pipe(Effect.asVoid),
     })

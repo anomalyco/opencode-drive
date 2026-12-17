@@ -394,9 +394,58 @@ describe("gui host", () => {
 
           expect(failure).toMatchObject({
             _tag: "OpenCodeDriverError",
-            operation: "tui.exit",
+            operation: "gui.exit",
           })
-          expect(failure.message).toContain('"desktop" exited with status 0')
+          expect(failure.message).toContain('Rune desktop "desktop" exited with status 0')
+        }),
+      ),
+    20_000,
+  )
+
+  it.live(
+    "keeps Rune stderr in an unexpected gui exit error",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const root = yield* temporary
+          const binary = join(root, "opencode-desktop")
+          yield* Effect.promise(() =>
+            writeFile(
+              binary,
+              `#!/bin/sh\necho "rune crash stderr" >&2\nexec "${process.execPath}" "${resolve("test", "fixtures", "fake-rune.ts")}" "$@"\n`,
+            ).then(() => chmod(binary, 0o755)),
+          )
+          const trigger = join(root, "exit-trigger")
+          const failure = yield* OpenCodeDriver.use(
+            {
+              hosts: {
+                desktop: gui({
+                  binary,
+                  env: { FAKE_RUNE_EXIT_TRIGGER: trigger },
+                }),
+              },
+              opencode: { command: fakeOpenCode },
+            },
+            () =>
+              Effect.promise(() => Bun.write(trigger, "")).pipe(
+                Effect.andThen(Effect.never),
+              ),
+          ).pipe(
+            Effect.timeoutOrElse({
+              duration: 10_000,
+              orElse: () =>
+                Effect.die(new Error("Rune exit was not reported")),
+            }),
+            Effect.flip,
+          )
+
+          expect(failure).toMatchObject({
+            _tag: "OpenCodeDriverError",
+            operation: "gui.exit",
+          })
+          expect(failure.message).toContain('Rune desktop "desktop" exited with status 0')
+          expect(failure.message).toContain("rune crash stderr")
+          expect(failure.message).not.toContain("OpenCode TUI")
         }),
       ),
     20_000,

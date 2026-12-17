@@ -578,6 +578,74 @@ describe("hosts core runtime", () => {
     }),
   )
 
+  it.live("includes the TUI stderr tail in an unexpected host TUI exit error", () =>
+    Effect.gen(function* () {
+      const failure = yield* OpenCodeDriver.use(
+        {
+          hosts: { alice: tui() },
+          opencode: {
+            command: [
+              ...quietFakeOpenCode,
+              "write-stdio",
+              "crash",
+              "exit-on-trigger",
+            ],
+          },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            yield* Effect.promise(() =>
+              Bun.write(`${ctx.artifacts}/exit-trigger`, ""),
+            )
+            return yield* Effect.never
+          }),
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: 10_000,
+          orElse: () => Effect.die(new Error("host TUI exit was not reported")),
+        }),
+        Effect.flip,
+      )
+
+      expect(failure).toMatchObject({
+        _tag: "OpenCodeDriverError",
+        operation: "tui.exit",
+      })
+      expect(failure.message).toContain(
+        'OpenCode TUI "alice" exited with status 1',
+      )
+      expect(failure.message).toContain("fake opencode client stderr")
+    }),
+  )
+
+  it.live("includes server stderr when the server exits before it is ready", () =>
+    Effect.gen(function* () {
+      const failure = yield* OpenCodeDriver.use(
+        {
+          hosts: {},
+          opencode: {
+            command: [
+              process.execPath,
+              "-e",
+              "console.error('server start stderr'); process.exit(1)",
+            ],
+          },
+        },
+        () => Effect.void,
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: 10_000,
+          orElse: () => Effect.die(new Error("server startup failure was not reported")),
+        }),
+        Effect.flip,
+      )
+
+      expect(failure).toMatchObject({ _tag: "OpenCodeDriverError" })
+      expect(failure.message).toContain("OpenCode exited with status 1")
+      expect(failure.message).toContain("server start stderr")
+    }),
+  )
+
   it.live("fails make + settle with the fatal UiTimeoutError guard", () =>
     Effect.gen(function* () {
       const failure = yield* Effect.scoped(

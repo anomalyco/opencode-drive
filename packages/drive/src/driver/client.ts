@@ -46,6 +46,7 @@ interface ManagedTui {
   readonly _recording?: ManagedRecordingHandle
   readonly compatibility: SimulationConnector.EndpointCompatibility
   readonly _exitCode: Effect.Effect<number, OpenCodeDriverError>
+  readonly _stderrTail: Effect.Effect<string>
 }
 
 export const make = Effect.fn("OpenCodeTui.make")(function* (
@@ -164,6 +165,7 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
     _exitCode: launched.process.exitCode.pipe(
       Effect.mapError((cause) => error("tui.exit", cause)),
     ),
+    _stderrTail: launched.process.stderrTail,
   } satisfies ManagedTui
 })
 

@@ -146,7 +146,11 @@ const exitHost: Host<
   start: (ctx) =>
     Effect.succeed({
       report: (status) =>
-        (ctx.reportUnexpectedExit ?? (() => Effect.void))(ctx.hostId, status),
+        (ctx.reportUnexpectedExit ?? (() => Effect.void))({
+          hostId: ctx.hostId,
+          kindLabel: "OpenCode TUI",
+          status,
+        }),
     }),
   act: (instance) => instance.report(1),
   stop: () => Effect.void,

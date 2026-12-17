@@ -28,11 +28,17 @@ export const waitForWebSocket = Effect.fn("OpenCodeInstance.waitForWebSocket")(
       open(url).pipe(Effect.retry(Schedule.spaced(50))),
       process.exitCode.pipe(
         Effect.flatMap((status) =>
-          Effect.fail(
-            instanceError(
-              "wait for endpoint",
-              `OpenCode exited with status ${status} before ${url} became ready`,
-            ),
+          process.stderrTail.pipe(
+            Effect.map((tail) => {
+              const detail = tail.trim()
+              return instanceError(
+                "wait for endpoint",
+                `OpenCode exited with status ${status} before ${url} became ready${
+                  detail === "" ? "" : `\n\n${detail}`
+                }`,
+              )
+            }),
+            Effect.flatMap((failure) => Effect.fail(failure)),
           ),
         ),
       ),

@@ -117,6 +117,15 @@ function exitStatus(cause: unknown): number {
     : 1
 }
 
+function runeExitDetail(cause: unknown): string | undefined {
+  const status = exitStatus(cause)
+  const message = messageOf(cause)
+  const marker = `exited with status ${status}\n\n`
+  const index = message.indexOf(marker)
+  const detail = (index === -1 ? message : message.slice(index + marker.length)).trim()
+  return detail === "" ? undefined : detail
+}
+
 export function gui<const O extends GuiHostOptions = {}>(
   options?: O,
 ): GuiHost<O> {
@@ -233,14 +242,17 @@ export function gui<const O extends GuiHostOptions = {}>(
         yield* launched.failure.pipe(
           Effect.catch((cause) =>
             Ref.get(stopping).pipe(
-              Effect.flatMap((stopping) =>
-                stopping
-                  ? Effect.void
-                  : (ctx.reportUnexpectedExit?.(
-                      ctx.hostId,
-                      exitStatus(cause),
-                    ) ?? Effect.void),
-              ),
+              Effect.flatMap((stopping) => {
+                if (stopping || ctx.reportUnexpectedExit === undefined)
+                  return Effect.void
+                const detail = runeExitDetail(cause)
+                return ctx.reportUnexpectedExit({
+                  hostId: ctx.hostId,
+                  kindLabel: "Rune desktop",
+                  status: exitStatus(cause),
+                  ...(detail === undefined ? {} : { detail }),
+                })
+              }),
             ),
           ),
           Effect.catchCause(() => Effect.void),
