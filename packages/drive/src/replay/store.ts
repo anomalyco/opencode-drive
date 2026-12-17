@@ -1,10 +1,11 @@
-import { mkdir, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import * as Semaphore from "effect/Semaphore"
 import type { Terminal } from "../client/protocol.js"
 import type { CapturedFrame as RecordedCapturedFrame } from "../recording/types.js"
+import { encodeReplayArchive, replayArchiveName } from "./archive.js"
 import { sha256Hex } from "./hash.js"
 import {
   encodeReplay,
@@ -79,6 +80,7 @@ function stripUndefined(value: unknown): unknown {
 }
 
 export interface Store {
+  /** The run media directory containing the replay archive. */
   readonly directory: string
   /** Writes a terminal frame JSON to `frames/<sha>.json` and returns the relative path. */
   writeFrame(frame: Terminal.CapturedFrame): Effect.Effect<string, ReplayStoreError>
@@ -94,7 +96,10 @@ export interface Store {
   setOutcome(outcome: Outcome): Effect.Effect<void>
   /** Registers a host, replacing an existing host with the same id. */
   upsertHost(host: Host): Effect.Effect<void>
-  /** Atomically writes `replay.json` and returns its absolute path. */
+  /**
+   * Atomically writes the `replay-<id>.replay.zip` archive into the run media
+   * directory, removes the loose staging folder, and returns the archive path.
+   */
   finalize(): Effect.Effect<string, ReplayStoreError>
 }
 
@@ -103,7 +108,8 @@ export const make = Effect.fn("ReplayStore.make")(function* (
   options: Options,
 ) {
   const root = resolve(directory)
-  yield* attempt("replay.init", () => mkdir(root, { recursive: true }))
+  const staging = join(root, "replay")
+  yield* attempt("replay.init", () => mkdir(staging, { recursive: true }))
   const lock = yield* Semaphore.make(1)
   const written = new Set<string>()
   const hosts: Host[] = options.hosts.map((host) => stripUndefined(host))
@@ -116,7 +122,7 @@ export const make = Effect.fn("ReplayStore.make")(function* (
   const writeOnce = (relative: string, contents: string | Uint8Array) =>
     Effect.gen(function* () {
       if (written.has(relative)) return
-      const file = join(root, relative)
+      const file = join(staging, relative)
       yield* attempt("replay.write", async () => {
         await mkdir(dirname(file), { recursive: true })
         if (await Bun.file(file).exists()) return
@@ -250,8 +256,21 @@ export const make = Effect.fn("ReplayStore.make")(function* (
           Effect.mapError((cause) => error("replay.finalize", cause)),
         )
         const json = `${JSON.stringify(encoded, undefined, 2)}\n`
-        const file = resolve(root, "replay.json")
-        yield* attempt("replay.finalize", () => atomicWrite(file, json))
+        const files: Record<string, Uint8Array> = {
+          "replay.json": new TextEncoder().encode(json),
+        }
+        for (const relative of written) {
+          const bytes = yield* attempt("replay.finalize", () =>
+            readFile(join(staging, relative)),
+          )
+          files[relative] = new Uint8Array(bytes)
+        }
+        const zip = encodeReplayArchive(files)
+        const file = join(root, replayArchiveName(id))
+        yield* attempt("replay.finalize", () => atomicWrite(file, zip))
+        yield* attempt("replay.cleanup", () =>
+          rm(staging, { recursive: true, force: true }),
+        )
         return file
       }),
     )

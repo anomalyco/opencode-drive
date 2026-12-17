@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import * as Cause from "effect/Cause"
@@ -20,11 +20,10 @@ import {
 import { runMediaDirectory } from "../../src/instance/media.js"
 import { screenHash } from "../../src/replay/hash.js"
 import {
-  decodeReplay,
   ReplayRecorder,
   ReplayStore,
   ReplayStoreError,
-  type Replay,
+  readReplay,
   type ReplayStoreService,
 } from "../../src/replay/index.js"
 
@@ -35,14 +34,16 @@ const fakeOpenCode = [
 ]
 
 const replayFile = (artifacts: string) =>
-  join(runMediaDirectory(artifacts, 0), "replay", "replay.json")
+  join(
+    runMediaDirectory(artifacts, 0),
+    `replay-${basename(artifacts)}.replay.zip`,
+  )
 
-const readReplay = (artifacts: string) =>
+const readRecordedReplay = (artifacts: string) =>
   Effect.gen(function* () {
     const file = replayFile(artifacts)
-    const raw = yield* Effect.promise(() => readFile(file, "utf8"))
-    const replay = yield* decodeReplay(JSON.parse(raw))
-    return { file, replay }
+    const archive = yield* readReplay(file)
+    return { file, replay: archive.replay, archive }
   })
 
 const removeArtifacts = (artifacts: string) =>
@@ -91,12 +92,7 @@ const makeUnitRecorder = () =>
   })
 
 const readReplayAt = (path: string) =>
-  Effect.gen(function* () {
-    const replay: Replay = yield* decodeReplay(
-      JSON.parse(yield* Effect.promise(() => readFile(path, "utf8"))),
-    )
-    return replay
-  })
+  readReplay(path).pipe(Effect.map((archive) => archive.replay))
 
 const terminalObserve = (current: () => Terminal.CapturedFrame) =>
   Effect.sync(() => ({
@@ -127,7 +123,7 @@ describe("ReplayRecorder", () => {
 
       expect(result.report.replay).toBeDefined()
       expect(result.report.replay).toBe(replayFile(result.value))
-      const { replay } = yield* readReplay(result.value)
+      const { replay } = yield* readRecordedReplay(result.value)
       expect(replay.format).toBe("replay-v1")
       expect(replay.source.tool).toBe("drive")
       expect(replay.outcome).toEqual({ status: "pass" })
@@ -181,7 +177,7 @@ describe("ReplayRecorder", () => {
         { export: ["replay"] },
       )
 
-      const { replay } = yield* readReplay(result.value)
+      const { replay } = yield* readRecordedReplay(result.value)
       expect(replay.hosts.map((host) => host.id)).toEqual(["alice", "bob"])
       expect(Object.keys(replay.boot.observe)).toEqual(["alice"])
       expect(replay.steps.map((step) => step.action)).toEqual([
@@ -220,7 +216,7 @@ describe("ReplayRecorder", () => {
 
       expect(failure).toMatchObject({ _tag: "UiWaitTimeoutError" })
       expect(failedArtifacts).toBeDefined()
-      const { replay: failed } = yield* readReplay(failedArtifacts!)
+      const { replay: failed } = yield* readRecordedReplay(failedArtifacts!)
       expect(failed.outcome.status).toBe("fail")
       expect(failed.outcome.failedStep).toBe(1)
       expect(failed.steps).toHaveLength(2)
@@ -245,7 +241,7 @@ describe("ReplayRecorder", () => {
           }),
           { export: ["replay"] },
       )
-      const { replay: passed } = yield* readReplay(caught.value)
+      const { replay: passed } = yield* readRecordedReplay(caught.value)
       expect(passed.outcome).toEqual({ status: "pass" })
       expect(passed.steps).toHaveLength(2)
       expect(passed.steps[1]!.failures).toHaveLength(1)
@@ -270,7 +266,7 @@ describe("ReplayRecorder", () => {
       ).pipe(Effect.flip)
       expect(afterCaught).toBeInstanceOf(Error)
       expect((afterCaught as Error).message).toBe("after caught step")
-      const { replay: unattributed } = yield* readReplay(afterCaughtArtifacts!)
+      const { replay: unattributed } = yield* readRecordedReplay(afterCaughtArtifacts!)
       expect(unattributed.outcome.status).toBe("fail")
       expect(unattributed.outcome.failedStep).toBeUndefined()
       expect(unattributed.steps).toHaveLength(2)
@@ -322,15 +318,12 @@ describe("ReplayRecorder", () => {
           }),
         { export: ["replay"] },
       )
-      const { replay } = yield* readReplay(result.value)
+      const { replay, archive } = yield* readRecordedReplay(result.value)
       expect(replay.steps).toHaveLength(2)
-      const directory = dirname(replayFile(result.value))
-      const frames = yield* Effect.promise(() => readdir(join(directory, "frames")))
-      const shots = yield* Effect.promise(() => readdir(join(directory, "shots")))
       // Boot frame plus one step frame (the unchanged arrow frame is the same bytes).
-      expect(frames).toHaveLength(2)
+      expect(archive.files.filter((entry) => entry.startsWith("frames/"))).toHaveLength(2)
       // One rendered PNG per distinct final step frame.
-      expect(shots).toHaveLength(1)
+      expect(archive.files.filter((entry) => entry.startsWith("shots/"))).toHaveLength(1)
       expect(replay.steps[0]!.observe.alice!.screenshot).toBe(
         replay.steps[1]!.observe.alice!.screenshot,
       )
@@ -356,14 +349,14 @@ describe("ReplayRecorder", () => {
         }),
       )
       expect(result.report.replay).toBe(replayFile(result.artifacts))
-      const { replay } = yield* readReplay(result.artifacts)
+      const { replay } = yield* readRecordedReplay(result.artifacts)
       expect(replay.outcome).toEqual({ status: "pass" })
       expect(replay.steps).toHaveLength(1)
       yield* removeArtifacts(result.artifacts)
     }),
   )
 
-  it.live("writes replay.json when startup fails after the recorder is created", () =>
+  it.live("writes a replay archive when startup fails after the recorder is created", () =>
     Effect.gen(function* () {
       let artifacts = ""
       const failingHost: Host<unknown, EmptyOps, EmptyOps, EmptyOps> = {
@@ -398,7 +391,7 @@ describe("ReplayRecorder", () => {
         reason: "start-failed",
       })
       expect(artifacts).not.toBe("")
-      const { replay } = yield* readReplay(artifacts)
+      const { replay } = yield* readRecordedReplay(artifacts)
       expect(replay.outcome.status).toBe("fail")
       expect(replay.outcome.failure).toMatchObject({
         _tag: "HostError",
@@ -447,7 +440,7 @@ describe("ReplayRecorder", () => {
         (ctx) => Effect.succeed(ctx.artifacts),
         { export: ["replay"] },
       )
-      const { replay } = yield* readReplay(result.value)
+      const { replay } = yield* readRecordedReplay(result.value)
       expect(Object.keys(replay.boot.observe)).toEqual(["alice"])
       expect(replay.steps.map((step) => step.action)).toEqual([
         { host: "early", op: "bg" },
@@ -514,7 +507,8 @@ describe("ReplayRecorder", () => {
       })
       yield* recorder.event({ host: "llm", name: "finished", data: { ok: true } })
       const path = yield* recorder.finalize({ status: "fail", failure: { message: "boom" } })
-      const replay = yield* readReplayAt(path)
+      const archive = yield* readReplay(path)
+      const replay = archive.replay
 
       expect(replay.hosts).toEqual([
         { id: "llm", kind: "service" },
@@ -571,10 +565,8 @@ describe("ReplayRecorder", () => {
         replay.steps[2]!.observe.gui!.screenshot,
       )
       // Frame files dedupe: boot (also step 1), next, final.
-      const frameFiles = yield* Effect.promise(() => readdir(join(dir, "frames")))
-      expect(frameFiles).toHaveLength(3)
-      const shotFiles = yield* Effect.promise(() => readdir(join(dir, "shots")))
-      expect(shotFiles).toHaveLength(4)
+      expect(archive.files.filter((entry) => entry.startsWith("frames/"))).toHaveLength(3)
+      expect(archive.files.filter((entry) => entry.startsWith("shots/"))).toHaveLength(4)
     }),
   )
 

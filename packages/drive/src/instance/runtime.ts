@@ -113,6 +113,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
   const files = options.directory ?? projectDirectory(artifacts)
   let mediaGeneration = 0
   let media = runMediaDirectory(artifacts, mediaGeneration)
+  const recordingCounts = new Map<string, number>()
   const endpoints = {
     ui: `ws://127.0.0.1:${yield* freePort}`,
     backend: `ws://127.0.0.1:${yield* freePort}`,
@@ -360,7 +361,9 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
           backend: endpoints.backend,
         }
         const driveName = processDriveName(options.name, `tui-${name}`)
-        const recording = tuiOptions.record ? recordingPaths(media) : undefined
+        const recording = tuiOptions.record
+          ? recordingPaths(media, name, recordingCounts)
+          : undefined
         yield* writeManifest(
           driveName,
           tuiEndpoints,
@@ -529,11 +532,17 @@ function processDriveName(instance: string, role: string) {
   return `${instance.slice(0, 36)}-${role.slice(0, 17)}-${suffix}`
 }
 
-function recordingPaths(directory: string): RecordingPaths {
-  const id = crypto.randomUUID()
+function recordingPaths(
+  directory: string,
+  hostId: string,
+  counts: Map<string, number>,
+): RecordingPaths {
+  const count = (counts.get(hostId) ?? 0) + 1
+  counts.set(hostId, count)
+  const name = count === 1 ? `recording-${hostId}` : `recording-${hostId}-${count}`
   return {
-    timeline: join(directory, `recording-${id}.jsonl`),
-    video: join(directory, `recording-${id}.mp4`),
+    timeline: join(directory, `${name}.jsonl`),
+    video: join(directory, `${name}.mp4`),
   }
 }
 

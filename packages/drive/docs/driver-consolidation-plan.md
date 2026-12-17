@@ -27,7 +27,9 @@ Completed:
   producer batch; `gui()` host isolation for Rune.
 - **Replay recording (v3)**: `replay-v1` schema, masked screen hash,
   content-addressed store, and `ReplayRecorder` enabled by `run --export replay`
-  (or `--export replay,video`); `RunReport.replay`.
+  (or `--export replay,video`); one `replay-<runId>.replay.zip` archive and
+  `RunReport.replay`. Exports print one `replay:`/`recording:` line each on
+  stdout; recording files are `recording-<hostId>.mp4`.
 - **Legacy API removal (v3)**: `defineScript`, the primary-TUI driver
   capabilities, Electron Playwright desktop, live CLI, and remaining
   stopgap options are removed. Scripts declare hosts and use `act`.
@@ -139,7 +141,7 @@ Reported via `RunReport.replay`.
 
 ## Follow-ups
 
-- Replay tree viewer page consuming `*/replay/replay.json` with `buildTree`
+- Replay tree viewer page consuming replay archives and `replay.json` with `buildTree`
   dedupe, divergence badges, and side-by-side host panels.
 - Optional in-app protocol capability `ui.step` (apply, wait for app idle,
   return frame and state hash) to remove the post-action capture race; same

@@ -4,7 +4,7 @@ OpenCode Drive launches an isolated OpenCode instance and drives its terminal TU
 or the Rune desktop, its simulated LLM, and its simulated tools from a single
 TypeScript script. Exports are CLI-only and opt-in: `run --export replay`,
 `run --export video`, or `run --export replay,video`. Without `--export`,
-nothing is exported (no replay folder and no MP4s).
+nothing is exported (no replay archive and no MP4s).
 
 v3 is **script-only**: there is no live-instance CLI and no `defineScript`.
 Scripts are default-exported `OpenCodeDriver.use` Effects that declare
@@ -84,9 +84,17 @@ imports, executes the default export in an isolated Bun process, and exits with
 its status. Its only flag is `--export <list>`: `replay`, `video`,
 `replay,video` (comma-separated in any order), or `none` for nothing; unknown
 values fail with a clear error. No `--command.*` and no arguments after `--`.
-When the run finishes, `run` prints where each export was written: the replay
-folder and `replay.json` path, and one MP4 path per host that recorded. Those
-paths are also on `RunReport.replay` and `RunReport.recordings`. There is no
+When the run finishes, `run` prints one line per export on stdout and nothing
+else for exports:
+
+```text
+recording: <absolute path to .mp4>
+replay: <absolute path to .replay.zip>
+```
+
+There is one `recording:` line per recorded host and one `replay:` line when a
+replay was exported. The same paths are on `RunReport.replay` and
+`RunReport.recordings`; genuine errors still go to stderr. There is no
 environment variable for exports.
 
 Create a starter and type-check scripts with:
@@ -222,7 +230,7 @@ export default OpenCodeDriver.useReport(
 - `retained`: whether `keepArtifacts: true` kept the artifact directory.
 - `recordings`: absolute paths of every exported TUI video (empty unless `video` is exported), including ones from hosts stopped mid-run.
 - `compatibility`: negotiated or legacy `EndpointCompatibility` records for the server and every frontend host.
-- `replay`: absolute path to `replay.json` when replay was exported with the default recorder; absent without `replay` export or with a custom `recorder`.
+- `replay`: absolute path to the `replay-<runId>.replay.zip` archive when replay was exported with the default recorder; absent without `replay` export or with a custom `recorder`.
 
 ```ts
 import { Effect } from "effect"
@@ -866,7 +874,11 @@ host.
 
 Videos are selected on the CLI: `opencode-drive run ./drive.ts --export video`
 (or `--export replay,video`) records every `tui()` host that can record and
-exports one MP4 per host when settlement finishes each timeline:
+exports one MP4 per host when settlement finishes each timeline. The file is
+`<media>/recording-<hostId>.mp4`; if the same host is recorded again (for
+example after an `env` stop and start), the next file is
+`recording-<hostId>-2.mp4`. `run` prints `recording: <absolute path>` on
+stdout for each exported video.
 
 ```ts
 import { Effect } from "effect"
@@ -934,15 +946,33 @@ export default OpenCodeDriver.use(
 
 Pass `--export replay` (or `--export replay,video`) to write `replay-v1`.
 Without it, nothing is written; supplying a custom `recorder` also overrides
-the default replay recorder. Read the created `replay.json` path from
-`RunReport.replay`; `run` prints both the replay folder and `replay.json`.
+the default replay recorder. A replay is one self-contained zip archive:
+`<media>/replay-<runId>.replay.zip`, where `<runId>` is the run artifact
+directory name (and the replay `id`). Read its absolute path from
+`RunReport.replay`; `run` prints `replay: <absolute path>` on stdout.
 
 ```text
-<media>/replay/
-  replay.json
-  frames/<sha256>.json          # terminal frames: opencode-terminal-frame-v1
-  shots/<sha256>.<ext>          # PNG screenshots, content-addressed and shared
+<media>/replay-<runId>.replay.zip
+  replay.json                   # replay-v1 document (DEFLATE)
+  frames/<sha256>.json          # terminal frames: opencode-terminal-frame-v1 (DEFLATE)
+  shots/<sha256>.<ext>          # PNG screenshots, content-addressed and shared (STORE)
 ```
+
+A zip has a central directory, so a viewer can read `replay.json` and
+individual screenshots without extracting everything; it works in browsers,
+and PNGs are already compressed. Drive stores PNGs (and other binary entries)
+uncompressed with zip method STORE and DEFLATE-compresses JSON
+(`replay.json`, `frames/*.json`). Paths inside the archive are exactly the
+replay-v1 paths above (`replay.json` at the root, `shots/…`, `frames/…`), so
+`replay-v1` is unchanged apart from the container. The archive is written
+atomically (temporary file + rename) at settlement, including when the run
+fails after recording started; the loose staging folder is removed afterwards.
+To read an archive from the `opencode-drive/replay` export, call
+`readReplay(pathOrBytes)` (or `readReplaySync`): it accepts a `.replay.zip`
+path or an in-memory `Uint8Array` and returns the decoded `replay` plus
+`files`, `read(path)`, `readText(path)`, `readFrame(path)`, and
+`readShot(path)`. `decodeReplay` remains the schema decoder for a parsed
+`replay.json` object.
 
 The default media root is `<system tmp>/opencode-drive/output`, giving
 `<system tmp>/opencode-drive/output/<run-id>/generation-0` for a run; set
@@ -1022,13 +1052,15 @@ with a surface looked like afterwards.
   runtime status, startup overlay lines, durations (`12ms`, `3s`, `1m 2s`),
   clock times, ISO timestamps, and ids (`ses_`, `msg_`, `call_`, `prt_`,
   `per_`, `inv_`, `tool_`). Image hosts hash the PNG bytes.
-- **Using replays**: with replay exported, each run writes plain JSON at `RunReport.replay`; read it
-  directly or decode it with `decodeReplay` from `opencode-drive/replay` (the
-  module also exports the replay schemas/types, `screenHash`,
-  `maskScreenText`, and `ReplayStore`). The replay tree viewer is a separate
-  consumer: each run is one path through the tree. It reads every
-  `*/replay/replay.json` under a root (or receives replay documents directly)
-  and builds the tree in memory with a pure `buildTree`:
+- **Using replays**: with replay exported, each run writes one zip archive at
+  `RunReport.replay`; read it with `readReplay`/`readReplaySync` from
+  `opencode-drive/replay` (path or bytes) to get the decoded `replay` and
+  read `shots/` and `frames/` entries by path. The module also exports the
+  replay schemas/types, `decodeReplay`/`encodeReplay`, `screenHash`,
+  `maskScreenText`, and `ReplayStore`. The replay tree viewer is a separate
+  consumer: each run is one path through the tree. It reads replay archives
+  (or receives replay documents directly) and builds the tree in memory with a
+  pure `buildTree`:
   roots group by host signature (sorted host ids, kinds, and rendering meta such
   as viewport/surface/renderer), and node keys combine `parentId`, a semantic
   action key, and the state key of all keyed hosts' `screenHash`/`stateHash`.

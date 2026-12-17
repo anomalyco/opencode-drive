@@ -1,10 +1,10 @@
 import { readdir, readFile, rm, stat } from "node:fs/promises"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { OpenCodeDriver, tui } from "../../src/index.js"
 import type { ExportKind } from "../../src/index.js"
-import { decodeReplay } from "../../src/replay/index.js"
+import { readReplay } from "../../src/replay/index.js"
 
 const fakeOpenCode = [
   process.execPath,
@@ -78,8 +78,8 @@ describe("run exports", () => {
       expect(value.report.recordings).toEqual([])
       expect(entries.some((entry) => entry === "replay")).toBe(false)
       expect(entries.some((entry) => entry.endsWith(".mp4"))).toBe(false)
+      expect(entries.some((entry) => entry.endsWith(".replay.zip"))).toBe(false)
       expect(recordingPath()).toBeUndefined()
-      expect(yield* exists(join(media, "replay"))).toBe(false)
     }),
   )
 
@@ -92,18 +92,21 @@ describe("run exports", () => {
       const { entries } = yield* Effect.promise(() =>
         artifactsAndMedia(value.value.artifacts),
       )
-      expect(value.report.replay).toBe(join(media, "replay", "replay.json"))
+      const zip = join(media, `replay-${basename(value.value.artifacts)}.replay.zip`)
+      expect(value.report.replay).toBe(zip)
       expect(value.report.recordings).toEqual([])
-      expect(entries).toContain("replay")
-      expect(entries.some((entry) => entry.endsWith(".mp4"))).toBe(false)
+      expect(entries).toEqual([`replay-${basename(value.value.artifacts)}.replay.zip`])
+      expect(entries).not.toContain("replay")
       expect(recordingPath()).toBeUndefined()
-      const replay = yield* decodeReplay(
-        JSON.parse(yield* Effect.promise(() => readFile(value.report.replay!, "utf8"))),
-      )
-      expect(replay.outcome).toEqual({ status: "pass" })
-      expect(replay.steps.map((step) => step.action)).toEqual([
+      const archive = yield* readReplay(value.report.replay!)
+      expect(archive.replay.outcome).toEqual({ status: "pass" })
+      expect(archive.replay.steps.map((step) => step.action)).toEqual([
         { host: "alice", op: "resize", args: { cols: 82, rows: 26 } },
       ])
+      expect(archive.files).toContain("replay.json")
+      expect(archive.files.some((entry) => entry.startsWith("frames/"))).toBe(true)
+      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
+      expect(yield* exists(join(media, "replay"))).toBe(false)
     }),
   )
 
@@ -117,10 +120,9 @@ describe("run exports", () => {
         artifactsAndMedia(value.value.artifacts),
       )
       expect(value.report.replay).toBeUndefined()
-      expect(value.report.recordings).toHaveLength(1)
-      expect(value.report.recordings[0]).toMatch(/recording-.*\.mp4$/)
+      expect(value.report.recordings).toEqual([join(media, "recording-alice.mp4")])
+      expect(entries.sort()).toEqual(["recording-alice.jsonl", "recording-alice.mp4"])
       expect(entries.some((entry) => entry === "replay")).toBe(false)
-      expect(entries.filter((entry) => entry.endsWith(".mp4"))).toHaveLength(1)
       expect(yield* exists(value.report.recordings[0]!)).toBe(true)
       expect(value.value.recording.path).toBe(value.report.recordings[0])
       expect(value.value.recording.timeline).toBeDefined()
@@ -136,16 +138,17 @@ describe("run exports", () => {
       const { entries } = yield* Effect.promise(() =>
         artifactsAndMedia(value.value.artifacts),
       )
-      expect(value.report.replay).toBe(join(media, "replay", "replay.json"))
-      expect(value.report.recordings).toHaveLength(1)
-      expect(entries).toContain("replay")
-      expect(entries.filter((entry) => entry.endsWith(".mp4"))).toHaveLength(1)
+      const id = basename(value.value.artifacts)
+      expect(value.report.replay).toBe(join(media, `replay-${id}.replay.zip`))
+      expect(value.report.recordings).toEqual([join(media, "recording-alice.mp4")])
+      expect(entries.sort()).toEqual(
+        [`recording-alice.jsonl`, "recording-alice.mp4", `replay-${id}.replay.zip`].sort(),
+      )
       expect(yield* exists(value.report.replay!)).toBe(true)
       expect(yield* exists(value.report.recordings[0]!)).toBe(true)
-      const replay = yield* decodeReplay(
-        JSON.parse(yield* Effect.promise(() => readFile(value.report.replay!, "utf8"))),
-      )
-      expect(replay.outcome).toEqual({ status: "pass" })
+      const archive = yield* readReplay(value.report.replay!)
+      expect(archive.replay.outcome).toEqual({ status: "pass" })
+      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
     }),
   )
 })
