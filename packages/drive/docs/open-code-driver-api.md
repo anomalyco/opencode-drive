@@ -24,12 +24,14 @@ opencode-drive script init <file.ts>
   flag: a comma-separated list of `replay`, `video`, or `replay,video`
   (any order, duplicates ignored), or `none` for nothing; unknown values fail
   with a clear error. No flag exports nothing: no replay archive and no MP4s.
-  There is no environment variable for exports. On settlement `run` prints
-  exactly one line per export to stdout and nothing else for exports:
-  `replay: <absolute path to .replay.zip>` and, per recorded host,
-  `recording: <absolute path to .mp4>` (errors remain on stderr). The same
-  archive and MP4 paths are on `RunReport.replay` and
-  `RunReport.recordings`.
+  There is no environment variable for exports. `run` prints exactly one
+  line per written export to stdout and nothing else on stdout:
+  `replay: <absolute path to .replay.zip>` and, per encoded MP4,
+  `recording: <absolute path to .mp4>`, even when settlement or startup
+  fails after the file was written. Effect logs, script output, child
+  processes, and errors go to stderr; programmatic `make`/`useReport` print
+  no export lines. The same archive and MP4 paths are on `RunReport.replay`
+  and `RunReport.recordings`.
 - **`check`** type-checks a script without running it, using the launching
   installation's Drive API, Effect, Bun declarations, and `tsgo`. It does not
   modify the script's directory.
@@ -634,7 +636,7 @@ readFrame(path), readShot(path) }`, where every observation's
 the run artifact directory name and `source` to `{ tool: "drive", version }`.
 
 A replay is one zip archive, `<media>/replay-<runId>.replay.zip`, where
-`<media>` is `<tmp>/opencode-drive/output/<run-id>/generation-0` unless
+`<media>` is `<tmp>/opencode-drive/output/<run-id>` unless
 `OPENCODE_DRIVE_MEDIA_DIR` is set. A zip central directory lets the viewer
 read `replay.json` and individual screenshots without extracting everything,
 works in browsers, and PNGs are already compressed; Drive stores non-JSON

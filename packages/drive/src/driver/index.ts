@@ -28,7 +28,7 @@ import * as PreparedDriver from "./prepared.js"
 import * as SharedEffect from "./shared.js"
 import * as OpenCodeServer from "./server.js"
 import * as OpenCodeUi from "./ui.js"
-import { logExport } from "../log.js"
+import { reportExport } from "../log.js"
 import { decodeRunReport, type RunReport } from "./report.js"
 import {
   getRunnerOptions,
@@ -166,6 +166,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
       recorder = created as unknown as StepRecorder
     }
     const activeReplayRecorder = replayRecorder
+    let replayReported = false
     const finalizeReplay = (
       input?: ReplayRecorder.FinalizeInput,
     ): Effect.Effect<string | undefined, OpenCodeDriverError> =>
@@ -176,7 +177,9 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
             Effect.map((path) => path as string),
             Effect.tap((path) =>
               Effect.sync(() => {
-                logExport("replay", path)
+                if (replayReported) return
+                replayReported = true
+                reportExport("replay", path)
               }),
             ),
           )
@@ -191,20 +194,18 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
           )
     if (activeReplayRecorder !== undefined)
       yield* Effect.addFinalizer((exit) =>
-        activeReplayRecorder
-          .finalize(
-            Exit.isFailure(exit)
-              ? {
-                  status: "fail",
-                  failure: ReplayRecorder.exitFailure(exit.cause),
-                  cause: exit.cause,
-                }
-              : {
-                  status: "fail",
-                  failure: { message: "run ended before settlement" },
-                },
-          )
-          .pipe(Effect.ignore, Effect.asVoid),
+        finalizeReplay(
+          Exit.isFailure(exit)
+            ? {
+                status: "fail",
+                failure: ReplayRecorder.exitFailure(exit.cause),
+                cause: exit.cause,
+              }
+            : {
+                status: "fail",
+                failure: { message: "run ended before settlement" },
+              },
+        ).pipe(Effect.ignore, Effect.asVoid),
       )
     const operationFailure = yield* Deferred.make<
       never,
@@ -290,27 +291,28 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
       Effect.gen(function* () {
         const baseExit = yield* Effect.exit(prepared.settle())
         const stopExit = yield* Effect.exit(controller.stopAll())
-        const recordingsExit = yield* Effect.exit(controller.settleRecordings())
+        const recordings = yield* controller.settleRecordings()
         const toolsExit = yield* Effect.exit(toolHosts.settle())
         const settled = Exit.asVoidAll([
           baseExit,
           stopExit,
-          recordingsExit,
+          recordings.exit,
           toolsExit,
         ])
+        const recordingPaths = [
+          ...new Set([
+            ...(Exit.isSuccess(baseExit) ? baseExit.value.recordings : []),
+            ...recordings.paths,
+          ]),
+        ]
+        yield* Effect.sync(() => {
+          for (const recording of recordingPaths)
+            reportExport("recording", recording)
+        })
         if (Exit.isFailure(settled)) return yield* Effect.failCause(settled.cause)
-        if (
-          Exit.isFailure(baseExit) ||
-          Exit.isFailure(stopExit) ||
-          Exit.isFailure(recordingsExit) ||
-          Exit.isFailure(toolsExit)
-        )
+        if (Exit.isFailure(baseExit))
           return yield* Effect.die(new Error("unreachable settlement result"))
         const base = baseExit.value
-        const hostRecordings = recordingsExit.value
-        const recordings = [
-          ...new Set([...base.recordings, ...hostRecordings]),
-        ]
         const compatibility = [
           ...base.compatibility,
           ...controller.compatibility(),
@@ -318,13 +320,9 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
         const report = yield* decodeRunReport({
           artifacts: base.artifacts,
           retained: base.retained,
-          recordings,
+          recordings: recordingPaths,
           compatibility,
         }).pipe(Effect.mapError((cause) => error("report.make", cause)))
-        yield* Effect.sync(() => {
-          for (const recording of report.recordings)
-            logExport("recording", recording)
-        })
         return report
       }),
     )

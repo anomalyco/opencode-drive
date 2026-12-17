@@ -3,6 +3,7 @@ import { join, resolve } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
 import { Cause, Effect, Exit, Ref } from "effect"
 import { Llm, OpenCodeDriver, tui } from "../../src/index.js"
+import { setExportReporter } from "../../src/log.js"
 import type { Host, HostContext, HostError } from "../../src/index.js"
 import type { HostRecordingHandle } from "../../src/host/types.js"
 
@@ -177,6 +178,8 @@ describe("hosts settlement and recording lifecycle", () => {
   it.live("attempts every recording export and preserves LLM settlement failures", () =>
     Effect.gen(function* () {
       const exported: string[] = []
+      const reported: Array<{ kind: string; path: string }> = []
+      setExportReporter((kind, path) => reported.push({ kind, path }))
       const result = yield* Effect.exit(
         OpenCodeDriver.useReport(
           {
@@ -200,9 +203,14 @@ describe("hosts settlement and recording lifecycle", () => {
           },
           () => Effect.sleep(100),
         ),
+      ).pipe(
+        Effect.ensuring(Effect.sync(() => setExportReporter(undefined))),
       )
 
       expect(exported).toEqual(["ok"])
+      expect(reported).toEqual([
+        { kind: "recording", path: "/tmp/opencode-drive-ok.mp4" },
+      ])
       if (Exit.isSuccess(result))
         return yield* Effect.die(new Error("settlement unexpectedly succeeded"))
       const failures = result.cause.reasons

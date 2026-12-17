@@ -59,10 +59,13 @@ exactly one path and its only flag is `--export <list>` (`replay`, `video`,
 `replay,video` comma-separated in any order, or `none`; unknown values fail
 clearly): no `--command.*`, no `--dev`/`--gui`, no arguments after `--`. No
 flag exports nothing; there is no export environment variable. When the run
-finishes, `run` prints exactly one line per export on stdout and nothing else
-for exports: `replay: <absolute path to .replay.zip>` and one
-`recording: <absolute path to .mp4>` per recorded host; errors go to stderr.
-The same paths are on `RunReport.replay` and `RunReport.recordings`. `check` type-checks without running and appends focused
+finishes, `run` prints exactly one line per written export on stdout and
+nothing else on stdout: `replay: <absolute path to .replay.zip>` and one
+`recording: <absolute path to .mp4>` per encoded MP4, even when settlement or
+startup fails after the file was written. Effect logs, script output, child
+processes, and errors go to stderr; programmatic `make`/`useReport` print no
+export lines. The same paths are on `RunReport.replay` and
+`RunReport.recordings`. `check` type-checks without running and appends focused
 migration hints when it finds Promise-style script callbacks. `script init`
 creates a starter and refuses to overwrite an existing file.
 
@@ -500,7 +503,7 @@ loose staging folder is removed. Without `--export replay` no replay archive
 is written; a custom `recorder` also overrides the default replay recorder.
 `RunReport.replay` is the absolute path to the archive when the default
 recorder ran, unset otherwise; `run` prints `replay: <absolute path>` to
-stdout. Default media is `<system tmp>/opencode-drive/output/<run-id>/generation-0`;
+stdout. Default media is `<system tmp>/opencode-drive/output/<run-id>`;
 set `OPENCODE_DRIVE_MEDIA_DIR` for a stable root.
 
 `replay.json` holds `hosts` (id, kind, surface, metadata such as viewport and

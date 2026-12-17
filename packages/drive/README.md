@@ -84,17 +84,20 @@ imports, executes the default export in an isolated Bun process, and exits with
 its status. Its only flag is `--export <list>`: `replay`, `video`,
 `replay,video` (comma-separated in any order), or `none` for nothing; unknown
 values fail with a clear error. No `--command.*` and no arguments after `--`.
-When the run finishes, `run` prints one line per export on stdout and nothing
-else for exports:
+When the run finishes, `run` prints one line per written export on stdout and
+nothing else on stdout:
 
 ```text
 recording: <absolute path to .mp4>
 replay: <absolute path to .replay.zip>
 ```
 
-There is one `recording:` line per recorded host and one `replay:` line when a
-replay was exported. The same paths are on `RunReport.replay` and
-`RunReport.recordings`; genuine errors still go to stderr. There is no
+There is one `recording:` line per encoded MP4 and one `replay:` line per
+written replay zip, even when settlement or startup fails after the file was
+written. The same paths are on `RunReport.replay` and
+`RunReport.recordings`. All other output goes to stderr: Effect logs, script
+`console.log` output, and child processes. Programmatic
+`OpenCodeDriver.make`/`useReport` never print export lines. There is no
 environment variable for exports.
 
 Create a starter and type-check scripts with:
@@ -975,10 +978,9 @@ path or an in-memory `Uint8Array` and returns the decoded `replay` plus
 `replay.json` object.
 
 The default media root is `<system tmp>/opencode-drive/output`, giving
-`<system tmp>/opencode-drive/output/<run-id>/generation-0` for a run; set
-`OPENCODE_DRIVE_MEDIA_DIR` to choose another root (runs still nest
-`<run-id>/generation-0` under it). Screenshots and recordings use the same
-media root.
+`<system tmp>/opencode-drive/output/<run-id>` for a run; set
+`OPENCODE_DRIVE_MEDIA_DIR` to choose another root (runs still nest under
+`<run-id>`). Screenshots and recordings use the same media root.
 
 A replay is one run: a list of hosts, a boot observation, steps, and an
 outcome. Each step is one action `{ host, op, args }` plus what every live host
