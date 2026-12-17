@@ -973,12 +973,21 @@ replay-v1 paths above (`replay.json` at the root, `shots/…`, `frames/…`), so
 `replay-v1` is unchanged apart from the container. The archive is written
 atomically (temporary file + rename) at settlement, including when the run
 fails after recording started; the loose staging folder is removed afterwards.
-To read an archive from the `opencode-drive/replay` export, call
-`readReplay(pathOrBytes)` (or `readReplaySync`): it accepts a `.replay.zip`
-path or an in-memory `Uint8Array` and returns the decoded `replay` plus
-`files`, `read(path)`, `readText(path)`, `readFrame(path)`, and
-`readShot(path)`. `decodeReplay` remains the schema decoder for a parsed
-`replay.json` object.
+The `opencode-drive/replay` export is browser-safe: it publishes the
+schemas/types, decode/encode helpers, `screenHash`/`imageHash`/`maskScreenText`,
+`encodeReplayArchive`, and `readReplay(bytes)`/`readReplaySync(bytes)` for
+in-memory `.replay.zip` `Uint8Array` bytes (via fflate). Import
+`opencode-drive/replay/node` for Node-only pieces: reading a `.replay.zip`
+path (`readReplay(pathOrBytes)`/`readReplaySync`), `ReplayStore`,
+`ReplayRecorder`, and PNG rendering. Reading uses the zip central directory:
+only `replay.json` is inflated eagerly, stored screenshots are zero-copy views,
+and frames are inflated on demand; `readFrame(path)` reads only `frames/`
+entries and validates them against the exported `TerminalFrame`
+(`opencode-terminal-frame-v1`) schema. `Source.tool` is an open string so
+other producers can write replay-v1. The archive writer streams entries into
+the zip one staged asset at a time and namespaces its staging directory per
+store. `decodeReplay` remains the schema decoder for a parsed `replay.json`
+object.
 
 The default media root is `<system tmp>/opencode-drive/output`, giving
 `<system tmp>/opencode-drive/output/<run-id>` for a run; set
@@ -1059,10 +1068,13 @@ with a surface looked like afterwards.
   `per_`, `inv_`, `tool_`). Image hosts hash the PNG bytes.
 - **Using replays**: with replay exported, each run writes one zip archive at
   `RunReport.replay`; read it with `readReplay`/`readReplaySync` from
-  `opencode-drive/replay` (path or bytes) to get the decoded `replay` and
-  read `shots/` and `frames/` entries by path. The module also exports the
-  replay schemas/types, `decodeReplay`/`encodeReplay`, `screenHash`,
-  `maskScreenText`, and `ReplayStore`. The replay tree viewer is a separate
+  `opencode-drive/replay/node` (path or bytes) or pass bytes to the
+  browser-safe `opencode-drive/replay`, returning the decoded `replay` plus
+  lazy `shots/` and `frames/` access (frames validated as `TerminalFrame`).
+  `opencode-drive/replay` exports the replay schemas/types,
+  `decodeReplay`/`encodeReplay`, `encodeReplayArchive`, `screenHash`, and
+  `maskScreenText`; `opencode-drive/replay/node` adds path reading,
+  `ReplayStore`, and `ReplayRecorder`. The replay tree viewer is a separate
   consumer: each run is one path through the tree. It reads replay archives
   (or receives replay documents directly) and builds the tree in memory with a
   pure `buildTree`:

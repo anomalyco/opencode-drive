@@ -538,11 +538,18 @@ Settling rules:
   failed act keeps its `failures` entry in the step.
 
 To inspect a run, read `RunReport.replay` (a `.replay.zip` path) with
-`readReplay`/`readReplaySync` from `opencode-drive/replay` (path or
+`readReplay`/`readReplaySync` from `opencode-drive/replay/node` (path or
 `Uint8Array`): it returns the decoded `replay` plus `files`, `read`,
-`readText`, `readFrame`, and `readShot` by path inside the zip. Render a
-frame with `renderFrame` from `opencode-drive/recording`, or validate a
-parsed `replay.json` with `decodeReplay`/`decodeReplaySync`. Terminal `screenHash` is `sha256:` over styled spans
+`readText`, `readFrame`, and `readShot` by path inside the zip. The
+`opencode-drive/replay` entry is browser-safe (schemas including
+`TerminalFrame`, decoders, hashing, and `readReplay(bytes)`/`readReplaySync`
+for `Uint8Array` zip bytes); node-only path reading, `ReplayStore`, and
+`ReplayRecorder` live in `opencode-drive/replay/node`. Reads use the zip
+central directory (only `replay.json` eagerly, frames inflated on demand,
+stored shots zero-copy), `readFrame` only accepts `frames/` and validates the
+schema, and `Source.tool` is an open string. Render a frame with `renderFrame`
+from `opencode-drive/recording`, or validate a parsed `replay.json` with
+`decodeReplay`/`decodeReplaySync`. Terminal `screenHash` is `sha256:` over styled spans
 after trailing blank cells are trimmed and volatile text is masked (spinner
 glyphs and the 8-cell activity bar, composer prompt suggestions, devtools
 runtime status, startup overlay, durations, clock times, ISO timestamps, and

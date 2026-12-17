@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { chmod, mkdir, mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, join, resolve } from "node:path"
-import { readReplaySync } from "../../src/replay/index.js"
+import { basename, dirname, join, resolve } from "node:path"
+import { readReplaySync } from "../../src/replay/node.js"
 
 const roots: string[] = []
 

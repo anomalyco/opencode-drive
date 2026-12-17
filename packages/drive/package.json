@@ -25,7 +25,8 @@
     "./frame": "./src/frame/index.ts",
     "./llm": "./src/llm/index.ts",
     "./recording": "./src/recording/index.ts",
-    "./replay": "./src/replay/index.ts"
+    "./replay": "./src/replay/index.ts",
+    "./replay/node": "./src/replay/node.ts"
   },
   "files": [
     "assets/fonts",

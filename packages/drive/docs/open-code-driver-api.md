@@ -594,7 +594,7 @@ type Replay = {
   format: "replay-v1"
   id: string
   source: {
-    tool: "drive" | "tear"
+    tool: string // open producer identifier, e.g. "drive" | "tear"
     version: string
     script?: string; test?: string; seed?: string; token?: string
     schedule?: string; bug?: string; extra?: Json
@@ -620,23 +620,36 @@ type Event = { host: string; name: string; tNs?: string; data?: Json }
 
 Schema/type exports: `Json`, `Surface`, `Host`, `Source`, `Action`,
 `Round`, `StepAction`, `ObservationMore`, `Observation`, `Event`, `Boot`,
-`Step`, `Outcome`, `Replay`. Decode/encode helpers: `decodeReplay`,
-`encodeReplay`, `decodeReplaySync`, `encodeReplaySync`. Archive helpers:
-`readReplay` (Effect), `readReplaySync`, `decodeReplayArchive` (alias),
-`encodeReplayArchive`, `replayArchiveName`, `ReplayArchiveError`, and type
-`ReplayArchive`. Store/recorder: `ReplayStore` (namespace with `make`),
-`ReplayStoreError`, types `ReplayStoreService` and `StepPatch`;
-`ReplayRecorder` (namespace with `make`), `exitFailure`, `sanitizeJson`,
-`toJson`, types `FinalizeInput` and `ReplayRecorderOptions`. Hashing:
-`screenHash`, `imageHash`, `maskScreenText`, `sha256Hex`.
+`Step`, `Outcome`, `Replay`, and `TerminalFrame` (plus
+`TerminalColor`/`TerminalSpan`/`TerminalLine`/`TerminalImage`) for
+`opencode-terminal-frame-v1` documents under `frames/`. Decode/encode helpers:
+`decodeReplay`, `encodeReplay`, `decodeReplaySync`, `encodeReplaySync`,
+`decodeTerminalFrameSync`, `encodeTerminalFrameSync`. Hashing (synchronous,
+browser-safe, no `node:crypto`): `screenHash`, `imageHash`, `maskScreenText`.
+
+`opencode-drive/replay` is browser-safe and only reads archive bytes:
+`readReplay(bytes)` (Effect), `readReplaySync(bytes)`, `decodeReplayArchive`
+(alias), `encodeReplayArchive`, `replayArchiveName`, `ReplayArchiveError`,
+type `ReplayArchive`, and `ReplayStoreError`.
+`opencode-drive/replay/node` adds Node-only pieces: path-reading
+`readReplay(pathOrBytes)`/`readReplaySync`/`decodeReplayArchive`,
+`ReplayStore` (namespace with `make`), types `ReplayStoreService` and
+`StepPatch`, `ReplayRecorder` (namespace with `make`), and types
+`FinalizeInput` and `ReplayRecorderOptions`; it also re-exports the schemas,
+hashes, and archive byte helpers.
 
 To consume a replay, read the absolute path from `RunReport.replay` (or read
-the `.replay.zip` bytes) with `readReplay`/`readReplaySync` (path or
-`Uint8Array`); it returns `{ replay, files, path?, read(path), readText(path),
-readFrame(path), readShot(path) }`, where every observation's
-`frame`/`screenshot` path is relative to the archive root. `decodeReplay` and
-`decodeReplaySync` validate a parsed `replay.json` object. Drive sets `id` to
-the run artifact directory name and `source` to `{ tool: "drive", version }`.
+the `.replay.zip` bytes) with `readReplay`/`readReplaySync` from
+`opencode-drive/replay/node`, or pass bytes to `opencode-drive/replay`; it
+returns `{ replay, files, path?, read(path), readText(path), readFrame(path),
+readShot(path) }`, where every observation's `frame`/`screenshot` path is
+relative to the archive root. Reading parses the zip central directory, so only
+`replay.json` is inflated eagerly, stored entries are zero-copy views, and
+frames inflate on demand; `readFrame` only accepts `frames/` entries and
+validates them as `TerminalFrame`. `decodeReplay` and `decodeReplaySync`
+validate a parsed `replay.json` object. `Source.tool` is an open string.
+Drive sets `id` to the run artifact directory name and `source` to
+`{ tool: "drive", version }`.
 
 A replay is one zip archive, `<media>/replay-<runId>.replay.zip`, where
 `<media>` is `<tmp>/opencode-drive/output/<run-id>` unless
@@ -645,8 +658,9 @@ read `replay.json` and individual screenshots without extracting everything,
 works in browsers, and PNGs are already compressed; Drive stores non-JSON
 entries with zip method STORE and DEFLATE-compresses JSON (`replay.json`,
 `frames/*.json`). The archive is written atomically at settlement (also on
-failure after recording began) and the loose staging folder is removed. Paths
-inside the zip are exactly the replay-v1 paths:
+failure after recording began) by streaming staged entries into the zip one at
+a time, with a per-store namespaced staging folder that is removed afterwards.
+Paths inside the zip are exactly the replay-v1 paths:
 
 ```text
 <media>/replay-<runId>.replay.zip
@@ -758,7 +772,7 @@ namespace as `Tool.Failure`, `Tool.ControlError`, and `Tool.LifecycleError`.
   `Tool.ControlError`, and `Tool.LifecycleError`.
 - `FileSystemError` — invalid project writes.
 - `ReplayStoreError` — replay storage/finalization failures; also exported
-  from `opencode-drive/replay` alongside the replay schemas and store.
+  from `opencode-drive/replay` and `opencode-drive/replay/node`.
 - `ReplayArchiveError` — reading or validating a `.replay.zip` archive;
   also exported from `opencode-drive/replay`, `Errors`, and the root entry.
 - `RpcClientError` — the `effect/rpc` client error.
@@ -779,8 +793,10 @@ report/path values.
 - `opencode-drive/recording`: timeline decode, marks, keypresses, pointers,
   rendering, clips/annotations, `replayRecording`, `encodeFrames`, `joinFrames`,
   and `exportRecording`.
-- `opencode-drive/replay`: `replay-v1` schemas, zip archive reader/writer,
-  hashing, store, and recorder.
+- `opencode-drive/replay`: browser-safe `replay-v1` schemas (including
+  `TerminalFrame`), decoding, hashing, and lazy zip byte reader/writer.
+- `opencode-drive/replay/node`: Node-only path archive reader, `ReplayStore`,
+  `ReplayRecorder`, and PNG rendering.
 - `opencode-drive/client`: canonical simulation protocol schemas re-exported
   from the protocol copy, `SimulationProtocol`, and the legacy default port
   constants `defaultPort` (40900) and `defaultBackendPort` (40950).
