@@ -30,7 +30,7 @@ describe("public exports", () => {
     expect(Client.defaultBackendPort).toBe(40950)
   })
 
-  it("exports the complete error surface from Errors and the root entry", () => {
+  it("exports the complete error surface from Errors, the root entry and the driver entry", () => {
     expect(Errors.HostError).toBe(Root.HostError)
     expect(Errors.UiScreenshotError).toBe(Driver.UiScreenshotError)
     expect(Errors.SimulationConnectionError).toBe(Driver.SimulationConnectionError)
@@ -44,11 +44,16 @@ describe("public exports", () => {
       "LlmModeError",
       "LlmSettlementError",
       "OpenCodeDriverError",
+      "ReplayArchiveError",
       "ReplayStoreError",
+      "RpcClientError",
       "RuneLaunchError",
       "SimulationCompatibilityError",
       "SimulationConnectionError",
       "SimulationRequestError",
+      "ToolControlError",
+      "ToolFailure",
+      "ToolLifecycleError",
       "UiCapabilityError",
       "UiElementAmbiguousError",
       "UiNodeAmbiguousError",
@@ -62,18 +67,66 @@ describe("public exports", () => {
       expect((Root as Record<string, unknown>)[name]).toBe(
         (Errors as Record<string, unknown>)[name],
       )
+      expect((Driver as Record<string, unknown>)[name]).toBe(
+        (Errors as Record<string, unknown>)[name],
+      )
+    }
+  })
+
+  it("uses unprefixed v3 tags for tool errors and keeps Tool namespace aliases", () => {
+    expect(Errors.ToolFailure).toBe(Root.Tool.Failure)
+    expect(Errors.ToolControlError).toBe(Root.Tool.ControlError)
+    expect(Errors.ToolLifecycleError).toBe(Root.Tool.LifecycleError)
+    expect(Driver.ToolFailure).toBe(Root.Tool.Failure)
+    expect(Driver.ToolControlError).toBe(Root.Tool.ControlError)
+    expect(Driver.ToolLifecycleError).toBe(Root.Tool.LifecycleError)
+    expect(new Errors.ToolFailure({ message: "failed" })._tag).toBe("ToolFailure")
+    expect(
+      new Errors.ToolControlError({
+        operation: "take",
+        reason: "controller-closed",
+        name: "shell",
+        message: "closed",
+      })._tag,
+    ).toBe("ToolControlError")
+    expect(
+      new Errors.ToolLifecycleError({
+        operation: "take",
+        reason: "controller-closed",
+        message: "closed",
+      })._tag,
+    ).toBe("ToolLifecycleError")
+  })
+
+  it("does not export internal or dead symbols from entry points", () => {
+    for (const name of [
+      "TuiLaunchError",
+      "GuiInstance",
+      "LlmInstance",
+      "TuiInstance",
+      "ToolInstance",
+      "BoundToolHosts",
+      "ToolHostCoordinator",
+      "HostRecordingHandle",
+      "RunnerOptions",
+      "LifecycleKeys",
+      "TuiRecording",
+    ]) {
+      expect(name in Root).toBe(false)
+    }
+    for (const name of ["TuiLaunchError", "RunnerOptions"]) {
+      expect(name in Driver).toBe(false)
     }
   })
 
   it("ships every public entry and root source file in the package", () => {
     const files = packageJson.files
-    expect(files).toContain("src/errors.ts")
-    expect(files).toContain("src/index.ts")
+    const included = (relative: string) =>
+      files.some((entry) => relative === entry || relative.startsWith(entry + "/"))
+    expect(included("src/errors.ts")).toBe(true)
+    expect(included("src/index.ts")).toBe(true)
     for (const target of Object.values(packageJson.exports)) {
-      const relative = target.replace(/^\.\//, "")
-      expect(
-        files.some((entry) => relative === entry || relative.startsWith(entry + "/")),
-      ).toBe(true)
+      expect(included(target.replace(/^\.\//, ""))).toBe(true)
     }
   })
 

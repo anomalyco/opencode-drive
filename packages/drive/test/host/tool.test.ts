@@ -273,7 +273,7 @@ describe("tool hosts", () => {
               },
             }).pipe(Effect.flip)
             expect(late).toMatchObject({
-              _tag: "OpenCodeDrive.ToolControlError",
+              _tag: "ToolControlError",
               operation: "succeed",
               reason: "already-settled",
               callID: "call_shell",
@@ -561,7 +561,7 @@ describe("tool hosts", () => {
               },
             }).pipe(Effect.flip)
             expect(late).toMatchObject({
-              _tag: "OpenCodeDrive.ToolLifecycleError",
+              _tag: "ToolLifecycleError",
               operation: "finish",
               reason: "cancelled",
               callID: "call_lookup",
@@ -731,7 +731,7 @@ describe("tool hosts", () => {
               },
             }).pipe(Effect.flip)
             expect(late).toMatchObject({
-              _tag: "OpenCodeDrive.ToolControlError",
+              _tag: "ToolControlError",
               operation: "succeed",
               reason: "transport-interrupted",
               callID: "call_cancel",

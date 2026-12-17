@@ -25,28 +25,14 @@
     "./frame": "./src/frame/index.ts",
     "./llm": "./src/llm/index.ts",
     "./recording": "./src/recording/index.ts",
-    "./replay": "./src/replay/index.ts"
+    "./replay": "./src/replay/index.ts",
+    "./replay/node": "./src/replay/node.ts"
   },
   "files": [
     "assets/fonts",
     "bin/opencode-drive",
     "docs",
-    "src/cli",
-    "src/client",
-    "src/driver",
-    "src/errors.ts",
-    "src/frame",
-    "src/host",
-    "src/instance",
-    "src/llm",
-    "src/log.ts",
-    "src/project.ts",
-    "src/recording",
-    "src/replay",
-    "src/script",
-    "src/simulation",
-    "src/tool",
-    "src/index.ts",
+    "src",
     "LICENSE",
     "README.md"
   ],
@@ -73,7 +59,7 @@
     "motion": "14.1.0"
   },
   "peerDependencies": {
-    "effect": "4.0.1"
+    "effect": "^4.0.1"
   },
   "devDependencies": {
     "@effect/vitest": "4.0.1",

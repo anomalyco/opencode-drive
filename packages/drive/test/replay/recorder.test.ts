@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import * as Cause from "effect/Cause"
@@ -25,7 +25,7 @@ import {
   ReplayStoreError,
   readReplay,
   type ReplayStoreService,
-} from "../../src/replay/index.js"
+} from "../../src/replay/node.js"
 
 const fakeOpenCode = [
   process.execPath,
@@ -35,7 +35,7 @@ const fakeOpenCode = [
 
 const replayFile = (artifacts: string) =>
   join(
-    runMediaDirectory(artifacts, 0),
+    runMediaDirectory(artifacts),
     `replay-${basename(artifacts)}.replay.zip`,
   )
 
@@ -137,6 +137,7 @@ describe("ReplayRecorder", () => {
       ])
       expect(replay.boot.observe.alice?.frame).toMatch(/^frames\/[0-9a-f]{64}\.json$/)
       expect(replay.boot.observe.alice?.screenHash).toMatch(/^sha256:/)
+      expect(replay.boot.observe.alice?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
       expect(replay.steps).toHaveLength(1)
       const step = replay.steps[0]!
       expect(step.action).toEqual({
@@ -322,8 +323,11 @@ describe("ReplayRecorder", () => {
       expect(replay.steps).toHaveLength(2)
       // Boot frame plus one step frame (the unchanged arrow frame is the same bytes).
       expect(archive.files.filter((entry) => entry.startsWith("frames/"))).toHaveLength(2)
-      // One rendered PNG per distinct final step frame.
-      expect(archive.files.filter((entry) => entry.startsWith("shots/"))).toHaveLength(1)
+      // One rendered PNG for the boot frame plus one per distinct final step frame.
+      expect(archive.files.filter((entry) => entry.startsWith("shots/"))).toHaveLength(2)
+      expect(replay.boot.observe.alice?.screenshot).not.toBe(
+        replay.steps[0]!.observe.alice!.screenshot,
+      )
       expect(replay.steps[0]!.observe.alice!.screenshot).toBe(
         replay.steps[1]!.observe.alice!.screenshot,
       )
@@ -500,6 +504,7 @@ describe("ReplayRecorder", () => {
       yield* recorder.complete(second, {
         args: { call: "llm#2", outputs: [{ type: "text", text: "hi" }] },
         status: "completed",
+        meta: { requestId: "ex_request_2" },
       })
       yield* recorder.complete(first, {
         status: "interrupted",
@@ -539,7 +544,10 @@ describe("ReplayRecorder", () => {
         op: "respond",
         args: { call: "llm#2", outputs: [{ type: "text", text: "hi" }] },
       })
-      expect(replay.steps[1]!.meta).toMatchObject({ status: "completed" })
+      expect(replay.steps[1]!.meta).toMatchObject({
+        status: "completed",
+        requestId: "ex_request_2",
+      })
       expect(replay.steps[0]!.observe.gui).toBeUndefined()
       expect(replay.steps[1]!.observe.gui).toBeUndefined()
       expect(replay.outcome).toEqual({
@@ -1251,6 +1259,99 @@ describe("ReplayRecorder", () => {
       expect(replay.steps[0]!.meta).toMatchObject({ waits: ["waitFor ready"] })
       expect(replay.steps[1]!.observe.alice?.settled).toBe(false)
       expect(replay.steps[1]!.meta).toBeUndefined()
+    }),
+  )
+
+  it.live("records resolved element identity alongside numeric click and focus targets", () =>
+    Effect.gen(function* () {
+      const result = yield* OpenCodeDriver.useReport(
+        {
+          hosts: { alice: tui() },
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            yield* ctx.act({
+              host: "alice",
+              op: "focus",
+              args: { target: 1 },
+            })
+            yield* ctx.act({
+              host: "alice",
+              op: "click",
+              args: { target: 1, position: { x: 2, y: 3 } },
+            })
+            return ctx.artifacts
+          }),
+        { export: ["replay"] },
+      )
+      const { replay } = yield* readRecordedReplay(result.value)
+      expect(replay.steps.map((step) => step.action)).toEqual([
+        {
+          host: "alice",
+          op: "focus",
+          args: {
+            target: 1,
+            resolved: { id: "prompt", role: "textbox", label: "Prompt" },
+          },
+        },
+        {
+          host: "alice",
+          op: "click",
+          args: {
+            target: 1,
+            position: { x: 2, y: 3 },
+            resolved: { id: "prompt", role: "textbox", label: "Prompt" },
+          },
+        },
+      ])
+      yield* removeArtifacts(result.value)
+    }),
+  )
+
+  it.live("defaults tuiConfig.animations off when replay is exported", () =>
+    Effect.gen(function* () {
+      const readCli = (artifacts: string) =>
+        Effect.promise(() =>
+          readFile(join(artifacts, "files", ".opencode", "cli.json"), "utf8").then(
+            JSON.parse,
+          ),
+        )
+      const defaulted = yield* OpenCodeDriver.useReport(
+        {
+          keepArtifacts: true,
+          hosts: { alice: tui() },
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) => Effect.succeed(ctx.artifacts),
+        { export: ["replay"] },
+      )
+      expect((yield* readCli(defaulted.value)).animations).toBe(false)
+      yield* removeArtifacts(defaulted.value)
+
+      const explicit = yield* OpenCodeDriver.useReport(
+        {
+          keepArtifacts: true,
+          tuiConfig: { animations: true },
+          hosts: { alice: tui() },
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) => Effect.succeed(ctx.artifacts),
+        { export: ["replay"] },
+      )
+      expect((yield* readCli(explicit.value)).animations).toBe(true)
+      yield* removeArtifacts(explicit.value)
+
+      const noExport = yield* OpenCodeDriver.useReport(
+        {
+          keepArtifacts: true,
+          hosts: { alice: tui() },
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) => Effect.succeed(ctx.artifacts),
+      )
+      expect((yield* readCli(noExport.value)).animations).toBeUndefined()
+      yield* removeArtifacts(noExport.value)
     }),
   )
 })

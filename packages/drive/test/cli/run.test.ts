@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parseExportList } from "../../src/cli/export.js"
@@ -107,6 +107,91 @@ describe("opencode-drive run", () => {
     expect(stderr).toContain(message)
   })
 
+  test("stops OpenCode processes and removes temp dirs on SIGTERM", async () => {
+    const root = await temporary()
+    const tmp = join(root, "tmp")
+    await mkdir(tmp, { recursive: true })
+    const ready = join(root, "ready.txt")
+    const program = await writeProgram(
+      root,
+      "signal.ts",
+      `import { Effect } from "effect"
+import { OpenCodeDriver, tui } from "opencode-drive"
+export default OpenCodeDriver.use(
+  {
+    hosts: { alice: tui() },
+    opencode: {
+      command: [
+        ${JSON.stringify(process.execPath)},
+        ${JSON.stringify(resolve("test/fixtures/fake-opencode.ts"))},
+        "no-llm-request",
+      ],
+    },
+  },
+  ({ artifacts }) =>
+    Effect.gen(function* () {
+      yield* Effect.promise(() => Bun.write(${JSON.stringify(ready)}, artifacts))
+      return yield* Effect.never
+    }),
+)
+`,
+    )
+    const child = Bun.spawn(
+      [process.execPath, resolve("src/cli/index.ts"), "run", program],
+      {
+        cwd: resolve("."),
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          ...process.env,
+          TMPDIR: tmp,
+          OPENCODE_DRIVE_MEDIA_DIR: join(root, "media"),
+        },
+      },
+    )
+    let artifacts = ""
+    let pids: number[] = []
+    try {
+      await waitForFile(ready, child)
+      artifacts = await Bun.file(ready).text()
+      pids = await Promise.all(
+        ["service.pid", "child.pid"].map(async (file) =>
+          Number(await Bun.file(join(artifacts, file)).text()),
+        ),
+      )
+      expect(pids.every((pid) => pid > 0)).toBe(true)
+      child.kill("SIGTERM")
+      const [status, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stderr).text(),
+      ])
+      expect(status, stderr).not.toBe(0)
+      const deadline = Date.now() + 5_000
+      while (pids.some((pid) => isRunning(pid)) && Date.now() < deadline)
+        await Bun.sleep(25)
+      expect(pids.map((pid) => isRunning(pid))).toEqual([false, false])
+      expect(await Bun.file(artifacts).exists()).toBe(false)
+      const entries = await readdir(tmp).catch(() => [] as string[])
+      expect(
+        entries.filter((entry) => entry.startsWith("opencode-drive-run-")),
+      ).toEqual([])
+      const runs = await readdir(join(tmp, "opencode-drive")).catch(
+        () => [] as string[],
+      )
+      expect(runs.filter((entry) => entry.startsWith("run-"))).toEqual([])
+    } finally {
+      if (child.exitCode === null) {
+        child.kill("SIGKILL")
+        await child.exited
+      }
+      for (const pid of pids) {
+        if (isRunning(pid)) process.kill(pid, "SIGKILL")
+      }
+      if (artifacts !== "") await rm(artifacts, { recursive: true, force: true })
+    }
+  }, 40_000)
+
   test("accepts --export none without exporting", async () => {
     const root = await temporary()
     const marker = join(root, "executed.txt")
@@ -153,6 +238,28 @@ describe("OpenCode target resolution", () => {
     expect(resolveTarget({})).toEqual({})
   })
 })
+
+function isRunning(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function waitForFile(file: string, child: Bun.Subprocess) {
+  const deadline = Date.now() + 20_000
+  while (Date.now() < deadline) {
+    if (await Bun.file(file).exists()) return
+    if (child.exitCode !== null)
+      throw new Error(
+        `opencode-drive exited before ready: ${await new Response(child.stderr).text()}`,
+      )
+    await Bun.sleep(50)
+  }
+  throw new Error(`timed out waiting for ${file}`)
+}
 
 function spawn(args: ReadonlyArray<string>) {
   return Bun.spawn([process.execPath, resolve("src/cli/index.ts"), ...args], {

@@ -100,7 +100,7 @@ export function llm(options?: LlmHostOptions): LlmHost {
     backgroundOps: ["respond"],
     start: (ctx) =>
       Effect.gen(function* () {
-        const handles = new Map<string, StepHandle>()
+        const handles = new Map<string, { handle: StepHandle; requestId: string }>()
         const title: LlmTitleState = { handler: undefined, configured: false }
         yield* ctx.llm
           .title((request, index) =>
@@ -136,16 +136,17 @@ export function llm(options?: LlmHostOptions): LlmHost {
                 op: "respond",
                 args: { call: call.call },
               })
-              handles.set(call.call, handle)
+              handles.set(call.call, { handle, requestId: call.requestId })
             }),
           finished: (call, result) =>
             Effect.gen(function* () {
-              const handle = handles.get(call.call)
-              if (handle === undefined) return
+              const entry = handles.get(call.call)
+              if (entry === undefined) return
               handles.delete(call.call)
-              yield* ctx.recorder.complete(handle, {
+              yield* ctx.recorder.complete(entry.handle, {
                 args: { call: call.call, outputs: result.outputs },
                 status: result.status,
+                meta: { requestId: entry.requestId },
               })
             }),
         })

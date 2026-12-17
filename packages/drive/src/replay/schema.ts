@@ -21,7 +21,7 @@ export interface Host extends Schema.Schema.Type<typeof Host> {}
 
 /** Where a replay came from. Tear-specific provenance lives in `extra`. */
 export const Source = Schema.Struct({
-  tool: Schema.Literals(["drive", "tear"]),
+  tool: Schema.String,
   version: Schema.String,
   script: Schema.optionalKey(Schema.String),
   test: Schema.optionalKey(Schema.String),
@@ -109,6 +109,66 @@ export const Outcome = Schema.Struct({
   failedStep: Schema.optionalKey(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
 })
 export interface Outcome extends Schema.Schema.Type<typeof Outcome> {}
+
+/** Color as [r, g, b, a] channel values, as stored in terminal spans. */
+export const TerminalColor = Schema.Tuple([
+  Schema.Number,
+  Schema.Number,
+  Schema.Number,
+  Schema.Number,
+])
+export type TerminalColor = Schema.Schema.Type<typeof TerminalColor>
+
+/** One styled span of terminal cells in a stored frame. */
+export const TerminalSpan = Schema.Struct({
+  text: Schema.String,
+  fg: TerminalColor,
+  bg: TerminalColor,
+  attributes: Schema.Number,
+  width: Schema.Number,
+})
+export interface TerminalSpan extends Schema.Schema.Type<typeof TerminalSpan> {}
+
+/** One terminal row of styled spans. */
+export const TerminalLine = Schema.Struct({
+  spans: Schema.Array(TerminalSpan),
+})
+export interface TerminalLine extends Schema.Schema.Type<typeof TerminalLine> {}
+
+/** An image drawn over terminal cells in a stored frame. */
+export const TerminalImage = Schema.Struct({
+  x: Schema.Number,
+  y: Schema.Number,
+  width: Schema.Number,
+  height: Schema.Number,
+  pixelWidth: Schema.Number,
+  pixelHeight: Schema.Number,
+  rgba: Schema.String.check(Schema.isBase64()),
+})
+export interface TerminalImage extends Schema.Schema.Type<typeof TerminalImage> {}
+
+/** The self-contained `opencode-terminal-frame-v1` document stored under `frames/`. */
+export const TerminalFrame = Schema.Struct({
+  format: Schema.Literal("opencode-terminal-frame-v1"),
+  cols: Schema.Number,
+  rows: Schema.Number,
+  cursor: Schema.Tuple([Schema.Number, Schema.Number]),
+  lines: Schema.Array(TerminalLine),
+  images: Schema.optionalKey(Schema.Array(TerminalImage)),
+})
+export interface TerminalFrame extends Schema.Schema.Type<typeof TerminalFrame> {}
+
+export const decodeTerminalFrameSync = Schema.decodeUnknownSync(TerminalFrame)
+export const encodeTerminalFrameSync = Schema.encodeSync(TerminalFrame)
+
+/** Failure writing, finalizing or reading replay storage. */
+export class ReplayStoreError extends Schema.TaggedError<ReplayStoreError>()(
+  "ReplayStoreError",
+  {
+    operation: Schema.String,
+    message: Schema.String,
+  },
+) {}
 
 /** The self-contained replay-v1 document stored as `replay.json`. */
 export const Replay = Schema.Struct({

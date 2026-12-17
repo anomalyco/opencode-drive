@@ -10,6 +10,7 @@ import type {
   HostNetwork,
   HostsContext,
   LlmError,
+  OpenCodeDriverError,
   TuiError,
   TuiHost,
 } from "../../src/index.js"
@@ -61,16 +62,15 @@ declare const element: Frontend.Element
 declare const semanticNode: Frontend.SemanticNode
 
 describe("hosts core types", () => {
-  it("keeps literal open and always-available recording queries", () => {
+  it("keeps literal open and always-available recording marks", () => {
     expectTypeOf(tui()["open"]).toEqualTypeOf<"auto">()
     expectTypeOf(tui({ open: "manual" })["open"]).toEqualTypeOf<"manual">()
     expectTypeOf(tui({ keypressOverlay: true })).toExtend<TuiHost<{ readonly keypressOverlay: true }>>()
     expectTypeOf<"recording" extends keyof Ctx["hosts"]["bob"] ? true : false>().toEqualTypeOf<true>()
     expectTypeOf<"recording" extends keyof Ctx["hosts"]["alice"] ? true : false>().toEqualTypeOf<true>()
-    expectTypeOf<Ctx["hosts"]["bob"]["recording"]["path"]>().toEqualTypeOf<string | undefined>()
-    expectTypeOf<Ctx["hosts"]["bob"]["recording"]["timeline"]>().toEqualTypeOf<string | undefined>()
-    expectTypeOf<Effect.Success<ReturnType<Ctx["hosts"]["bob"]["recording"]["finish"]>>>().toEqualTypeOf<
-      string | undefined
+    expectTypeOf<keyof Ctx["hosts"]["bob"]["recording"]>().toEqualTypeOf<"mark">()
+    expectTypeOf<ReturnType<Ctx["hosts"]["bob"]["recording"]["mark"]>>().toEqualTypeOf<
+      Effect.Effect<void, OpenCodeDriverError>
     >()
   })
 
@@ -91,12 +91,17 @@ describe("hosts core types", () => {
       // @ts-expect-error export is a runner option, not a script option
       return OpenCodeDriver.use({ hosts, export: ["video"] }, () => Effect.void)
     }
+    const rejectsUseRunnerOptions = () => {
+      // @ts-expect-error exports come only from the CLI runner
+      return OpenCodeDriver.use({ hosts }, () => Effect.void, { export: ["video"] })
+    }
     const acceptsMakeExport = () =>
       OpenCodeDriver.make({ hosts, export: ["replay", "video"] })
     void rejectsTuiRecording
     void rejectsGuiRecording
     void rejectsReplay
     void rejectsUseExport
+    void rejectsUseRunnerOptions
     void acceptsMakeExport
   })
 
@@ -238,7 +243,7 @@ describe("hosts core types", () => {
       ctx.hosts.alice.focus(semanticNode)
       // @ts-expect-error wrong click argument
       ctx.hosts.alice.click("1")
-      expectTypeOf(ctx.hosts.alice.recording.path).toEqualTypeOf<string | undefined>()
+      ctx.hosts.alice.recording.mark("label")
       ctx.act({ host: "env", op: "start", args: { host: "bob" } })
       ctx.act({ host: "env", op: "start", args: { host: "server" } })
       ctx.act({ host: "env", op: "stop", args: { host: "alice" } })

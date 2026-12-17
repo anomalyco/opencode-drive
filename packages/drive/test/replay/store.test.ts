@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import type { Terminal } from "../../src/client/protocol.js"
+import { encodeReplayArchive, type Replay } from "../../src/replay/index.js"
 import {
   decodeReplay,
   readReplay,
@@ -14,7 +15,7 @@ import {
   type Outcome,
   type Step,
   type StepPatch,
-} from "../../src/replay/index.js"
+} from "../../src/replay/node.js"
 
 function frame(text = "hello"): Terminal.CapturedFrame {
   return {
@@ -44,8 +45,14 @@ function makeTempDir() {
   )
 }
 
-/** Compression method per entry from the zip central directory (0 = store, 8 = deflate). */
-function zipMethods(bytes: Uint8Array): Record<string, number> {
+interface ZipEntryInfo {
+  method: number
+  compressedSize: number
+  localHeaderOffset: number
+}
+
+/** Entries from the zip central directory. */
+function zipEntries(bytes: Uint8Array): Record<string, ZipEntryInfo> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let eocd = -1
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65_557); i--) {
@@ -57,21 +64,30 @@ function zipMethods(bytes: Uint8Array): Record<string, number> {
   if (eocd === -1) throw new Error("zip has no end-of-central-directory record")
   const count = view.getUint16(eocd + 10, true)
   let offset = view.getUint32(eocd + 16, true)
-  const methods: Record<string, number> = {}
+  const entries: Record<string, ZipEntryInfo> = {}
   for (let entry = 0; entry < count; entry++) {
     if (view.getUint32(offset, true) !== 0x02014b50)
       throw new Error(`invalid central directory entry at ${offset}`)
     const method = view.getUint16(offset + 10, true)
+    const compressedSize = view.getUint32(offset + 20, true)
     const nameLength = view.getUint16(offset + 28, true)
     const extraLength = view.getUint16(offset + 30, true)
     const commentLength = view.getUint16(offset + 32, true)
+    const localHeaderOffset = view.getUint32(offset + 42, true)
     const name = new TextDecoder().decode(
       bytes.subarray(offset + 46, offset + 46 + nameLength),
     )
-    methods[name] = method
+    entries[name] = { method, compressedSize, localHeaderOffset }
     offset += 46 + nameLength + extraLength + commentLength
   }
-  return methods
+  return entries
+}
+
+/** Compression method per entry from the zip central directory (0 = store, 8 = deflate). */
+function zipMethods(bytes: Uint8Array): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(zipEntries(bytes)).map(([name, entry]) => [name, entry.method]),
+  )
 }
 
 const source = { tool: "drive", version: "3.0.0", script: "test.ts" } as const
@@ -162,7 +178,7 @@ describe("ReplayStore", () => {
       expect(methods[shot]).toBe(0)
       expect(methods[rendered]).toBe(0)
       expect(methods["replay.json"]).toBe(8)
-      expect(yield* Effect.promise(() => readdir(join(dir, "replay")).catch(() => []))).toEqual([])
+      expect(yield* Effect.promise(() => readdir(dir))).toEqual(["replay-run-2.replay.zip"])
     }),
   )
 
@@ -269,6 +285,92 @@ describe("ReplayStore", () => {
           meta: { cols: 120, nested: { keep: true } },
         },
         { id: "llm", kind: "service" },
+      ])
+    }),
+  )
+
+  it.effect("reads replay.json eagerly and inflates frames lazily on demand", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      const store = yield* ReplayStore.make(dir, { id: "run-lazy", source, hosts })
+      const framePath = yield* store.writeFrame(frame("hello"))
+      const shot = yield* store.writeShot(new Uint8Array([137, 80, 78, 71, 9, 8, 7]), "png")
+      const path = yield* store.finalize()
+      const original = new Uint8Array(yield* Effect.promise(() => readFile(path)))
+      const entries = zipEntries(original)
+      const entry = entries[framePath]!
+      expect(entry.method).toBe(8)
+      const view = new DataView(original.buffer, original.byteOffset, original.byteLength)
+      const nameLength = view.getUint16(entry.localHeaderOffset + 26, true)
+      const extraLength = view.getUint16(entry.localHeaderOffset + 28, true)
+      const dataStart = entry.localHeaderOffset + 30 + nameLength + extraLength
+      const corrupted = original.slice()
+      corrupted.fill(0xff, dataStart, dataStart + entry.compressedSize)
+
+      const archive = yield* readReplay(corrupted)
+      expect(archive.replay.id).toBe("run-lazy")
+      expect(archive.readShot(shot)).toEqual(new Uint8Array([137, 80, 78, 71, 9, 8, 7]))
+      // STORED shots are zero-copy views into the archive bytes.
+      expect(archive.readShot(shot)!.buffer).toBe(corrupted.buffer)
+      expect(() => archive.read(framePath)).toThrow()
+      expect(() => archive.readFrame("replay.json")).not.toThrow()
+      expect(archive.readFrame("replay.json")).toBeUndefined()
+    }),
+  )
+
+  it.effect("reads terminal frames only from frames/ and validates their schema", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      const store = yield* ReplayStore.make(dir, { id: "run-frame", source, hosts })
+      const framePath = yield* store.writeFrame(frame("hello"))
+      const path = yield* store.finalize()
+      const archive = yield* readReplay(path)
+      const decoded = archive.readFrame(framePath)
+      expect(decoded?.format).toBe("opencode-terminal-frame-v1")
+      expect(decoded?.cols).toBe(5)
+      expect(archive.readFrame("replay.json")).toBeUndefined()
+      expect(archive.readFrame("shots/x.png")).toBeUndefined()
+
+      const replay: Replay = {
+        format: "replay-v1",
+        id: "bad-frame",
+        source: { tool: "custom-converter", version: "1.0.0" },
+        hosts: [],
+        boot: { observe: {} },
+        steps: [],
+        outcome: { status: "pass" },
+      }
+      const bytes = encodeReplayArchive({
+        "replay.json": new TextEncoder().encode(JSON.stringify(replay)),
+        "frames/bad.json": new TextEncoder().encode(JSON.stringify({ format: "wrong" })),
+      })
+      const bad = yield* readReplay(bytes)
+      expect(() => bad.readFrame("frames/bad.json")).toThrow()
+    }),
+  )
+
+  it.effect("namespaces staging per store and finalizes concurrent stores without clobbering", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      const first = yield* ReplayStore.make(dir, { id: "run-a", source, hosts })
+      const second = yield* ReplayStore.make(dir, { id: "run-b", source, hosts })
+      const entries = yield* Effect.promise(() => readdir(dir))
+      expect(entries).toContainEqual(expect.stringMatching(/^\.replay-run-a-\d+-.*\.staging$/))
+      expect(entries).toContainEqual(expect.stringMatching(/^\.replay-run-b-\d+-.*\.staging$/))
+      expect(entries).not.toContain("replay")
+      const shotA = yield* first.writeShot(new Uint8Array([1, 2, 3]), "png")
+      const shotB = yield* second.writeShot(new Uint8Array([4, 5, 6]), "png")
+      const pathA = yield* first.finalize()
+      const pathB = yield* second.finalize()
+      const archiveA = yield* readReplay(pathA)
+      const archiveB = yield* readReplay(pathB)
+      expect(archiveA.files).toEqual(["replay.json", shotA])
+      expect(archiveB.files).toEqual(["replay.json", shotB])
+      expect(archiveA.replay.id).toBe("run-a")
+      expect(archiveB.replay.id).toBe("run-b")
+      expect((yield* Effect.promise(() => readdir(dir))).sort()).toEqual([
+        "replay-run-a.replay.zip",
+        "replay-run-b.replay.zip",
       ])
     }),
   )
