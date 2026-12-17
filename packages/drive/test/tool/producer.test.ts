@@ -111,7 +111,7 @@ it.live("attaches, sequences progress, and settles one dynamic invocation", () =
         },
       ])
       expect(yield* call.fail("late").pipe(Effect.flip)).toMatchObject({
-        _tag: "OpenCodeDrive.ToolLifecycleError",
+        _tag: "ToolLifecycleError",
         operation: "fail",
         reason: "already-settled",
         callID: "call_lookup",

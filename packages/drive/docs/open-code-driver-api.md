@@ -358,8 +358,9 @@ is `StaticToolResult<Name>`. For dynamic tools, `value` is `Tool.Progress`
 (JSON metadata record) and `result` is `Tool.Output`
 (`{ structured, content }`), sent as the provider-backed `finish`. Only
 claimed calls can emit progress/succeed/fail; each call settles once. A late or
-already-settled call fails with `Tool.ControlError` (static) or
-`Tool.LifecycleError` (dynamic); an unclaimed/unknown call fails with
+already-settled call fails with `ToolControlError` (static, also typed as
+`Tool.ControlError`) or `ToolLifecycleError` (dynamic, also typed as
+`Tool.LifecycleError`); an unclaimed/unknown call fails with
 `HostError { reason: "not-open" }`.
 
 Queries:
@@ -725,12 +726,11 @@ programmatically `export: ["replay"]`); without it, or when supplying a custom
 ## Errors
 
 Concrete tagged errors are exported as named exports of `opencode-drive` and
-members of its `Errors` namespace (except `RpcClientError`, which is only in
-`Errors`, and `Tool.*`, which are exported by the `Tool` namespace;
-`ReplayStoreError` is also exported from `opencode-drive/replay`). The
-`OpenCodeDriver` namespace re-exports the driver, host, UI, LLM, and
-simulation errors, covering every error below except `FileSystemError`,
-`ReplayStoreError`, `RpcClientError`, and the `Tool.*` errors:
+members of its `Errors` namespace (`ReplayStoreError` and
+`ReplayArchiveError` are also exported from `opencode-drive/replay`). The
+`OpenCodeDriver` namespace re-exports every error below. Error tags use the
+class name without a prefix; the tool errors are also available on the `Tool`
+namespace as `Tool.Failure`, `Tool.ControlError`, and `Tool.LifecycleError`.
 
 - `HostError` — `host`, `reason`, `message`.
 - `OpenCodeDriverError` — `operation`, `message` (driver/CLI/recording/network
@@ -747,14 +747,15 @@ simulation errors, covering every error below except `FileSystemError`,
   `SimulationConnectionError` — protocol/connection errors.
 - `LlmCallError`, `LlmControllerError`, `LlmModeError`, `LlmSettlementError`
   — LLM host errors; `LlmModeError` covers invalid mode mixing/settling.
-- `Tool.Failure`, `Tool.ControlError`, `Tool.LifecycleError` — tool callback
-  failure and static/dynamic control errors.
+- `ToolFailure`, `ToolControlError`, `ToolLifecycleError` — tool callback
+  failure and static/dynamic control errors; aliased as `Tool.Failure`,
+  `Tool.ControlError`, and `Tool.LifecycleError`.
 - `FileSystemError` — invalid project writes.
 - `ReplayStoreError` — replay storage/finalization failures; also exported
   from `opencode-drive/replay` alongside the replay schemas and store.
 - `ReplayArchiveError` — reading or validating a `.replay.zip` archive;
   also exported from `opencode-drive/replay`, `Errors`, and the root entry.
-- `RpcClientError` — the `effect/rpc` client error, re-exported from `Errors`.
+- `RpcClientError` — the `effect/rpc` client error.
 
 `decodeAbsolutePath` and `decodeRunReport` are schema decoding helpers for
 report/path values.
@@ -764,11 +765,10 @@ report/path values.
 - `opencode-drive`: namespaces `OpenCodeDriver`, `Llm`, `Effect`, `Tool`,
   `Errors`; host builders `tui`, `gui`, `llm`, `tool`; `noopRecorder`;
   `HostError`; protocol namespaces `Frontend`, `Image`, `Terminal`; the named
-  error classes (all `Errors` members except `RpcClientError`; tool errors stay
-  on `Tool`); and the host/option/report type exports.
+  error classes (all `Errors` members); and the host/option/report type exports.
 - `opencode-drive/driver`: named host builders `gui`, `llm`, `tool`, `tui`,
-  the driver/UI/LLM/simulation/host error classes, `RunReport`/path helpers,
-  and option, context, and report types.
+  every error class in `Errors`, `RunReport`/path helpers, and option,
+  context, and report types.
 - `opencode-drive/llm`: pure LLM output schemas and constructors.
 - `opencode-drive/recording`: timeline decode, marks, keypresses, pointers,
   rendering, clips/annotations, `replayRecording`, `encodeFrames`, `joinFrames`,

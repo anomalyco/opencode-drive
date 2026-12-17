@@ -138,7 +138,7 @@ and fail `UiWaitTimeoutError` if missing; waiting is queried with `waitFor`,
 `getElement`, or `getNode`. Foreground acts are serialized; LLM answers and
 tool handle callbacks are background work outside that lock. Errors keep their
 tags — for example `UiPressError`, `UiCapabilityError`, `UiWaitTimeoutError`,
-`Tool.ControlError`, `LlmCallError`, `LlmModeError` — plus `HostError` for
+`ToolControlError`, `LlmCallError`, `LlmModeError` — plus `HostError` for
 unopened/unknown hosts. `open` everything auto or through `env`; acts/queries
 on a closed host fail `HostError { reason: "not-open" }`. A stopped manual host
 can be relaunched; auto hosts cannot be started by `env`, and `llm()`/`tool()`

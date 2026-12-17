@@ -9,8 +9,8 @@ import type {
   Observation,
   RecordedAction,
   StepRecorder,
-  TuiInstance,
 } from "../../src/index.js"
+import type { TuiInstance } from "../../src/host/tui.js"
 import type { Terminal } from "../../src/client/protocol.js"
 
 const fakeOpenCode = [

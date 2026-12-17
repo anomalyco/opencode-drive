@@ -4,7 +4,8 @@ import { join, resolve } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { OpenCodeDriver, gui } from "../../src/index.js"
-import type { GuiInstance, Observation, StepRecorder } from "../../src/index.js"
+import type { Observation, StepRecorder } from "../../src/index.js"
+import type { GuiInstance } from "../../src/host/gui.js"
 import type { Frontend } from "../../src/client/protocol.js"
 
 const fakeOpenCode = [
