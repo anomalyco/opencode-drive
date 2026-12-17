@@ -1,9 +1,8 @@
 # OpenCode Drive
 
-This monorepo contains the public `opencode-drive` package and its private OpenCode UI catalog.
+This monorepo contains the public `opencode-drive` package.
 
 - [`packages/drive`](packages/drive): drive isolated OpenCode TUIs and the Rune desktop with scripted hosts, simulated LLMs and tools, recordings, and replay-v1 runs.
-- [`apps/catalog`](apps/catalog): capture and browse deterministic OpenCode UI flows.
 
 OpenCode Drive v3 is script-only. A script is a default-exported `OpenCodeDriver.use` Effect that declares `hosts` up front and drives them with typed helpers, queries, and the raw `act({ host, op, args })` action. The OpenCode checkout or command comes from the script's `opencode: { dev | command }` option; the CLI takes no target flags:
 
@@ -37,7 +36,6 @@ By default every run records a `replay-v1` document under `<media>/replay/` and 
 bun install
 bun run check
 bun run test
-bun run catalog
 ```
 
 See [`packages/drive/README.md`](packages/drive/README.md) for package usage, [`packages/drive/docs/open-code-driver-api.md`](packages/drive/docs/open-code-driver-api.md) for the full API, and [`skills/opencode-drive/SKILL.md`](skills/opencode-drive/SKILL.md) for agent guidance.

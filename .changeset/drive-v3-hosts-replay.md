@@ -40,7 +40,7 @@ By default each run writes `replay.json` to `<media>/replay/`, where `<media>` d
 - **The server auto-starts.** `OpenCodeDriver.use` (and `make`) launches `"server"` before entering the program, unlike v2 `launch: "manual"`, where scripts called `server.launch()` themselves. Drop that initial launch; use `act({ host: "env", op: "stop", args: { host: "server" } })` to kill the server and `start`/`restart` to relaunch it.
 - **Ambient launch environment variables are ignored.** `OPENCODE_DRIVE_DEV`, `OPENCODE_DRIVE_DEV_FORCE`, `OPENCODE_DRIVE_GUI`, `OPENCODE_DRIVE_GUI_FORCE`, and `OPENCODE_DRIVE_RUNE` no longer select targets. Configure the OpenCode checkout with `opencode: { dev }` or `opencode: { command }` on `OpenCodeDriver.use`, and the Rune app with `gui({ binary | checkout })`. `OPENCODE_DRIVE_MEDIA_DIR` and `OPENCODE_DRIVE_DB` still configure the media root and file-backed database.
 - **`gui()` supports Rune display options and matches `tui()` targets.** `scale` and `theme` are accepted and recorded in host metadata, and `focus` accepts numeric or `Element` targets while `click` also accepts `SemanticNode` targets, with one `state()` read for numeric targets.
-- **Replays are new and on by default.** Runs that only need canonical terminal frames (for example catalog captures) can pass `replay: false` to skip replay recording.
+- **Replays are new and on by default.** Runs that only need canonical terminal frames can pass `replay: false` to skip replay recording.
 
 ### Migration guide
 
