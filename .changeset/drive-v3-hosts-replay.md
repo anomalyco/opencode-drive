@@ -2,22 +2,21 @@
 "opencode-drive": major
 ---
 
-OpenCode Drive v3 is script-only: `opencode-drive run <script>`, `check <script>`, and `script init <file>` replace the live CLI, `defineScript`, and the legacy driver capabilities. Scripts declare Tear-style hosts up front and drive them through one raw `act({ host, op, args })` plus typed helpers and queries. Every run records `replay-v1` by default.
+OpenCode Drive v3 is script-only: `opencode-drive run <script> [--export <list>]`, `check <script>`, and `script init <file>` replace the live CLI, `defineScript`, and the legacy driver capabilities. Scripts declare Tear-style hosts up front and drive them through one raw `act({ host, op, args })` plus typed helpers and queries. Exports are CLI-only and off by default: pass `--export replay`, `--export video`, or `--export replay,video` (`--export none` exports nothing).
 
 ### Highlights
 
-- **Script-only CLI**: `opencode-drive run script.ts`, `opencode-drive check script.ts`, and `opencode-drive script init file.ts`. `--dev`, `--gui`, `--command.*`, and all live-instance commands and recording flags are removed. The OpenCode checkout or command is configured in the script with `opencode: { dev }` or `opencode: { command }` (plus optional `env` and `compatibility`; without either target Drive runs `opencode2`); the Rune app is configured on `gui({ binary | checkout })`.
+- **Script-only CLI**: `opencode-drive run script.ts [--export replay|video|replay,video|none]`, `opencode-drive check script.ts`, and `opencode-drive script init file.ts`. `--export` is `run`'s only flag; unknown values fail with a clear error. No flag exports nothing: no replay folder and no MP4s. `--dev`, `--gui`, `--command.*`, and all live-instance commands and recording flags are removed. The OpenCode checkout or command is configured in the script with `opencode: { dev }` or `opencode: { command }` (plus optional `env` and `compatibility`; without either target Drive runs `opencode2`); the Rune app is configured on `gui({ binary | checkout })`.
 - **Hosts and `act`**: `OpenCodeDriver.use({ hosts }, program)` requires a `hosts` record (`env` and `server` are reserved ids). Built-in hosts are `tui()`, `gui()` (Rune desktop), `llm()`, and `tool()`. `ctx.hosts.<id>` exposes typed action helpers and queries; successful waits and screenshots settle replay steps and are not actions. Every action is a raw typed `act({ host, op, args })`: foreground acts run one at a time, preserve host error tags alongside `HostError`, and numeric `focus`/`click` targets resolve with one `state()` read (no polling). `OpenCodeDriver.make(options)` returns context plus `settle()`; `OpenCodeDriver.useReport(options, program)` returns `{ value, report }`.
 - **Environment lifecycle and network chaos**: `env` is a reserved host with `start`, `stop`, `restart`, `network`, `cut`, and `heal` ops. `start` opens a manual client host (`tui` or `gui` with `open: "manual"`) or `"server"`; `stop` closes an open client host or `"server"`; `restart` restarts `"server"`; a stopped client host can be started again. The server starts automatically before the program, and separate `stop`/`start` acts allow driving TUIs during a server outage. `network` requires `network: true` and sets latency, jitter, blackhole, or new-connection refusal; `cut` drops open connections and returns the count; `heal` clears conditions. `ctx.network.connections()` reports live proxied connections.
 - **LLM host**: `llm(options?)` accepts `requestTimeout` and `settlementTimeout` (30s each by default) and exposes `queue`, `send`, `serve`, `title`, `calls`, `take(call?)`, and `respond(call, outputs)`. Normal requests get call ids `llm#1`, `llm#2`, ... on arrival; title requests are recorded as `title` events. Answers stream on background fibers outside the foreground act lock and settle as `respond` steps with actual outputs and status `completed`, `interrupted`, or `abandoned`. Settlement fails on any unanswered normal request in every mode, including when no `llm()` host is declared (an internal controller still attaches).
 - **Tool hosts**: static `tool("shell" | "webfetch" | "websearch" | "write", { handle? })` and dynamic `tool(spec, { handle? })` hosts replace v2 tools. `hosts.<id>` exposes `calls()`, `take(callId?)` returning `{ id, input, awaitCancelled }`, and `progress`/`succeed`/`fail` act helpers; callback `handle` results are recorded as background `progress`/`succeed`/`fail` steps, dynamic `succeed` maps to `finish`, and settlement fails on unsettled static tool calls (detached background shells are exempt). Static tool hosts append Drive's tool plugin after `setup` runs.
 - **GUI host**: `gui()` is the Rune desktop over the image surface (`captureImage`); the Electron/Playwright desktop is removed. Options are `binary`, `checkout`, `viewport` (default 1280×800), `scale` (default 2), `theme` (`"dark" | "light"`, default dark), `env`, `timeout` (default 2 minutes for a binary, 15 minutes for a checkout build), and `open`. Each `gui()` host gets its own UI endpoint, manifest, logs, and `RUNE_DIRS_ROOT`; endpoint compatibility is reported and an unexpected exit fails the run. `focus` accepts numeric or `Element` targets and `click` accepts numeric, `Element`, or `SemanticNode` targets, like `tui()`.
-- **TUI recordings**: `tui({ viewport, recording, keypressOverlay, pointerOverlay, open })`; `hosts.<id>.recording` appears only when `recording: true` and exposes `path`, `timeline`, `mark(label)`, and `finish()`. `RunReport.recordings` retains recordings from hosts stopped mid-run; `gui()` hosts do not record.
-- **Replay-v1 on by default**: every run writes `replay.json` plus content-addressed frames and screenshots under `<media>/replay/`, reporting the absolute path on `RunReport.replay`. Pass `replay: false` (or supply a custom `recorder`) to opt out.
+- **CLI-only exports**: `run --export video` records every TUI host that can record (`gui()`/Rune hosts do not record) and exports one MP4 per host; `--export replay` writes `replay.json` plus content-addressed frames and screenshots under `<media>/replay/`. Scripts have no export option: `tui()` and `gui()` take no `recording` option and the driver takes no `replay` option. `tui({ keypressOverlay, pointerOverlay })` style the video and are ignored when video is not exported. `hosts.<id>.recording` is always available with `path`, `timeline`, `mark(label)`, and `finish()`; without video `mark` is a no-op and `path`/`finish()` are undefined. `RunReport.recordings` retains recordings from hosts stopped mid-run; `RunReport.replay` holds the `replay.json` path when replay was exported. `run` prints the replay folder, `replay.json` path, and one MP4 path per recorded host after the run. Programmatic `OpenCodeDriver.make`/`useReport` take `export` (default none); a custom `recorder` still overrides the replay recorder.
 
 ### Replay-v1
 
-By default each run writes `replay.json` to `<media>/replay/`, where `<media>` defaults to `<system tmp>/opencode-drive/output/<run-id>/generation-0`. Set `OPENCODE_DRIVE_MEDIA_DIR` to choose the media root.
+With `--export replay` (or `--export replay,video`), each run writes `replay.json` to `<media>/replay/`, where `<media>` defaults to `<system tmp>/opencode-drive/output/<run-id>/generation-0`. Set `OPENCODE_DRIVE_MEDIA_DIR` to choose the media root.
 
 ```
 <media>/replay/
@@ -40,7 +39,7 @@ By default each run writes `replay.json` to `<media>/replay/`, where `<media>` d
 - **The server auto-starts.** `OpenCodeDriver.use` (and `make`) launches `"server"` before entering the program, unlike v2 `launch: "manual"`, where scripts called `server.launch()` themselves. Drop that initial launch; use `act({ host: "env", op: "stop", args: { host: "server" } })` to kill the server and `start`/`restart` to relaunch it.
 - **Ambient launch environment variables are ignored.** `OPENCODE_DRIVE_DEV`, `OPENCODE_DRIVE_DEV_FORCE`, `OPENCODE_DRIVE_GUI`, `OPENCODE_DRIVE_GUI_FORCE`, and `OPENCODE_DRIVE_RUNE` no longer select targets. Configure the OpenCode checkout with `opencode: { dev }` or `opencode: { command }` on `OpenCodeDriver.use`, and the Rune app with `gui({ binary | checkout })`. `OPENCODE_DRIVE_MEDIA_DIR` and `OPENCODE_DRIVE_DB` still configure the media root and file-backed database.
 - **`gui()` supports Rune display options and matches `tui()` targets.** `scale` and `theme` are accepted and recorded in host metadata, and `focus` accepts numeric or `Element` targets while `click` also accepts `SemanticNode` targets, with one `state()` read for numeric targets.
-- **Replays are new and on by default.** Runs that only need canonical terminal frames can pass `replay: false` to skip replay recording.
+- **Exports are CLI-only and off by default.** Pass `--export replay`, `--export video`, or `--export replay,video` to `opencode-drive run`; there is no script option or environment variable for exports. Remove `replay: false` and per-host `recording: true` options.
 
 ### Migration guide
 
@@ -55,10 +54,10 @@ By default each run writes `replay.json` to `<media>/replay/`, where `<media>` d
 | `launch: "manual"` and server/TUI methods | `open: "manual"` on client hosts, `act({ host: "env", op: "start" \| "stop", args: { host } })` |
 | `server.launch()` / `server.kill()` | `act({ host: "env", op: "start" \| "stop", args: { host: "server" } })`; `restart` restarts the server |
 | `network.set(...)`, `network.killConnections()`, `network.clear()`, `network.connections()` | `act({ host: "env", op: "network", args })`, `act({ host: "env", op: "cut" })`, `act({ host: "env", op: "heal" })`, `ctx.network.connections()` |
-| `tui: { recording: true }` / `tuis.launch(name, { recording: true })` | `tui({ recording: true })` host; `hosts.<id>.recording` (typed only when `recording: true`) |
-| `opencode-drive start --dev <path> --script <file>` | `OpenCodeDriver.use({ opencode: { dev: "<path>" }, hosts }, program)` then `opencode-drive run <file>` |
+| `tui: { recording: true }` / `tuis.launch(name, { recording: true })` | Removed; pass `--export video` to `opencode-drive run` to record every TUI host. `hosts.<id>.recording` is always available (`mark` is a no-op without video) |
+| `opencode-drive start --dev <path> --script <file>` | `OpenCodeDriver.use({ opencode: { dev: "<path>" }, hosts }, program)` then `opencode-drive run <file> [--export replay,video]` |
 | `--dev`, `--gui`, `--command.*` CLI flags and target-selection `OPENCODE_DRIVE_*` variables (`OPENCODE_DRIVE_DEV`, `OPENCODE_DRIVE_GUI`, `OPENCODE_DRIVE_RUNE`, and their `_FORCE` forms) | Script `opencode: { dev \| command }` and `gui({ binary \| checkout })`; the CLI takes only commands and paths |
-| Live CLI: `start`, `send --command.ui.*`, `stop`, `list`, `dir`, `init`, `restart`, `prune`, `--record`, `--visible` | Removed. Write a script and run it with `opencode-drive run`; use `RunReport` for artifacts, recordings, and replay paths |
+| Live CLI: `start`, `send --command.ui.*`, `stop`, `list`, `dir`, `init`, `restart`, `prune`, `--record`, `--visible` | Removed. Write a script and run it with `opencode-drive run [--export ...]`; use `RunReport` for artifacts, recordings, and replay paths |
 | `opencode-drive/script` export | Removed; `OpenCodeDriver` plus host builders are the public API |
 | `opencode.visible` | Removed |
 
@@ -92,7 +91,7 @@ import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 export default OpenCodeDriver.use(
   {
     hosts: {
-      alice: tui({ open: "manual", recording: true }),
+      alice: tui({ open: "manual" }),
       llm: llm(),
     },
   },
@@ -106,4 +105,4 @@ export default OpenCodeDriver.use(
 )
 ```
 
-Recording annotations move to `hosts.<id>.recording.mark(label)` and `recording.finish()`. Replay output is a `replay-v1` document (`replay.json`) with content-addressed `frames/` and `shots/`, ready for the replay tree viewer.
+Recording annotations move to `hosts.<id>.recording.mark(label)` and `recording.finish()`; run the script with `--export video` to record every TUI host. Replay output is a `replay-v1` document (`replay.json`) with content-addressed `frames/` and `shots/`, ready for the replay tree viewer, written when `--export replay` is passed.

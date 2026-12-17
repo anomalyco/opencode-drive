@@ -18,8 +18,9 @@ import {
 
 export interface TuiHostOptions {
   readonly viewport?: Frontend.ResizeParams
-  readonly recording?: boolean
+  /** Show recent semantic key presses in screenshots and exported videos. */
   readonly keypressOverlay?: boolean
+  /** Animate real mouse input in exported videos when video is exported. */
   readonly pointerOverlay?: boolean | import("../recording/pointer.js").PointerOverlayOptions
   readonly open?: "auto" | "manual"
 }
@@ -123,13 +124,14 @@ export interface TuiBaseQueries {
 
 export type TuiRecording = Recording
 
-export type TuiQueries<O extends TuiHostOptions = TuiHostOptions> = TuiBaseQueries &
-  (O extends { readonly recording: true } ? { readonly recording: TuiRecording } : {})
+export type TuiQueries<O extends TuiHostOptions = TuiHostOptions> = TuiBaseQueries & {
+  readonly recording: TuiRecording
+}
 
 export interface TuiInstance {
   readonly hostId: string
   readonly ui: OpenCodeUi.TerminalUi
-  readonly recording?: TuiRecording
+  readonly recording: TuiRecording
   readonly compatibility: SimulationConnector.EndpointCompatibility
   readonly beginStop: () => Effect.Effect<void>
   readonly close: () => Effect.Effect<void>
@@ -181,8 +183,7 @@ function resolveElement(
 }
 
 export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O> {
-  const launchOptions: OpenCodeTui.TuiOptions = {
-    ...(options?.recording === undefined ? {} : { recording: options.recording }),
+  const launchOptions: Omit<OpenCodeTui.TuiOptions, "record"> = {
     ...(options?.keypressOverlay === undefined ? {} : { keypressOverlay: options.keypressOverlay }),
     ...(options?.pointerOverlay === undefined ? {} : { pointerOverlay: options.pointerOverlay }),
     ...(options?.viewport === undefined ? {} : { viewport: options.viewport }),
@@ -253,7 +254,6 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
     lifecycle: true,
     meta: {
       ...(options?.viewport === undefined ? {} : { viewport: options.viewport }),
-      recording: options?.recording === true,
       keypressOverlay: options?.keypressOverlay === true,
       pointerOverlay:
         options?.pointerOverlay === true ||
@@ -269,7 +269,7 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
           return yield* OpenCodeTui.make(
             ctx.instance,
             ctx.hostId,
-            launchOptions,
+            { ...launchOptions, record: ctx.exports.includes("video") },
             connector,
             ctx.compatibility,
           )
@@ -287,7 +287,18 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
           Effect.onError(() => Scope.close(scope, Exit.void)),
         )
         ctx.reportCompatibility?.(started.compatibility)
-        if (started.recording !== undefined) ctx.addRecording?.(started.recording)
+        if (
+          started.recording.path !== undefined &&
+          started.recording.timeline !== undefined
+        ) {
+          const path = started.recording.path
+          ctx.addRecording?.({
+            path,
+            timeline: started.recording.timeline,
+            finish: () =>
+              started.recording.finish().pipe(Effect.map((value) => value ?? path)),
+          })
+        }
         const stopping = yield* Ref.make(false)
         yield* started._exitCode.pipe(
           Effect.flatMap((status) =>
@@ -305,7 +316,7 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
         return {
           hostId: ctx.hostId,
           ui: started.ui,
-          ...(started.recording === undefined ? {} : { recording: started.recording }),
+          recording: started.recording,
           compatibility: started.compatibility,
           beginStop: () => Ref.set(stopping, true),
           close: () => Scope.close(scope, Exit.void),
@@ -360,9 +371,7 @@ export function tui<const O extends TuiHostOptions = {}>(options?: O): TuiHost<O
             return i.ui.screenshot(name).pipe(Effect.tap(() => settled))
           }),
       }
-      return (i.recording === undefined
-        ? base
-        : { ...base, recording: i.recording }) as TuiQueries<O>
+      return { ...base, recording: i.recording } as TuiQueries<O>
     },
     helpers: (bound) => ({
       submit: (text) => bound("submit", { text }),

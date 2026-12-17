@@ -6,7 +6,7 @@ export default OpenCodeDriver.use(
   {
     keepArtifacts: true,
     hosts: {
-      tui: tui({ recording: true, pointerOverlay: true, viewport: { cols: 90, rows: 30 } }),
+      tui: tui({ pointerOverlay: true, viewport: { cols: 90, rows: 30 } }),
       secondary: tui({ open: "manual" }),
       llm: llm(),
     },
@@ -19,9 +19,8 @@ export default OpenCodeDriver.use(
         Bun.write(
           `${artifacts}/tui-options.json`,
           `${JSON.stringify({
-            primaryRecording: hosts.tui.recording !== undefined,
-            secondaryRecording:
-              (hosts.secondary as { readonly recording?: unknown }).recording !== undefined,
+            primaryRecording: hosts.tui.recording.path !== undefined,
+            secondaryRecording: hosts.secondary.recording.path !== undefined,
           })}\n`,
         ),
       )

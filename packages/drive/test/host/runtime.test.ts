@@ -164,7 +164,7 @@ describe("hosts core runtime", () => {
           hosts: {
             alice: tui({ viewport: { cols: 80, rows: 24 } }),
             bob: tui({ open: "manual" }),
-            recording: tui({ open: "manual", recording: true }),
+            recording: tui({ open: "manual" }),
             llm: llm(),
           },
           recorder: rec.recorder,
@@ -204,9 +204,10 @@ describe("hosts core runtime", () => {
             const aliceFrame = yield* ctx.hosts.alice.capture()
             expect(frameText(aliceFrame)).toContain("hello alice")
             expect(frameText(aliceFrame)).toContain("alice")
-            expect(
-              (ctx.hosts.alice as unknown as { recording?: unknown }).recording,
-            ).toBeUndefined()
+            expect(ctx.hosts.alice.recording.path).toBeUndefined()
+            expect(ctx.hosts.alice.recording.timeline).toBeUndefined()
+            yield* ctx.hosts.alice.recording.mark("ignored without video")
+            expect(yield* ctx.hosts.alice.recording.finish()).toBeUndefined()
 
             yield* ctx.act({ host: "env", op: "start", args: { host: "bob" } })
             const already = yield* ctx.act({
@@ -378,14 +379,12 @@ describe("hosts core runtime", () => {
         rec.registrations.find((entry) => entry.hostId === "alice")?.host.meta,
       ).toMatchObject({
         viewport: { cols: 80, rows: 24 },
-        recording: false,
         keypressOverlay: false,
         pointerOverlay: false,
       })
       expect(
         rec.registrations.find((entry) => entry.hostId === "bob")?.host.meta,
       ).toEqual({
-        recording: false,
         keypressOverlay: false,
         pointerOverlay: false,
       })

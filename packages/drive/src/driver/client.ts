@@ -11,44 +11,38 @@ import * as OpenCodeUi from "./ui.js"
 import * as SharedEffect from "./shared.js"
 
 export interface TuiOptions {
-  readonly recording?: boolean
+  /** Start a terminal recording for video export. */
+  readonly record?: boolean
   /** Show recent semantic key presses in screenshots and exported recordings. */
   readonly keypressOverlay?: boolean
-  /** Animate real mouse input in exported videos. Requires recording and a pointer-capable endpoint. */
+  /** Animate real mouse input in exported videos when video is exported. */
   readonly pointerOverlay?: boolean | PointerOverlayOptions
   readonly viewport?: Frontend.ResizeParams
 }
 
 export interface Recording {
-  readonly path: string
-  readonly timeline: string
+  /** Absolute MP4 path when video is exported; undefined otherwise. */
+  readonly path: string | undefined
+  /** Raw timeline path when video is exported; undefined otherwise. */
+  readonly timeline: string | undefined
   /**
    * Label the current instant. Marks become footer annotations in the
    * exported video: the label shows bottom-left from its mark until the
-   * next one (an empty label clears it).
+   * next one (an empty label clears it). A no-op when video is not exported.
    */
   readonly mark: (label: string) => Effect.Effect<void, OpenCodeDriverError>
+  /** Exports early when video is exported; resolves undefined otherwise. */
   readonly finish: () => Effect.Effect<
-    string,
+    string | undefined,
     OpenCodeDriverError | OpenCodeUi.OperationError
   >
 }
 
 interface ManagedTui {
   readonly ui: OpenCodeUi.TerminalUi
-  readonly recording?: Recording
+  readonly recording: Recording
   readonly compatibility: SimulationConnector.EndpointCompatibility
   readonly _exitCode: Effect.Effect<number, OpenCodeDriverError>
-  readonly _recording?: {
-    readonly finishTimeline: Effect.Effect<
-      string,
-      OpenCodeDriverError | OpenCodeUi.OperationError
-    >
-    readonly exportRecording: Effect.Effect<
-      string,
-      OpenCodeDriverError | OpenCodeUi.OperationError
-    >
-  }
 }
 
 export const make = Effect.fn("OpenCodeTui.make")(function* (
@@ -60,7 +54,7 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
 ) {
   const launched = yield* Effect.acquireRelease(
     instance.launchTui(identity, {
-      record: options.recording,
+      record: options.record === true,
       viewport: options.viewport,
     }).pipe(
       Effect.mapError((cause) => error("tui.launch", cause)),
@@ -72,14 +66,12 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
         ),
       ),
   )
-  if (options.keypressOverlay && launched.recording === undefined)
-    return yield* Effect.fail(
-      error("tui.launch", "keypressOverlay requires recording"),
-    )
   const connection = yield* connector.ui(launched.endpoint, { compatibility, surface: "terminal" })
-  if (options.pointerOverlay && launched.recording === undefined)
-    return yield* Effect.fail(error("tui.launch", "pointerOverlay requires recording"))
-  if (options.pointerOverlay && !supportsUiCapability(connection, "ui.recording.pointer"))
+  if (
+    options.pointerOverlay &&
+    launched.recording !== undefined &&
+    !supportsUiCapability(connection, "ui.recording.pointer")
+  )
     return yield* Effect.fail(error("tui.launch", "pointerOverlay requires an OpenCode endpoint with ui.recording.pointer"))
   const ui = OpenCodeUi.make(connection, {
     screenshotDirectory: launched.media,
@@ -93,7 +85,18 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
   })
 
   const recording = launched.recording
-  let managedRecording: ManagedTui["_recording"]
+  let managedRecording:
+    | {
+        readonly finishTimeline: Effect.Effect<
+          string,
+          OpenCodeDriverError | OpenCodeUi.OperationError
+        >
+        readonly exportRecording: Effect.Effect<
+          string,
+          OpenCodeDriverError | OpenCodeUi.OperationError
+        >
+      }
+    | undefined
   if (recording !== undefined) {
     const finishTimeline = yield* SharedEffect.make(
       Effect.gen(function* () {
@@ -130,27 +133,31 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
     )
   }
 
+  const publicRecording: Recording =
+    recording === undefined || managedRecording === undefined
+      ? {
+          path: undefined,
+          timeline: undefined,
+          mark: () => Effect.void,
+          finish: () => Effect.succeed(undefined),
+        }
+      : {
+          path: recording.video,
+          timeline: recording.timeline,
+          mark: (label: string) =>
+            Effect.tryPromise({
+              try: () => appendMark(recording.timeline, label),
+              catch: (cause) => error("recording.mark", cause),
+            }),
+          finish: () => managedRecording.exportRecording,
+        }
   return {
     ui,
+    recording: publicRecording,
     compatibility: connection.compatibility,
     _exitCode: launched.process.exitCode.pipe(
       Effect.mapError((cause) => error("tui.exit", cause)),
     ),
-    ...(recording === undefined || managedRecording === undefined
-      ? {}
-      : {
-          recording: {
-            path: recording.video,
-            timeline: recording.timeline,
-            mark: (label: string) =>
-              Effect.tryPromise({
-                try: () => appendMark(recording.timeline, label),
-                catch: (cause) => error("recording.mark", cause),
-              }),
-            finish: () => managedRecording.exportRecording,
-          },
-          _recording: managedRecording,
-        }),
   } satisfies ManagedTui
 })
 

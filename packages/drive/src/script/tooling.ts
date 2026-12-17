@@ -2,6 +2,7 @@ import { mkdir, rm, symlink } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import type { RunnerOptions } from "../driver/runner-options.js"
 
 const packageRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)))
 const requireFromDrive = createRequire(join(packageRoot, "package.json"))
@@ -15,7 +16,11 @@ const bunRuntimeTypesRoot = dirname(requireFromBunTypes.resolve("bun-types/packa
  * Prepares an OpenCode Drive program (a default-exported, fully provided
  * Effect) for the runner, type-checking its contract before importing it.
  */
-export async function prepareModule(artifacts: string, script: string) {
+export async function prepareModule(
+  artifacts: string,
+  script: string,
+  options: RunnerOptions = {},
+) {
   const source = await resolveSource(script)
   const root = await prepareRuntimeRoot(artifacts)
   await typecheck(root, source)
@@ -27,7 +32,7 @@ export async function prepareModule(artifacts: string, script: string) {
     [
       'import * as Effect from "effect/Effect"',
       `import { runModuleFile } from ${JSON.stringify(runModule)}`,
-      `await Effect.runPromise(runModuleFile(${JSON.stringify(program)}))`,
+      `await Effect.runPromise(runModuleFile(${JSON.stringify(program)}, ${JSON.stringify(options)}))`,
       "",
     ].join("\n"),
   )

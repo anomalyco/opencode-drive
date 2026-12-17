@@ -6,10 +6,13 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import { toStringUnknown } from "effect/Inspectable"
 import { logError } from "../log.js"
+import { setRunnerOptions, type RunnerOptions } from "../driver/runner-options.js"
 
 const runModuleFileEffect = Effect.fn("DriveCli.runModuleFile")(function* (
   file: string,
+  options: RunnerOptions = {},
 ) {
+  setRunnerOptions(options)
   const value = yield* Effect.tryPromise({
     try: async () => {
       const module: unknown = await import(pathToFileURL(resolve(file)).href)
@@ -29,8 +32,8 @@ const runModuleFileEffect = Effect.fn("DriveCli.runModuleFile")(function* (
   process.exit(1)
 })
 
-export const runModuleFile = (file: string) =>
-  runModuleFileEffect(file).pipe(Effect.provide(NodeServices.layer))
+export const runModuleFile = (file: string, options: RunnerOptions = {}) =>
+  runModuleFileEffect(file, options).pipe(Effect.provide(NodeServices.layer))
 
 function isProvidedEffect(value: unknown): value is Effect.Effect<unknown, unknown> {
   return Effect.isEffect(value)

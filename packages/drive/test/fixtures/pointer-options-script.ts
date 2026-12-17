@@ -6,7 +6,7 @@ export default OpenCodeDriver.use(
   {
     keepArtifacts: true,
     hosts: {
-      tui: tui({ recording: true }),
+      tui: tui({ pointerOverlay: true }),
       secondary: tui({ open: "manual" }),
       rejected: tui({ open: "manual", pointerOverlay: true }),
       llm: llm(),
@@ -17,16 +17,16 @@ export default OpenCodeDriver.use(
       yield* hosts.llm.serve(() => Stream.make(Llm.finish("stop")))
       yield* act({ host: "env", op: "start", args: { host: "secondary" } })
       const rejected = yield* act({ host: "env", op: "start", args: { host: "rejected" } }).pipe(
-        Effect.flip,
+        Effect.as(null),
+        Effect.catch((error) => Effect.succeed(error instanceof Error ? error.message : String(error))),
       )
       yield* Effect.tryPromise(() =>
         Bun.write(
           `${artifacts}/pointer-options.json`,
           JSON.stringify({
-            primaryRecording: hosts.tui.recording !== undefined,
-            secondaryRecording:
-              (hosts.secondary as { readonly recording?: unknown }).recording !== undefined,
-            rejected: rejected.message,
+            primaryRecording: hosts.tui.recording.path !== undefined,
+            secondaryRecording: hosts.secondary.recording.path !== undefined,
+            rejected,
           }),
         ),
       )

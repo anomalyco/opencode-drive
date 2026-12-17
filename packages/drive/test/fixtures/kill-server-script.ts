@@ -13,8 +13,8 @@ export default OpenCodeDriver.use(
   {
     keepArtifacts: true,
     hosts: {
-      alice: tui({ open: "manual", recording: true }),
-      bob: tui({ open: "manual", recording: true }),
+      alice: tui({ open: "manual" }),
+      bob: tui({ open: "manual" }),
       llm: llm(),
       lookup: tool(lookupSpec),
     },

@@ -222,14 +222,15 @@ describe("hosts settlement and recording lifecycle", () => {
           const driver = yield* OpenCodeDriver.make({
             keepArtifacts: true,
             hosts: {
-              alive: tui({ recording: true }),
+              alive: tui(),
               timeout: timeoutHost,
             },
+            export: ["video"],
             opencode: { command: quietFakeOpenCode },
           })
           artifacts = driver.artifacts
-          video = driver.hosts.alive.recording.path
-          timeline = driver.hosts.alive.recording.timeline
+          video = driver.hosts.alive.recording.path ?? ""
+          timeline = driver.hosts.alive.recording.timeline ?? ""
           const caught = yield* driver
             .act({ host: "timeout", op: "state" })
             .pipe(Effect.flip)
@@ -270,7 +271,7 @@ describe("hosts settlement and recording lifecycle", () => {
           {
             keepArtifacts: true,
             hosts: {
-              alive: tui({ recording: true }),
+              alive: tui(),
               timeout: timeoutHost,
             },
             opencode: { command: quietFakeOpenCode },
@@ -278,13 +279,14 @@ describe("hosts settlement and recording lifecycle", () => {
           (ctx) =>
             Effect.gen(function* () {
               artifacts = ctx.artifacts
-              video = ctx.hosts.alive.recording.path
-              timeline = ctx.hosts.alive.recording.timeline
+              video = ctx.hosts.alive.recording.path ?? ""
+              timeline = ctx.hosts.alive.recording.timeline ?? ""
               yield* ctx
                 .act({ host: "timeout", op: "state" })
                 .pipe(Effect.ignore)
               return yield* Effect.never
             }),
+          { export: ["video"] },
         ),
       ).pipe(
         Effect.timeoutOrElse({
@@ -323,7 +325,7 @@ describe("hosts settlement and recording lifecycle", () => {
           {
             keepArtifacts: true,
             hosts: {
-              alive: tui({ recording: true }),
+              alive: tui(),
               exiting: exitHost,
             },
             opencode: { command: quietFakeOpenCode },
@@ -331,11 +333,12 @@ describe("hosts settlement and recording lifecycle", () => {
           (ctx) =>
             Effect.gen(function* () {
               artifacts = ctx.artifacts
-              video = ctx.hosts.alive.recording.path
-              timeline = ctx.hosts.alive.recording.timeline
+              video = ctx.hosts.alive.recording.path ?? ""
+              timeline = ctx.hosts.alive.recording.timeline ?? ""
               yield* ctx.act({ host: "exiting", op: "crash" })
               return yield* Effect.never
             }),
+          { export: ["video"] },
         ),
       ).pipe(
         Effect.timeoutOrElse({
@@ -377,7 +380,7 @@ describe("hosts settlement and recording lifecycle", () => {
         {
           keepArtifacts: true,
           hosts: {
-            rec: tui({ open: "manual", recording: true }),
+            rec: tui({ open: "manual" }),
           },
           opencode: { command: quietFakeOpenCode },
         },
@@ -392,8 +395,8 @@ describe("hosts settlement and recording lifecycle", () => {
             yield* ctx.hosts.rec.waitFor("hello recorded")
             const recording = ctx.hosts.rec.recording
             artifacts = ctx.artifacts
-            video = recording.path
-            timeline = recording.timeline
+            video = recording.path ?? ""
+            timeline = recording.timeline ?? ""
             yield* ctx.act({
               host: "env",
               op: "stop",
@@ -408,6 +411,7 @@ describe("hosts settlement and recording lifecycle", () => {
             })
             return ctx.artifacts
           }),
+        { export: ["video"] },
       )
 
       expect(report.report.recordings).toContain(video)

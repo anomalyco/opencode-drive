@@ -90,6 +90,7 @@ const hostContext = (
   compatibility: "preferred",
   llm: controller,
   recorder,
+  exports: [],
 })
 
 const peerRequest = {

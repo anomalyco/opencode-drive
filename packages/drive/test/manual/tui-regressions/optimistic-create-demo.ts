@@ -20,14 +20,14 @@ import { serveMarkers } from "./support.js"
 // Marks recorded via tui.recording.mark() become footer labels in the
 // exported mp4 (segment label bottom-left, timecode + "drive" bottom-right).
 //
-//   OPENCODE_DRIVE_MEDIA_DIR=$PWD/.drive-output bun run --cwd packages/drive drive run test/manual/tui-regressions/optimistic-create-demo.ts
+//   OPENCODE_DRIVE_MEDIA_DIR=$PWD/.drive-output bun run --cwd packages/drive drive run test/manual/tui-regressions/optimistic-create-demo.ts --export video
 
 export default OpenCodeDriver.use(
   {
     opencode: { dev: process.env.OPENCODE_DEV },
     network: true,
     hosts: {
-      tui: tui({ recording: true, viewport: { cols: 100, rows: 30 } }),
+      tui: tui({ viewport: { cols: 100, rows: 30 } }),
       llm: llm({ settlementTimeout: 120_000 }),
     },
   },
@@ -37,7 +37,6 @@ export default OpenCodeDriver.use(
       const ui = tui
       const llm = hosts.llm as unknown as LlmControl
       const recording = tui.recording
-      if (!recording) return yield* Effect.fail(new Error("recording is not enabled"))
       const model = yield* serveMarkers(llm, { title: "Optimistic create demo" })
       model.track("FIRST")
       model.track("SECOND")

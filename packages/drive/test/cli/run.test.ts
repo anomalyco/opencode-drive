@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "vitest"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { parseExportList } from "../../src/cli/export.js"
 import { resolveTarget } from "../../src/driver/server.js"
 
 const roots: string[] = []
@@ -93,6 +94,9 @@ describe("opencode-drive run", () => {
     [["run", "program.ts", "--", "argument"], "arguments after --"],
     [["run", "--dev", "x", "program.ts"], "Unrecognized flag: --dev"],
     [["run", "--gui", "x", "program.ts"], "Unrecognized flag: --gui"],
+    [["run", "program.ts", "--export", "slides"], "invalid --export value"],
+    [["run", "program.ts", "--export", "replay,slides"], "unknown export"],
+    [["run", "program.ts", "--export", "none,replay"], "unknown export"],
   ] as const)("rejects unsupported invocation %#", async (args, message) => {
     const child = spawn(args)
     const [status, stderr] = await Promise.all([
@@ -102,6 +106,44 @@ describe("opencode-drive run", () => {
     expect(status).toBe(1)
     expect(stderr).toContain(message)
   })
+
+  test("accepts --export none without exporting", async () => {
+    const root = await temporary()
+    const marker = join(root, "executed.txt")
+    const program = await writeProgram(
+      root,
+      "none.ts",
+      `import { Effect } from "effect"\nexport default Effect.promise(() => Bun.write(${JSON.stringify(marker)}, "yes"))\n`,
+    )
+    const child = spawn(["run", program, "--export", "none"])
+    const [status, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stderr).text(),
+    ])
+    expect(status, stderr).toBe(0)
+    expect(await Bun.file(marker).text()).toBe("yes")
+  }, 30_000)
+})
+
+describe("run --export parsing", () => {
+  test.each([
+    ["none", []],
+    ["replay", ["replay"]],
+    ["video", ["video"]],
+    ["replay,video", ["replay", "video"]],
+    ["video,replay", ["video", "replay"]],
+    [" replay , video ", ["replay", "video"]],
+    ["replay,replay", ["replay"]],
+  ] as const)("parses %j", (input, expected) => {
+    expect(parseExportList(input)).toEqual(expected)
+  })
+
+  test.each(["", " ", "slides", "replay,slides", "none,replay", "replay,"])(
+    "rejects %j with a clear error",
+    (input) => {
+      expect(() => parseExportList(input)).toThrow(/invalid --export value/)
+    },
+  )
 })
 
 describe("OpenCode target resolution", () => {

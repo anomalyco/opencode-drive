@@ -38,7 +38,6 @@ it.live("runs and settles a complete scoped driver", () =>
           }),
         hosts: {
           tui: tui({
-            recording: true,
             viewport: { cols: 96, rows: 32 },
           }),
           secondary: tui({ open: "manual" }),
@@ -62,9 +61,10 @@ it.live("runs and settles a complete scoped driver", () =>
           yield* hosts.secondary.waitFor("hello from secondary")
           return {
             artifacts,
-            recording: hosts.tui.recording?.path,
+            recording: hosts.tui.recording.path,
           }
         }),
+      { export: ["video"] },
     )
 
     yield* Effect.addFinalizer(() =>
@@ -163,7 +163,8 @@ it.live("rejects a setup callback that does not return an Effect", () =>
 
 it.live("rejects pointer overlays on endpoints without recorded input evidence", () => Effect.gen(function* () {
   const failure = yield* OpenCodeDriver.make({
-    hosts: { tui: tui({ recording: true, pointerOverlay: true }) },
+    hosts: { tui: tui({ pointerOverlay: true }) },
+    export: ["video"],
     opencode: { command: [...fakeOpenCode, "omit-pointer-capability"] },
   }).pipe(Effect.scoped, Effect.flip)
   expect(failure).toMatchObject({
@@ -474,16 +475,17 @@ it.live("settles and exports recordings when the user program fails", () =>
         {
           keepArtifacts: true,
           hosts: {
-            tui: tui({ recording: true }),
+            tui: tui(),
             llm: llm(),
           },
           opencode: { command: fakeOpenCode },
         },
         ({ artifacts: current, hosts }) => {
           artifacts = current
-          recording = hosts.tui.recording?.path ?? ""
+          recording = hosts.tui.recording.path ?? ""
           return Effect.fail("user program failed")
         },
+        { export: ["video"] },
       ),
     )
 
@@ -515,7 +517,7 @@ it.live("preserves user and settlement failures", () =>
         {
           keepArtifacts: true,
           hosts: {
-            tui: tui({ recording: true }),
+            tui: tui(),
             llm: llm(),
           },
           opencode: { command: fakeOpenCode },
@@ -545,6 +547,7 @@ it.live("preserves user and settlement failures", () =>
             })
             return yield* Effect.fail("user program failed")
           }),
+        { export: ["video"] },
       ),
     )
 
@@ -616,13 +619,14 @@ it.live("closes TUIs and exports recordings after LLM settlement fails", () =>
         const driver = yield* OpenCodeDriver.make({
           keepArtifacts: true,
           hosts: {
-            tui: tui({ recording: true }),
+            tui: tui(),
             llm: llm(),
           },
+          export: ["video"],
           opencode: { command: fakeOpenCode },
         })
         artifacts = driver.artifacts
-        recording = driver.hosts.tui.recording?.path ?? ""
+        recording = driver.hosts.tui.recording.path ?? ""
         yield* driver.hosts.llm.queue(
           Llm.finish(),
           Llm.text("too late", { delay: 0 }),

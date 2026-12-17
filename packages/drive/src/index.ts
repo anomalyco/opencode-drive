@@ -105,10 +105,13 @@ export type {
   ToolQueries,
 } from "./host/index.js"
 export type {
+  ExportKind,
   HostsOptions,
+  MakeOptions,
   OpenCode,
   Options,
   Recording,
+  RunnerOptions,
   TuiLaunchError,
   Ui,
   TerminalUi,

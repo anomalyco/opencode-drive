@@ -3,8 +3,8 @@
 This guide describes the v3 architecture behind the public API in
 [OpenCode Driver API](./open-code-driver-api.md). Drive is script-only: one
 default-exported `OpenCodeDriver.use` program owns one isolated OpenCode
-instance, drives declared hosts through one `act` dispatcher, and records
-`replay-v1` steps by default.
+instance, drives declared hosts through one `act` dispatcher, and exports
+nothing unless `run` is given `--export replay`, `--export video`, or both.
 
 ## Domain model
 
@@ -33,7 +33,7 @@ Run scope
   Environment
     reserved "env" host: start/stop/restart clients and "server", network/cut/heal
   StepRecorder
-    default ReplayRecorder over ReplayStore (replay-v1), disabled by replay: false or a custom recorder
+    default ReplayRecorder over ReplayStore (replay-v1) when "replay" is exported, or a custom recorder override
   HostsContext
     act, hosts, opencode, environment, directory, artifacts, fs, network?
 ```
@@ -42,8 +42,8 @@ The names distinguish client kinds:
 
 - **`tui()`** is an OpenCode frontend process with a terminal surface. Its
   queries expose `capture()`, `screenshot()`, `state()`, `snapshot()`,
-  `matches()`, `getElement()`, `getNode()`, `waitFor()`, and (when
-  `recording: true`) `recording`.
+  `matches()`, `getElement()`, `getNode()`, `waitFor()`, and the always-present
+  `recording` query (a no-op for `mark` when video is not exported).
 - **`gui()`** is the Rune desktop app over the canonical image surface. It has
   the same UI actions and queries minus `capture`, plus `captureImage()`.
 - **`llm()`** is a service host for the simulated model provider. It has one
@@ -172,8 +172,8 @@ program catches it. `UiWaitTimeoutError` stays catchable.
 `tui()` starts a headless frontend through the simulation connector with an
 explicit server connection. It negotiates protocol compatibility, waits for
 the composer before the program starts, reports its compatibility to the run
-report, optionally starts a terminal recording, and observes unexpected process
-exit. Its `observe` captures the raw terminal frame. `waitFor`, `getElement`,
+report, starts a terminal recording when `"video"` is exported, and observes
+unexpected process exit. Its `observe` captures the raw terminal frame. `waitFor`, `getElement`,
 `getNode`, and `screenshot` capture a settle cutoff when the query begins and
 call the recorder's `settled` hook only on success; queries are not actions.
 
@@ -264,9 +264,10 @@ The default recorder writes to `<media>/replay`, where `<media>` is the
 instance media directory (`<media-root>/<run-id>/generation-N`, defaulting to
 `<system tmp>/opencode-drive/output` and overridable with
 `OPENCODE_DRIVE_MEDIA_DIR`). `finalize()` writes `replay.json` there and
-`RunReport.replay` carries the absolute path. `replay: false` (or supplying a
-custom `recorder`) disables the default replay recorder. Keep `frames/` and
-`shots/` next to `replay.json` when copying a replay.
+`RunReport.replay` carries the absolute path. Without `"replay"` export (or
+with a custom `recorder`) the default replay recorder does not run. The replay recorder records only when
+`"replay"` is exported; `--export video` alone writes no replay folder. Keep
+`frames/` and `shots/` next to `replay.json` when copying a replay.
 
 Boot observations are captured after auto hosts start with `settled: true`;
 terminal boot entries store `frame` and `screenHash` without rendering a

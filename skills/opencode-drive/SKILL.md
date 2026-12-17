@@ -13,8 +13,9 @@ Drive v3 is **script-only**. Write one default-exported
 `opencode-drive run ./drive.ts`, and read evidence from `RunReport`. There is
 no live CLI, no `--dev`/`--gui` flag, and no `defineScript`. Hosts are declared
 up front; every action goes through `act({ host, op, args })`; typed helpers on
-`hosts.<id>` call `act`, while queries read state. Every run writes a
-`replay-v1` document by default.
+`hosts.<id>` call `act`, while queries read state. Exports are CLI-only and off
+by default: `--export replay`, `--export video`, or `--export replay,video`
+(`none` means nothing); no flag writes no replay folder and no MP4s.
 
 ## Scripts
 
@@ -47,16 +48,22 @@ export default OpenCodeDriver.use(
 
 ```bash
 opencode-drive run ./drive.ts
+opencode-drive run ./drive.ts --export replay,video
 opencode-drive check ./drive.ts
 opencode-drive script init ./drive.ts
 ```
 
 `run` type-checks the module contract (default export must be a fully provided
 Effect), bundles local imports, and runs in an isolated Bun process. It accepts
-exactly one path: no `--command.*`, no `--dev`/`--gui`, no arguments after
-`--`. `check` type-checks without running and appends focused migration hints
-when it finds Promise-style script callbacks. `script init` creates a starter
-and refuses to overwrite an existing file.
+exactly one path and its only flag is `--export <list>` (`replay`, `video`,
+`replay,video` comma-separated in any order, or `none`; unknown values fail
+clearly): no `--command.*`, no `--dev`/`--gui`, no arguments after `--`. No
+flag exports nothing; there is no export environment variable. When the run
+finishes, `run` prints the replay folder and `replay.json` path and one MP4 path
+per host that recorded; those paths are also on `RunReport.replay` and
+`RunReport.recordings`. `check` type-checks without running and appends focused
+migration hints when it finds Promise-style script callbacks. `script init`
+creates a starter and refuses to overwrite an existing file.
 
 Select the OpenCode target in the script, not on the command line:
 
@@ -103,11 +110,11 @@ export default OpenCodeDriver.use(
 Host kinds:
 
 - **`tui(options?)`** — terminal surface. Options: `viewport { cols, rows }`,
-  `recording`, `keypressOverlay`, `pointerOverlay`, `open: "auto" | "manual"`.
-  Helpers: `submit`, `type`, `press`, `enter`, `arrow`, `focus`, `click`,
-  `mouse`, `resize`. Queries: `waitFor`, `getElement`, `getNode`, `state`,
-  `snapshot`, `matches`, `capture`, `screenshot`, and `recording` when
-  `recording: true`.
+  `keypressOverlay`, `pointerOverlay`, `open: "auto" | "manual"` (no
+  `recording` option). Helpers: `submit`, `type`, `press`, `enter`, `arrow`,
+  `focus`, `click`, `mouse`, `resize`. Queries: `waitFor`, `getElement`,
+  `getNode`, `state`, `snapshot`, `matches`, `capture`, `screenshot`, and
+  the always-present `recording` (`mark` is a no-op without video).
 - **`gui(options?)`** — Rune desktop, image surface. Options: `binary` or
   `checkout` (one required at runtime), `viewport { width, height }` in points
   (default 1280×800), `scale` (device pixels per point, default 2), `theme`
@@ -398,15 +405,17 @@ Dynamic spec example:
 
 ## Recording Annotations
 
-Set `recording: true` on a `tui()` host for a terminal recording. Settlement
-finishes the timeline and exports its MP4; `recording.finish()` exports early.
+Pass `--export video` (or `--export replay,video`) to `opencode-drive run` to
+record every `tui()` host that can record: settlement finishes each timeline
+and exports one MP4 per host; `recording.finish()` exports early.
 `RunReport.recordings` lists every exported video, including hosts stopped
-mid-run. `gui()` hosts do not record.
+mid-run. `gui()` hosts do not record. Scripts have no `recording` option (and no
+`replay: false`); programmatic `OpenCodeDriver.make`/`useReport` take `export`
+(default none).
 
 ```ts
 hosts: {
   alice: tui({
-    recording: true,
     keypressOverlay: true,
     pointerOverlay: true,
     viewport: { cols: 118, rows: 34 },
@@ -414,10 +423,11 @@ hosts: {
 }
 ```
 
-`hosts.alice.recording` is typed only when `recording: true` and exposes
-`path`, `timeline`, `mark`, and `finish`. Label moments
-during the run; the exported MP4 gets a burned-in footer (segment label
-bottom-left, elapsed timecode and "drive" branding bottom-right):
+`hosts.alice.recording` is always available and exposes `path`, `timeline`,
+`mark`, and `finish`; without video `mark` is a no-op and the others are
+undefined. Label moments during the run; the exported MP4 gets a burned-in
+footer (segment label bottom-left, elapsed timecode and "drive" branding
+bottom-right):
 
 ```ts
 yield* hosts.alice.recording.mark("typing a prompt — 600ms wire latency")
@@ -428,11 +438,13 @@ const video = yield* hosts.alice.recording.finish()
 
 - `keypressOverlay: true` shows recent semantic `press`, `enter`, and `arrow`
   inputs as KeyCastr-style pills. Batched `type` text is deliberately omitted.
+  Overlays style the video; without video export they are ignored.
 - `pointerOverlay: true` (or `{ leadMs: 180, lingerMs: 700, motionMs: 500,
   curve: 0.06 }`) animates real mouse input with a critically damped Motion
   spring along a bounded arc (straight for `curve: 0` and held drags), arriving
-  exactly at input time. It requires an OpenCode build advertising
-  `ui.recording.pointer`, never sends input or delays the script, and uses the
+  exactly at input time. When video is exported it requires an OpenCode build
+  advertising `ui.recording.pointer`, never sends input or delays the script,
+  and uses the
   `*.pointers.jsonl` sidecar (keep it with the timeline when copying). To
   exercise hover, send real intermediate `mouse` moves and use state-based
   waits. Clips crop the already-composited animation; holds freeze both terminal
@@ -476,16 +488,16 @@ an after-only demo:
 
 ## Replay And The Replay Tree
 
-Every hosts run writes `replay-v1` by default under `<media>/replay/`
-(`replay.json`, content-addressed `frames/<sha256>.json`, and
-`shots/<sha256>.<ext>`). Opt out with `replay: false` or supply your own
-`recorder` instead of the default replay recorder; `RunReport.replay` is the
-absolute path to `replay.json` when the default recorder ran, unset otherwise.
-Default media is `<system tmp>/opencode-drive/output/<run-id>/generation-0`;
+Pass `--export replay` (or `--export replay,video`) to write `replay-v1` under
+`<media>/replay/` (`replay.json`, content-addressed `frames/<sha256>.json`,
+and `shots/<sha256>.<ext>`). Without it no replay directory is written; a custom
+`recorder` also overrides the default replay recorder. `RunReport.replay` is
+the absolute path to `replay.json` when the default recorder ran, unset
+otherwise. Default media is `<system tmp>/opencode-drive/output/<run-id>/generation-0`;
 set `OPENCODE_DRIVE_MEDIA_DIR` for a stable root.
 
 `replay.json` holds `hosts` (id, kind, surface, metadata such as viewport and
-recording flags), `boot` (observations after auto hosts open), `steps`, and
+overlay flags), `boot` (observations after auto hosts open), `steps`, and
 `outcome`. Each step records one action `{ host, op, args }` (or a background
 step), the `observe` map of every live surface host afterwards (terminal
 `frame` path and `screenHash`; image `screenshot` and `screenHash`, plus

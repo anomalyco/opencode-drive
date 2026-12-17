@@ -2,11 +2,13 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import * as Effect from "effect/Effect"
+import type { RunnerOptions } from "../driver/runner-options.js"
 import * as Process from "../instance/process.js"
 import { prepareModule } from "../script/tooling.js"
 
 export const runProgram = Effect.fn("Cli.runProgram")((
   file: string,
+  options: RunnerOptions = {},
 ) =>
   Effect.acquireUseRelease(
     Effect.tryPromise({
@@ -16,7 +18,7 @@ export const runProgram = Effect.fn("Cli.runProgram")((
     (artifacts) =>
       Effect.gen(function* () {
         const runner = yield* Effect.tryPromise({
-          try: () => prepareModule(artifacts, resolve(file)),
+          try: () => prepareModule(artifacts, resolve(file), options),
           catch: (cause) => cause,
         })
         const result = yield* Process.run([process.execPath, runner], {

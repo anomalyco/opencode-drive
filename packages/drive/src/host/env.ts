@@ -9,6 +9,7 @@ import { error as driverError, type OpenCodeDriverError } from "../driver/error.
 import type * as LlmController from "../driver/llm-controller.js"
 import type { Network as OpenCodeNetworkService, NetworkConditions } from "../driver/network.js"
 import type * as OpenCodeInstance from "../instance/runtime.js"
+import type { ExportKind } from "../driver/runner-options.js"
 import type { ReplayStoreError } from "../replay/store.js"
 import type {
   CompatibilityPolicy,
@@ -48,6 +49,7 @@ export interface EnvironmentOptions {
   readonly compatibility: CompatibilityPolicy
   readonly llm: LlmController.Controller
   readonly recorder: StepRecorder
+  readonly exports: ReadonlyArray<ExportKind>
   readonly server: {
     readonly launch: () => Effect.Effect<unknown, EnvError>
     readonly kill: () => Effect.Effect<void, EnvError>
@@ -168,6 +170,7 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
         compatibility: options.compatibility,
         llm: options.llm,
         recorder: options.recorder,
+        exports: options.exports,
         reportCompatibility: (compatibility) => {
           compatibilities.push(compatibility)
         },

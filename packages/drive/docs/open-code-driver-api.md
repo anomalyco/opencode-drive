@@ -7,11 +7,10 @@ This document is the reference for the released v3 API: script-only CLI, hosts,
 
 ## CLI
 
-The CLI has three commands. No live-instance commands, command flags, or run
-options exist.
+The CLI has three commands. No live-instance commands or command flags exist.
 
 ```sh
-opencode-drive run <script.ts>
+opencode-drive run <script.ts> [--export <list>]
 opencode-drive check <script.ts>
 opencode-drive script init <file.ts>
 ```
@@ -20,8 +19,15 @@ opencode-drive script init <file.ts>
   script contract (`Effect<unknown, unknown, never>`), bundles it (leaving
   `opencode-drive` and `effect` external), and executes the default export in
   an isolated Bun process with inherited stdio. It accepts exactly one module
-  path and rejects `--command.*`, other flags, and arguments after `--`. Exit
-  status is the script's status.
+  path and rejects `--command.*`, flags other than `--export`, and arguments
+  after `--`. Exit status is the script's status. `--export` is `run`'s only
+  flag: a comma-separated list of `replay`, `video`, or `replay,video`
+  (any order, duplicates ignored), or `none` for nothing; unknown values fail
+  with a clear error. No flag exports nothing: no replay folder and no MP4s.
+  There is no environment variable for exports. On settlement `run` prints the
+  replay folder, the `replay.json` path, and one MP4 path per host that
+  recorded; the same `replay.json` and MP4 paths are on `RunReport.replay` and
+  `RunReport.recordings`.
 - **`check`** type-checks a script without running it, using the launching
   installation's Drive API, Effect, Bun declarations, and `tsgo`. It does not
   modify the script's directory.
@@ -64,8 +70,8 @@ OpenCodeDriver.use<const HS extends Hosts, A, E, R, Net extends boolean = false>
 `OpenCodeDriver.use` owns the lifecycle: it prepares the isolated project,
 creates the instance, starts the `"server"` automatically, attaches dynamic
 tools, starts all `open: "auto"` hosts in declaration order, races the program
-against backend/host failure, validates settlement, stops hosts, finishes
-recordings, finalizes the replay, and releases the scope. A settlement failure
+against backend/host failure, validates settlement, stops hosts, exports
+selected recordings and replay, and releases the scope. A settlement failure
 fails the program; when both the program and settlement fail, both causes are
 preserved. Settlement failures include unanswered normal LLM requests, unsettled
 foreground static tool calls (detached background shells are excluded and
@@ -85,8 +91,14 @@ recording exports.
 | `network` | `boolean`. Routes launched TUIs through the chaos proxy and exposes `ctx.network` (typed only when `true`). |
 | `llm` | `{ requestTimeout?: number; settlementTimeout?: number }` defaults (both 30,000 ms); the `llm()` host's own options override these. |
 | `keepArtifacts` | Keeps the isolated artifact directory after the scope closes. Default `false` (removes it). |
-| `replay` | Default `true`: records `replay-v1` to the media directory and reports `RunReport.replay`. `false` opts out. |
 | `recorder` | Overrides the `StepRecorder`. Supplying one disables the default replay recorder. |
+
+There is no `replay` or per-host `recording` script option. Exports are runner
+options: `OpenCodeDriver.make` takes `export?: ReadonlyArray<"replay" | "video">`
+on its options object (default none), and `useReport`/`use` take the same
+runner options as an optional argument after `program` (the CLI passes
+`--export` this way). `make`'s `export` never appears in the script options
+type accepted by `OpenCodeDriver.use({ hosts, ... })`.
 
 Only one `llm()` host may be declared. Auto hosts start in declaration order
 after the server and dynamic tools are ready.
@@ -108,12 +120,16 @@ interface HostsContext<HS extends Hosts, Net extends boolean = false> {
 
 `Context<HS, Net>` is an exported alias for `HostsContext<HS, Net>`.
 
-`OpenCodeDriver.useReport(options, program)` has the same lifecycle and
-returns `{ value, report }` where `report` is a schema-decoded `RunReport`.
-`OpenCodeDriver.make(options)` requires `Scope.Scope` and returns
-`HostsDriver<HS, Net>` (`HostsContext<HS, Net> & { settle(): Effect<RunReport, HostsSettleError> }`);
-its effect fails with `HostsError`, and the program must call `settle()`
-before leaving its scope. `settle()` is terminal and idempotent.
+`OpenCodeDriver.useReport(options, program, runnerOptions?)` has the same
+lifecycle and returns `{ value, report }` where `report` is a schema-decoded
+`RunReport`. `OpenCodeDriver.make(options)` accepts
+`export?: ReadonlyArray<"replay" | "video">` and requires `Scope.Scope`; it
+returns `HostsDriver<HS, Net>`
+(`HostsContext<HS, Net> & { settle(): Effect<RunReport, HostsSettleError> }`),
+fails with `HostsError`, and the program must call `settle()` before leaving
+its scope. `settle()` is terminal and idempotent. The replay recorder only
+records when `"replay"` is in `export`; a custom `recorder` still overrides it.
+Videos record when `"video"` is in `export`.
 
 ### `RunReport`
 
@@ -129,8 +145,10 @@ const RunReport = Schema.Struct({
 
 `AbsolutePath` is a branded string validated as a fully rooted POSIX or Windows
 path without NUL bytes. `decodeAbsolutePath` and `decodeRunReport` validate
-unknown values. `recordings` includes recordings of hosts stopped mid-run.
-`replay` is the absolute path to `replay.json` when the default recorder ran.
+unknown values. `recordings` holds one MP4 per recorded TUI host (empty unless
+`video` is exported), including hosts stopped mid-run. `replay` is the
+absolute path to `replay.json` when replay was exported with the default
+recorder.
 
 ## Hosts
 
@@ -165,15 +183,14 @@ with `HostError { reason: "not-open" }`. A stopped manual host can be started
 again; auto hosts cannot be started by `env`. `HostContext` provides
 `hostId`, the shared `instance`, a per-host `directory` under
 `<artifacts>/hosts/<id>/`, compatibility policy, the LLM controller, the step
-recorder, and the optional `reportCompatibility`, `addRecording`, and
-`reportUnexpectedExit` hooks.
+recorder, the selected `exports`, and the optional `reportCompatibility`,
+`addRecording`, and `reportUnexpectedExit` hooks.
 
 ### `tui(options?)`
 
 ```ts
 interface TuiHostOptions {
   viewport?: { cols: number; rows: number }
-  recording?: boolean
   keypressOverlay?: boolean
   pointerOverlay?: boolean | PointerOverlayOptions
   open?: "auto" | "manual"
@@ -222,7 +239,7 @@ Queries:
 | `matches(text)` | `boolean` for current screen text. |
 | `capture()` | Raw terminal frame (`Terminal.CapturedFrame`). |
 | `screenshot(name?)` | Captures, renders a PNG into the media directory, returns its absolute path. |
-| `recording` | Only present in the type when `recording: true`: `Recording`. |
+| `recording` | Always present: `Recording`. Without `--export video`, `mark` is a no-op and `path`/`timeline`/`finish()` are undefined. |
 
 Successful `waitFor`, `getElement`, `getNode`, and `screenshot` call the
 recorder's `settled` hook. The wait-start cutoff is captured when the query
@@ -230,9 +247,11 @@ begins; on success, the recorder re-observes all live surface hosts, merges
 fresh observations over the selected step's previous ones with `settled: true`,
 and appends the wait description to `meta.waits`.
 
-`Recording` is `{ path, timeline, mark(label), finish() }`. `mark` appends a
-video footer annotation; `finish` exports the MP4 early (settlement also
-exports). `path` is the recording path, `timeline` the raw timeline path.
+`Recording` is `{ path, timeline, mark(label), finish() }`. With video
+exported, `path` is the MP4 path, `timeline` the raw timeline path, `mark`
+appends a video footer annotation, and `finish` exports the MP4 early
+(settlement also exports). Without video, `mark` is a no-op and `path`,
+`timeline`, and `finish()` resolve undefined.
 
 ### `gui(options?)`
 
@@ -496,24 +515,27 @@ Legacy `tui.jsonc` is not written.
 
 ## Recording
 
-Terminal recording is configured per `tui` host:
+Videos are a CLI-only export choice: `opencode-drive run ./drive.ts --export video`
+(programmatically `export: ["video"]`) records every `tui()` host that can
+record and exports one MP4 per host. `gui()`/`Rune` hosts do not record.
+`tui()` stages how the video looks:
 
 ```ts
 tui({
   viewport: { cols: 118, rows: 34 },
-  recording: true,
   keypressOverlay: true,
   pointerOverlay: { leadMs: 180, lingerMs: 700, motionMs: 500, curve: 0.06 },
 })
 ```
 
-- `recording` enables the terminal timeline and MP4 export at settlement.
-- `keypressOverlay` requires `recording`; it renders recent semantic
-  `press`, `enter`, and `arrow` inputs as pills in screenshots and exported
-  videos (batched `type` text is omitted).
-- `pointerOverlay` requires `recording` and a pointer-capable endpoint
-  (`ui.recording.pointer`). `true` uses the defaults above. It animates real
-  mouse positions from `*.pointers.jsonl` with a critically damped Motion spring
+- There is no per-host `recording` option. When video is not exported,
+  `keypressOverlay` and `pointerOverlay` are ignored.
+- `keypressOverlay` renders recent semantic `press`, `enter`, and `arrow`
+  inputs as pills in screenshots and exported videos (batched `type` text is
+  omitted).
+- `pointerOverlay` animates real mouse positions in exported videos when video
+  is exported and the endpoint is pointer-capable (`ui.recording.pointer`).
+  `true` uses the defaults above. It uses a critically damped Motion spring
   along a bounded arc (capped at 24px; `curve: 0` is straight; held drags are
   straight), arriving exactly at input time. It never sends input or delays
   scripts. Keep the pointer sidecar with the timeline.
@@ -617,7 +639,7 @@ Producer behavior with the default recorder:
   captured after all auto hosts register. Manual hosts register on `env`
   `start` and unregister on `env` `stop`; every host id that appeared is listed
   in `hosts`. Each host record has `id`, `kind`, `surface?`, and host-specific
-  `meta` (TUI viewport and recording flags, GUI viewport/scale/theme, tool name).
+  `meta` (TUI viewport and overlay flags, GUI viewport/scale/theme, tool name).
   Boot observations are recorded with `settled: true`; terminal hosts carry
   `frame` and `screenHash` (no `screenshot` PNG is rendered for boot), while
   image hosts carry `screenshot`, `screenHash`, and `snapshot` when available.
@@ -681,8 +703,9 @@ Producer behavior with the default recorder:
   differing hosts named; streaming pacing is dropped from the semantic action
   key.
 
-Opt out with `replay: false` (or by supplying a custom `recorder`);
-`RunReport.replay` is then unset and no replay directory is written.
+Write a replay with `--export replay` (or `--export replay,video`, or
+programmatically `export: ["replay"]`); without it, or when supplying a custom
+`recorder`, `RunReport.replay` is unset and no replay directory is written.
 
 ## Errors
 

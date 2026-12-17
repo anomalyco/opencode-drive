@@ -122,6 +122,7 @@ describe("ReplayRecorder", () => {
             yield* ctx.hosts.alice.waitFor("hello")
             return ctx.artifacts
           }),
+        { export: ["replay"] },
       )
 
       expect(result.report.replay).toBeDefined()
@@ -177,6 +178,7 @@ describe("ReplayRecorder", () => {
             yield* ctx.hosts.bob.submit("hello bob")
             return ctx.artifacts
           }),
+        { export: ["replay"] },
       )
 
       const { replay } = yield* readReplay(result.value)
@@ -213,6 +215,7 @@ describe("ReplayRecorder", () => {
               args: { target: 99 },
             })
           }),
+          { export: ["replay"] },
       ).pipe(Effect.flip)
 
       expect(failure).toMatchObject({ _tag: "UiWaitTimeoutError" })
@@ -240,6 +243,7 @@ describe("ReplayRecorder", () => {
               .pipe(Effect.catchTag("UiWaitTimeoutError", () => Effect.void))
             return ctx.artifacts
           }),
+          { export: ["replay"] },
       )
       const { replay: passed } = yield* readReplay(caught.value)
       expect(passed.outcome).toEqual({ status: "pass" })
@@ -262,6 +266,7 @@ describe("ReplayRecorder", () => {
               .pipe(Effect.catchTag("UiWaitTimeoutError", () => Effect.void))
             return yield* Effect.fail(new Error("after caught step"))
           }),
+          { export: ["replay"] },
       ).pipe(Effect.flip)
       expect(afterCaught).toBeInstanceOf(Error)
       expect((afterCaught as Error).message).toBe("after caught step")
@@ -273,12 +278,11 @@ describe("ReplayRecorder", () => {
     }),
   )
 
-  it.live("replay: false writes nothing and leaves RunReport.replay unset", () =>
+  it.live("no export writes no replay and leaves RunReport.replay unset", () =>
     Effect.gen(function* () {
       const result = yield* OpenCodeDriver.useReport(
         {
           hosts: { alice: tui() },
-          replay: false,
           opencode: { command: fakeOpenCode },
         },
         (ctx) =>
@@ -316,6 +320,7 @@ describe("ReplayRecorder", () => {
             yield* ctx.hosts.alice.waitFor("hello")
             return ctx.artifacts
           }),
+        { export: ["replay"] },
       )
       const { replay } = yield* readReplay(result.value)
       expect(replay.steps).toHaveLength(2)
@@ -339,6 +344,7 @@ describe("ReplayRecorder", () => {
         Effect.gen(function* () {
           const driver = yield* OpenCodeDriver.make({
             hosts: { alice: tui() },
+            export: ["replay"],
             opencode: { command: fakeOpenCode },
           })
           yield* driver.hosts.alice.submit("hello")
@@ -385,6 +391,7 @@ describe("ReplayRecorder", () => {
           opencode: { command: fakeOpenCode },
         },
         () => Effect.void,
+        { export: ["replay"] },
       ).pipe(Effect.flip)
       expect(failure).toMatchObject({
         _tag: "HostError",
@@ -438,6 +445,7 @@ describe("ReplayRecorder", () => {
           opencode: { command: fakeOpenCode },
         },
         (ctx) => Effect.succeed(ctx.artifacts),
+        { export: ["replay"] },
       )
       const { replay } = yield* readReplay(result.value)
       expect(Object.keys(replay.boot.observe)).toEqual(["alice"])

@@ -26,8 +26,8 @@ Completed:
   arrival and background answer recording; one coordinated tool controller and
   producer batch; `gui()` host isolation for Rune.
 - **Replay recording (v3)**: `replay-v1` schema, masked screen hash,
-  content-addressed store, and `ReplayRecorder` enabled by default for hosts
-  runs; `RunReport.replay`.
+  content-addressed store, and `ReplayRecorder` enabled by `run --export replay`
+  (or `--export replay,video`); `RunReport.replay`.
 - **Legacy API removal (v3)**: `defineScript`, the primary-TUI driver
   capabilities, Electron Playwright desktop, live CLI, and remaining
   stopgap options are removed. Scripts declare hosts and use `act`.
@@ -59,10 +59,12 @@ Completed:
 - Client hosts (`tui`, `gui`) are the only lifecycle hosts. `env` `start`
   accepts manual clients or `"server"`; `env` `stop` accepts open clients or
   `"server"`. Stopped host recordings remain in `RunReport.recordings`.
-- Every run records `replay-v1` by default; `replay: false` (or a custom
-  `recorder`) opts out; `RunReport.replay` is a schema-validated branded
-  `AbsolutePath`. Replay finalizes on success, program failure, settlement
-  failure, and startup failure after the recorder exists.
+- Exports are CLI-only and off by default: `run --export replay|video|replay,video`
+  (no script option or environment variable); the replay recorder runs only
+  when `"replay"` is exported (a custom `recorder` still overrides it) and
+  every TUI host records when `"video"` is exported. `RunReport.replay` is a
+  schema-validated branded `AbsolutePath`. Replay finalizes on success, program
+  failure, settlement failure, and startup failure after the recorder exists.
 - Protocol compatibility is reported truthfully; legacy fallback is never
   described as negotiated compatibility. `UiTimeoutError` is run-fatal even
   when caught; `UiWaitTimeoutError` is catchable.
@@ -128,7 +130,7 @@ Electron desktop, and manual/gui-rune launch modes.
 ### Phase 8: Replay recording in `act`
 
 `src/replay/`: `replay-v1` schema, masked terminal screen hash and image hash,
-content-addressed store, and `ReplayRecorder`. Default on; records foreground
+content-addressed store, and `ReplayRecorder`. Enabled by `--export replay`; records foreground
 acts, reserved/completed LLM and tool background steps, boot and per-host
 observations, waits/settled flags, failures/outcome, and `failedStep`.
 Wait cutoffs are captured when waits begin, foreground step slots are reserved

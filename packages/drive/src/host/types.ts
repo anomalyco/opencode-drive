@@ -7,6 +7,7 @@ import type * as LlmController from "../driver/llm-controller.js"
 import type { NetworkConditions } from "../driver/network.js"
 import type * as OpenCodeSdk from "../driver/opencode.js"
 import type { RunReport } from "../driver/report.js"
+import type { ExportKind } from "../driver/runner-options.js"
 import type * as OpenCodeUi from "../driver/ui.js"
 import type { ReplayStoreError } from "../replay/store.js"
 import type * as OpenCodeInstance from "../instance/runtime.js"
@@ -49,6 +50,8 @@ export interface HostContext {
   readonly compatibility: CompatibilityPolicy
   readonly llm: LlmController.Controller
   readonly recorder: StepRecorder
+  /** Run-level exports selected for this run (for hosts that can record video). */
+  readonly exports: ReadonlyArray<ExportKind>
   /** Records an endpoint compatibility for RunReport.compatibility. */
   readonly reportCompatibility?: (compatibility: EndpointCompatibility) => void
   /** Keeps a recording across host stops so RunReport.recordings includes it. */

@@ -2,8 +2,9 @@
 
 OpenCode Drive launches an isolated OpenCode instance and drives its terminal TUI
 or the Rune desktop, its simulated LLM, and its simulated tools from a single
-TypeScript script. Every run can record MP4 videos and writes a `replay-v1`
-document by default.
+TypeScript script. Exports are CLI-only and opt-in: `run --export replay`,
+`run --export video`, or `run --export replay,video`. Without `--export`,
+nothing is exported (no replay folder and no MP4s).
 
 v3 is **script-only**: there is no live-instance CLI and no `defineScript`.
 Scripts are default-exported `OpenCodeDriver.use` Effects that declare
@@ -75,12 +76,18 @@ export default OpenCodeDriver.use(
 
 ```sh
 opencode-drive run ./drive.ts
+opencode-drive run ./drive.ts --export replay,video
 ```
 
 `run` type-checks the module contract, compiles the script and its local
 imports, executes the default export in an isolated Bun process, and exits with
-its status. It accepts exactly one module path: no flags beyond help/version,
-no `--command.*`, no arguments after `--`.
+its status. Its only flag is `--export <list>`: `replay`, `video`,
+`replay,video` (comma-separated in any order), or `none` for nothing; unknown
+values fail with a clear error. No `--command.*` and no arguments after `--`.
+When the run finishes, `run` prints where each export was written: the replay
+folder and `replay.json` path, and one MP4 path per host that recorded. Those
+paths are also on `RunReport.replay` and `RunReport.recordings`. There is no
+environment variable for exports.
 
 Create a starter and type-check scripts with:
 
@@ -100,7 +107,7 @@ directory.
 creates the isolated project, starts the server, attaches the simulated LLM and
 tools, starts every `open: "auto"` host, races the program against backend or
 host failure, settles queued LLM answers and tool calls, closes hosts, exports
-recordings, and finalizes the replay. It removes the artifact directory unless
+selected videos and replay, and finalizes the replay. It removes the artifact directory unless
 `keepArtifacts: true` is set. `hosts` is required and cannot use the reserved
 ids `"env"` or `"server"`.
 
@@ -174,7 +181,6 @@ OpenCodeDriver.use(
     network: true, // enables env network/cut/heal and ctx.network
     llm: { settlementTimeout: 60_000 }, // default timeouts for the LLM host
     keepArtifacts: true, // keep the artifact directory after the run
-    replay: true, // default true; false opts out of replay-v1
     hosts: {
       alice: tui({ viewport: { cols: 118, rows: 34 } }),
       llm: llm(),
@@ -214,9 +220,9 @@ export default OpenCodeDriver.useReport(
 
 - `artifacts`: branded absolute path to the isolated artifact root.
 - `retained`: whether `keepArtifacts: true` kept the artifact directory.
-- `recordings`: absolute paths of every exported TUI recording, including ones from hosts stopped mid-run.
+- `recordings`: absolute paths of every exported TUI video (empty unless `video` is exported), including ones from hosts stopped mid-run.
 - `compatibility`: negotiated or legacy `EndpointCompatibility` records for the server and every frontend host.
-- `replay`: absolute path to `replay.json` when the default replay recorder ran; absent with `replay: false` or a custom `recorder`.
+- `replay`: absolute path to `replay.json` when replay was exported with the default recorder; absent without `replay` export or with a custom `recorder`.
 
 ```ts
 import { Effect } from "effect"
@@ -256,7 +262,7 @@ dots, underscores, or dashes, starting with a letter or number. `"env"` and
 
 | Builder | Kind / surface | Open | Purpose |
 | --- | --- | --- | --- |
-| `tui(options?)` | `opencode-tui` / `terminal` | `auto` or `manual` | Headless OpenCode TUI with terminal frame observations and optional recording. |
+| `tui(options?)` | `opencode-tui` / `terminal` | `auto` or `manual` | Headless OpenCode TUI with terminal frame observations and video recording when `video` is exported. |
 | `gui(options?)` | `opencode-desktop` / `image` | `auto` or `manual` | Rune desktop app; screenshots are Rune's own pixels and coordinates are points. |
 | `llm(options?)` | `service` | `auto` | Simulated model provider control; answers stream on background fibers. |
 | `tool(nameOrSpec, options?)` | `tool` | `auto` | Static adapter or dynamic tool with a JSON schema; optional `handle` callback. |
@@ -272,9 +278,9 @@ stopped manual host can be started again. Auto hosts cannot be started by
 ### `tui` hosts
 
 `tui(options?)` starts a headless OpenCode TUI connected to the run's server.
-Options: `viewport?: { cols, rows }`, `recording?: boolean`,
-`keypressOverlay?: boolean`, `pointerOverlay?: boolean | PointerOverlayOptions`,
-`open?: "auto" | "manual"`.
+Options: `viewport?: { cols, rows }`, `keypressOverlay?: boolean`,
+`pointerOverlay?: boolean | PointerOverlayOptions`, `open?: "auto" | "manual"`.
+There is no per-host `recording` option.
 
 `hosts.<id>` action helpers call `act`:
 
@@ -300,7 +306,7 @@ Queries read state and are not recorded as actions:
 - `matches(text)` reports whether text is currently visible.
 - `capture()` returns the raw terminal frame as data.
 - `screenshot(name?)` captures the current frame, renders it to a PNG, and returns its absolute path.
-- `recording` is typed only on hosts created with `recording: true`; it exposes `mark(label)`, `finish()`, `path`, and `timeline`.
+- `recording` is always available; it exposes `mark(label)`, `finish()`, `path`, and `timeline`. Without `--export video`, `mark` is a no-op and `path`, `timeline`, and `finish()` are undefined.
 
 Successful `waitFor`, `getElement`, `getNode`, and `screenshot` queries mark
 the latest eligible step's replay observation as settled (or refresh `boot`
@@ -660,7 +666,7 @@ export default OpenCodeDriver.use(
   {
     network: true,
     hosts: {
-      alice: tui({ recording: true }),
+      alice: tui(),
       bob: tui({ open: "manual" }),
       llm: llm(),
     },
@@ -858,18 +864,19 @@ host.
 
 ## Recording TUI hosts
 
-Enable recording per `tui` host. Settlement finishes each timeline and exports
-its MP4 automatically:
+Videos are selected on the CLI: `opencode-drive run ./drive.ts --export video`
+(or `--export replay,video`) records every `tui()` host that can record and
+exports one MP4 per host when settlement finishes each timeline:
 
 ```ts
 import { Effect } from "effect"
 import { Llm, OpenCodeDriver, llm, tui } from "opencode-drive"
 
+// Run: opencode-drive run ./drive.ts --export video
 export default OpenCodeDriver.use(
   {
     hosts: {
       alice: tui({
-        recording: true,
         keypressOverlay: true,
         pointerOverlay: { leadMs: 180, lingerMs: 700, motionMs: 500, curve: 0.06 },
         viewport: { cols: 118, rows: 34 },
@@ -890,21 +897,27 @@ export default OpenCodeDriver.use(
 )
 ```
 
-- `recording: true` is required for `keypressOverlay` and `pointerOverlay`.
+- Scripts have no export option: remove `recording: true` from `tui()` and
+  `replay: false` from the driver. Programmatic `OpenCodeDriver.make` and
+  `useReport` take `export: ["replay" | "video"]` (default none).
+- `keypressOverlay` and `pointerOverlay` style the exported video. When video
+  is not exported they are ignored.
 - `keypressOverlay: true` briefly renders the latest semantic `press`,
   `enter`, and `arrow` operations as KeyCastr-style pills over screenshots and
   recording frames. Batched `type` text is deliberately omitted.
 - `pointerOverlay` animates real mouse input with an eased cursor in exported
   videos. A configuration object accepts `leadMs` (180), `lingerMs` (700),
   `motionMs` (500), and `curve` (0.06). Travel arrives exactly at input time
-  along a bounded arc; `curve: 0` is straight. It requires an OpenCode build
-  advertising `ui.recording.pointer`, does not send input or delay the script,
-  and reads actual positions from the `*.pointers.jsonl` sidecar (keep that
-  sidecar with the terminal recording). To exercise hover, send real
-  intermediate `mouse` moves and use state-based waits.
+  along a bounded arc; `curve: 0` is straight. When video is exported it
+  requires an OpenCode build advertising `ui.recording.pointer`, does not send
+  input or delay the script, and reads actual positions from the
+  `*.pointers.jsonl` sidecar (keep that sidecar with the terminal recording).
+  To exercise hover, send real intermediate `mouse` moves and use state-based
+  waits.
 - `recording.mark(label)` labels the current instant; marks become burned-in
   footer labels in the exported video (`""` clears). `recording.finish()`
-  exports early; otherwise settlement exports. `RunReport.recordings` includes
+  exports early; otherwise settlement exports. Without video, `mark` is a
+  no-op and `finish()` resolves undefined. `RunReport.recordings` includes
   recordings of hosts stopped mid-run.
 - `exportRecording(timeline, output, options)` from
   `opencode-drive/recording` accepts `annotations` (labelled raw-timeline
@@ -919,9 +932,10 @@ export default OpenCodeDriver.use(
 
 ## Replay-v1 recordings
 
-Every hosts run records `replay-v1` by default. Opt out with `replay: false`
-(or supply a custom `recorder`), and read the created path from
-`RunReport.replay`.
+Pass `--export replay` (or `--export replay,video`) to write `replay-v1`.
+Without it, nothing is written; supplying a custom `recorder` also overrides
+the default replay recorder. Read the created `replay.json` path from
+`RunReport.replay`; `run` prints both the replay folder and `replay.json`.
 
 ```text
 <media>/replay/
@@ -947,11 +961,11 @@ with a surface looked like afterwards.
   "source": { "tool": "drive", "version": "3.0.0" },
   "hosts": [
     { "id": "alice", "kind": "opencode-tui", "surface": "terminal",
-      "meta": { "viewport": { "cols": 118, "rows": 34 }, "recording": true,
+      "meta": { "viewport": { "cols": 118, "rows": 34 },
                 "keypressOverlay": false, "pointerOverlay": false } },
     { "id": "llm", "kind": "service" },
     { "id": "bob", "kind": "opencode-tui", "surface": "terminal",
-      "meta": { "recording": false, "keypressOverlay": false, "pointerOverlay": false } }
+      "meta": { "keypressOverlay": false, "pointerOverlay": false } }
   ],
   "boot": {
     "observe": {
@@ -1008,7 +1022,7 @@ with a surface looked like afterwards.
   runtime status, startup overlay lines, durations (`12ms`, `3s`, `1m 2s`),
   clock times, ISO timestamps, and ids (`ses_`, `msg_`, `call_`, `prt_`,
   `per_`, `inv_`, `tool_`). Image hosts hash the PNG bytes.
-- **Using replays**: each run writes plain JSON at `RunReport.replay`; read it
+- **Using replays**: with replay exported, each run writes plain JSON at `RunReport.replay`; read it
   directly or decode it with `decodeReplay` from `opencode-drive/replay` (the
   module also exports the replay schemas/types, `screenHash`,
   `maskScreenText`, and `ReplayStore`). The replay tree viewer is a separate
