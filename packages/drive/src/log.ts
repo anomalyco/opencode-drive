@@ -16,13 +16,30 @@ export function logError(message: string) {
   append("ERROR", message)
 }
 
+export type ExportReporter = (kind: "replay" | "recording", path: string) => void
+
+let exportReporter: ExportReporter | undefined
+
+/**
+ * Installs the CLI-only reporter that prints export lines. Library
+ * `OpenCodeDriver.make`/`useReport` runs leave it unset and print nothing.
+ */
+export function setExportReporter(reporter: ExportReporter | undefined) {
+  exportReporter = reporter
+}
+
+/** Reports one written export to the installed reporter, if any. */
+export function reportExport(kind: "replay" | "recording", path: string) {
+  exportReporter?.(kind, path)
+}
+
 /**
  * Prints one machine-readable export line to stdout:
  * `replay: <absolute path>` or `recording: <absolute path>`.
  */
 export function logExport(kind: "replay" | "recording", path: string) {
   const line = `${kind}: ${path}`
-  console.log(line)
+  process.stdout.write(`${line}\n`)
   append("INFO", line)
 }
 

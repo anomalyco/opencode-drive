@@ -70,7 +70,10 @@ export interface EnvironmentController {
     boundAct: BoundActRuntime,
     queryContext: QueryContext,
   ) => unknown
-  readonly settleRecordings: () => Effect.Effect<ReadonlyArray<string>, OpenCodeDriverError>
+  readonly settleRecordings: () => Effect.Effect<{
+    readonly paths: ReadonlyArray<string>
+    readonly exit: Exit.Exit<void, OpenCodeDriverError>
+  }>
   readonly compatibility: () => ReadonlyArray<EndpointCompatibility>
   readonly recordings: () => ReadonlyArray<HostRecordingHandle>
 }
@@ -505,8 +508,10 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
     for (const result of results)
       if (Exit.isSuccess(result)) paths.push(result.value)
     const settled = Exit.asVoidAll(results)
-    if (Exit.isFailure(settled)) return yield* Effect.failCause(settled.cause)
-    return paths as ReadonlyArray<string>
+    return {
+      paths: paths as ReadonlyArray<string>,
+      exit: settled as Exit.Exit<void, OpenCodeDriverError>,
+    }
   })
 
   return {

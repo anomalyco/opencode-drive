@@ -270,7 +270,7 @@ All `tool()` hosts coordinate through one pre-project `ToolController` and one
   `meta.waits`, events, and finalize with outcome/failed-step attribution.
 
 The default recorder targets the run media directory `<media>`
-(`<media-root>/<run-id>/generation-N`, defaulting to
+(`<media-root>/<run-id>`, defaulting to
 `<system tmp>/opencode-drive/output` and overridable with
 `OPENCODE_DRIVE_MEDIA_DIR`). `finalize()` atomically writes
 `<media>/replay-<runId>.replay.zip` (JSON DEFLATE, PNG STORE; paths inside

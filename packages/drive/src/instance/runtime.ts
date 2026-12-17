@@ -111,8 +111,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
   const logs = join(artifacts, "logs")
   const drive = join(artifacts, "drive")
   const files = options.directory ?? projectDirectory(artifacts)
-  let mediaGeneration = 0
-  let media = runMediaDirectory(artifacts, mediaGeneration)
+  const media = runMediaDirectory(artifacts)
   const recordingCounts = new Map<string, number>()
   const endpoints = {
     ui: `ws://127.0.0.1:${yield* freePort}`,

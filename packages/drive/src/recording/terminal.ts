@@ -16,6 +16,30 @@ export interface TerminalParser {
 
 export type TerminalParserFactory = (cols: number, rows: number) => Promise<TerminalParser>
 
+/**
+ * The Ghostty WASM diagnostics callback writes through `console.log`; keep
+ * those messages off stdout.
+ */
+function redirectGhosttyLog<A>(run: () => A): A {
+  const log = console.log
+  console.log = (...args: unknown[]) => console.error(...args)
+  try {
+    return run()
+  } finally {
+    console.log = log
+  }
+}
+
+async function redirectGhosttyLogAsync<A>(run: () => Promise<A>): Promise<A> {
+  const log = console.log
+  console.log = (...args: unknown[]) => console.error(...args)
+  try {
+    return await run()
+  } finally {
+    console.log = log
+  }
+}
+
 function characterWidth(char: string) {
   return Math.max(1, Bun.stringWidth(char))
 }
@@ -64,49 +88,57 @@ class GhosttyTerminal implements TerminalParser {
   constructor(private readonly core: TerminalCore) {}
 
   write(data: Uint8Array) {
-    const input = this.pending.length ? Buffer.concat([this.pending, data]) : Buffer.from(data)
-    this.pending = Buffer.alloc(0)
-    let offset = 0
-    while (offset < input.length) {
-      const start = input.indexOf(SyncStart, offset)
-      const end = input.indexOf(SyncEnd, offset)
-      const marker = start === -1 ? end : end === -1 ? start : Math.min(start, end)
-      if (marker === -1) {
-        const keep = partialMarkerLength(input.subarray(offset))
-        const boundary = input.length - keep
-        if (boundary > offset) this.core.writeRaw(input.subarray(offset, boundary))
-        if (keep) this.pending = input.subarray(boundary)
-        return
+    redirectGhosttyLog(() => {
+      const input = this.pending.length ? Buffer.concat([this.pending, data]) : Buffer.from(data)
+      this.pending = Buffer.alloc(0)
+      let offset = 0
+      while (offset < input.length) {
+        const start = input.indexOf(SyncStart, offset)
+        const end = input.indexOf(SyncEnd, offset)
+        const marker = start === -1 ? end : end === -1 ? start : Math.min(start, end)
+        if (marker === -1) {
+          const keep = partialMarkerLength(input.subarray(offset))
+          const boundary = input.length - keep
+          if (boundary > offset) this.core.writeRaw(input.subarray(offset, boundary))
+          if (keep) this.pending = input.subarray(boundary)
+          return
+        }
+        if (marker > offset) this.core.writeRaw(input.subarray(offset, marker))
+        if (marker === start) {
+          if (!this.synchronized) this.stable = capture(this.core)
+          this.synchronized = true
+          this.core.writeRaw(SyncStart)
+          offset = marker + SyncStart.length
+        } else {
+          this.core.writeRaw(SyncEnd)
+          this.synchronized = false
+          this.stable = undefined
+          offset = marker + SyncEnd.length
+        }
       }
-      if (marker > offset) this.core.writeRaw(input.subarray(offset, marker))
-      if (marker === start) {
-        if (!this.synchronized) this.stable = capture(this.core)
-        this.synchronized = true
-        this.core.writeRaw(SyncStart)
-        offset = marker + SyncStart.length
-      } else {
-        this.core.writeRaw(SyncEnd)
-        this.synchronized = false
-        this.stable = undefined
-        offset = marker + SyncEnd.length
-      }
-    }
+    })
   }
 
   finish() {
-    if (!this.pending.length) return false
-    this.core.writeRaw(this.pending)
-    this.pending = Buffer.alloc(0)
-    return true
+    return redirectGhosttyLog(() => {
+      if (!this.pending.length) return false
+      this.core.writeRaw(this.pending)
+      this.pending = Buffer.alloc(0)
+      return true
+    })
   }
 
   resize(cols: number, rows: number) {
-    this.core.resize(cols, rows)
-    if (this.synchronized) this.stable = capture(this.core)
+    redirectGhosttyLog(() => {
+      this.core.resize(cols, rows)
+      if (this.synchronized) this.stable = capture(this.core)
+    })
   }
 
   snapshot() {
-    return this.synchronized && this.stable ? structuredClone(this.stable) : capture(this.core)
+    return redirectGhosttyLog(() =>
+      this.synchronized && this.stable ? structuredClone(this.stable) : capture(this.core),
+    )
   }
 }
 
@@ -120,7 +152,7 @@ function partialMarkerLength(input: Uint8Array) {
 }
 
 export const createTerminalParser: TerminalParserFactory = async (cols, rows) => {
-  const core: TerminalCore = await GhosttyCore.load()
-  core.init(cols, rows)
+  const core: TerminalCore = await redirectGhosttyLogAsync(() => GhosttyCore.load())
+  redirectGhosttyLog(() => core.init(cols, rows))
   return new GhosttyTerminal(core)
 }

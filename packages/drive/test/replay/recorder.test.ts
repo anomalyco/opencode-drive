@@ -35,7 +35,7 @@ const fakeOpenCode = [
 
 const replayFile = (artifacts: string) =>
   join(
-    runMediaDirectory(artifacts, 0),
+    runMediaDirectory(artifacts),
     `replay-${basename(artifacts)}.replay.zip`,
   )
 

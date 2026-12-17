@@ -24,9 +24,10 @@ export const runProgram = Effect.fn("Cli.runProgram")((
         const result = yield* Process.run([process.execPath, runner], {
           extendEnv: true,
           stdin: "inherit",
-          stdout: "inherit",
+          stdout: "capture",
           stderr: "inherit",
         })
+        yield* Effect.sync(() => forwardRunnerOutput(result.stdout))
         if (result.status !== 0) {
           // The runner already reported its failure; keep its exit status
           // without logging a second wrapper error.
@@ -39,3 +40,18 @@ export const runProgram = Effect.fn("Cli.runProgram")((
     (artifacts) => Effect.promise(() => rm(artifacts, { recursive: true, force: true })),
   ),
 )
+
+/**
+ * The runner's stdout is kept machine-readable: only Drive's `replay:` and
+ * `recording:` lines reach this CLI's stdout; anything else goes to stderr.
+ */
+function forwardRunnerOutput(output: string) {
+  for (const line of output.split("\n")) {
+    if (line.length === 0) continue
+    if (line.startsWith("replay: ") || line.startsWith("recording: ")) {
+      process.stdout.write(`${line}\n`)
+    } else {
+      process.stderr.write(`${line}\n`)
+    }
+  }
+}

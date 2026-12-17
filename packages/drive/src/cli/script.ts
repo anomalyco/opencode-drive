@@ -5,7 +5,8 @@ import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import { toStringUnknown } from "effect/Inspectable"
-import { logError } from "../log.js"
+import * as Logger from "effect/Logger"
+import { logError, logExport, setExportReporter } from "../log.js"
 import { setRunnerOptions, type RunnerOptions } from "../driver/runner-options.js"
 
 const runModuleFileEffect = Effect.fn("DriveCli.runModuleFile")(function* (
@@ -33,7 +34,40 @@ const runModuleFileEffect = Effect.fn("DriveCli.runModuleFile")(function* (
 })
 
 export const runModuleFile = (file: string, options: RunnerOptions = {}) =>
-  runModuleFileEffect(file, options).pipe(Effect.provide(NodeServices.layer))
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => installCliOutput()),
+        (restore) => Effect.sync(restore),
+      )
+      return yield* runModuleFileEffect(file, options)
+    }),
+  ).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.provideService(Logger.LogToStderr, true),
+  )
+
+/**
+ * Keeps the CLI runner's stdout reserved for Drive's export lines: Effect's
+ * logger already writes to stderr, and console output (including dependency
+ * diagnostics such as `[ghostty-vt]`) is routed there too.
+ */
+function installCliOutput() {
+  const originalLog = console.log
+  const originalInfo = console.info
+  const originalDebug = console.debug
+  const toStderr = (...args: Array<unknown>) => console.error(...args)
+  console.log = toStderr
+  console.info = toStderr
+  console.debug = toStderr
+  setExportReporter(logExport)
+  return () => {
+    console.log = originalLog
+    console.info = originalInfo
+    console.debug = originalDebug
+    setExportReporter(undefined)
+  }
+}
 
 function isProvidedEffect(value: unknown): value is Effect.Effect<unknown, unknown> {
   return Effect.isEffect(value)
