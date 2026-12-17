@@ -4,7 +4,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { OpenCodeDriver, tui } from "../../src/index.js"
 import type { ExportKind } from "../../src/index.js"
-import { readReplay } from "../../src/replay/index.js"
+import { readReplay } from "../../src/replay/node.js"
 
 const fakeOpenCode = [
   process.execPath,

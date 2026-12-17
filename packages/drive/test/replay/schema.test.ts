@@ -1,7 +1,12 @@
 import { describe, expect, it } from "@effect/vitest"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
-import { decodeReplay, encodeReplay, type Replay } from "../../src/replay/index.js"
+import {
+  decodeReplay,
+  decodeTerminalFrameSync,
+  encodeReplay,
+  type Replay,
+} from "../../src/replay/index.js"
 
 const exampleOne: Replay = {
   format: "replay-v1",
@@ -225,12 +230,41 @@ describe("replay-v1 schema", () => {
     }),
   )
 
-  it.effect("rejects unknown source tools and formats", () =>
+  it.effect("accepts any source tool string and rejects unknown formats", () =>
     Effect.gen(function* () {
-      const badTool = { ...exampleOne, source: { tool: "other", version: "1" } }
+      const customTool = { ...exampleOne, source: { tool: "replay-merger", version: "1" } }
+      const decoded = yield* decodeReplay(customTool)
+      expect(decoded.source.tool).toBe("replay-merger")
       const badFormat = { ...exampleOne, format: "replay-v2" }
-      expect(Exit.isFailure(yield* Effect.exit(decodeReplay(badTool)))).toBe(true)
       expect(Exit.isFailure(yield* Effect.exit(decodeReplay(badFormat)))).toBe(true)
+    }),
+  )
+
+  it.effect("decodes opencode-terminal-frame-v1 terminal frames", () =>
+    Effect.gen(function* () {
+      const frame = {
+        format: "opencode-terminal-frame-v1" as const,
+        cols: 1,
+        rows: 1,
+        cursor: [0, 0] as [number, number],
+        lines: [
+          {
+            spans: [
+              {
+                text: "x",
+                fg: [1, 2, 3, 255] as [number, number, number, number],
+                bg: [4, 5, 6, 255] as [number, number, number, number],
+                attributes: 0,
+                width: 1,
+              },
+            ],
+          },
+        ],
+      }
+      expect(decodeTerminalFrameSync(frame)).toEqual(frame)
+      expect(() =>
+        decodeTerminalFrameSync({ ...frame, format: "opencode-terminal-frame-v2" }),
+      ).toThrow()
     }),
   )
 })

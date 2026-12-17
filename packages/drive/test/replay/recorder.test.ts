@@ -25,7 +25,7 @@ import {
   ReplayStoreError,
   readReplay,
   type ReplayStoreService,
-} from "../../src/replay/index.js"
+} from "../../src/replay/node.js"
 
 const fakeOpenCode = [
   process.execPath,

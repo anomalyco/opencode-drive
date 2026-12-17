@@ -133,9 +133,9 @@ dispatcher. Parameterless ops take no `args` field.
    chaos proxy, free ports) and prepared driver (server not started yet).
 4. Create the step recorder. With no custom `recorder` and `"replay"`
    exported, create the default `ReplayRecorder` over `ReplayStore` in the
-   run media directory (staging in `<media>/replay`, written as one
-   `replay-<runId>.replay.zip` at finalize). Add scope finalizers so replay
-   finalizes on failure.
+   run media directory (namespaced `<media>/.replay-<id>-<pid>-<uuid>.staging`
+   directory, streamed into one `replay-<runId>.replay.zip` at finalize). Add
+   scope finalizers so replay finalizes on failure.
 5. Bind tool controls, start the server generation (attaching LLM/tool service
    bindings), attach dynamic tool specs, then start every `open: "auto"` host
    in declaration order.
@@ -245,24 +245,34 @@ All `tool()` hosts coordinate through one pre-project `ToolController` and one
 `packages/drive/src/replay/` contains:
 
 - `schema.ts`: Effect Schemas and types for `replay-v1` (`Replay`, `Host`,
-  `Source`, `Action`, `Round`, `StepAction`, `Observation`, `Event`,
-  `Boot`, `Step`, `Outcome`, plus `Json`/`Surface`) with sync and async
+  `Source` with open-string `tool`, `Action`, `Round`, `StepAction`,
+  `Observation`, `Event`, `Boot`, `Step`, `Outcome`, plus `Json`/`Surface`)
+  and `TerminalFrame` (`opencode-terminal-frame-v1`) with sync and async
   `decodeReplay`/`encodeReplay` helpers.
 - `hash.ts`: `maskScreenText`, `screenHash` (styled spans + masking of
   spinners, durations, clocks, timestamps, ids, composer suggestions, and
-  devtools/startup chrome), `imageHash`, `sha256Hex`.
-- `archive.ts`: `encodeReplayArchive` (JSON DEFLATE, PNG/other STORE),
-  `readReplay`/`readReplaySync`/`decodeReplayArchive` accepting a
-  `.replay.zip` path or `Uint8Array` and returning the decoded `replay`
-  plus `files`/`read`/`readText`/`readFrame`/`readShot`, and
-  `ReplayArchiveError`.
+  devtools/startup chrome), `imageHash`, and a browser-safe pure-JS
+  `sha256Hex` (no `node:crypto`).
+- `archive.ts`: browser-safe zip helpers — `encodeReplayArchive` (JSON
+  DEFLATE, PNG/other STORE), central-directory indexing in
+  `openReplayArchive` so only `replay.json` inflates eagerly (stored entries
+  are zero-copy views, frames inflate on demand), `readReplay`/`readReplaySync`
+  for `Uint8Array` bytes (validating `frames/` entries against
+  `TerminalFrame`), and `ReplayArchiveError`.
+- `index.ts`: the browser-safe `opencode-drive/replay` entry (schemas,
+  decoding, hashing, byte archive reader/writer).
+- `node.ts`: the Node-only `opencode-drive/replay/node` entry — path-reading
+  `readReplay`/`readReplaySync`/`decodeReplayArchive` plus `ReplayStore`
+  and `ReplayRecorder`.
 - `store.ts`: `ReplayStore.make(mediaDir, options)` (id, source, hosts) —
-  content-addressed `frames/<sha>.json` and `shots/<sha>.<ext>` staged in
-  `<mediaDir>/replay/`, serialized writes behind a `Semaphore(1)`,
+  content-addressed `frames/<sha>.json` and `shots/<sha>.<ext>` staged in a
+  per-store namespaced `<mediaDir>/.replay-<id>-<pid>-<uuid>.staging/`,
+  serialized writes behind a `Semaphore(1)`,
   `writeFrame`/`writeShot`/`renderShot`,
   `appendStep`/`updateStep`/`upsertHost`/`setBoot`/`setOutcome`, and
-  atomic `finalize()` writing `replay-<id>.replay.zip`, removing the loose
-  staging folder, and returning the archive path.
+  atomic `finalize()` streaming entries through fflate `Zip` to
+  `replay-<id>.replay.zip`, removing the staging folder, and returning the
+  archive path.
 - `recorder.ts`: `ReplayRecorder` implements `StepRecorder`: registration and
   boot, foreground `step` reserving its store slot before applying the action,
   background `reserve`/`complete`, `settled` (wait cutoff captured when the
@@ -274,8 +284,8 @@ The default recorder targets the run media directory `<media>`
 `<system tmp>/opencode-drive/output` and overridable with
 `OPENCODE_DRIVE_MEDIA_DIR`). `finalize()` atomically writes
 `<media>/replay-<runId>.replay.zip` (JSON DEFLATE, PNG STORE; paths inside
-unchanged: `replay.json`, `frames/`, `shots/`), removes the loose
-`<media>/replay/` staging folder, and `run` prints
+unchanged: `replay.json`, `frames/`, `shots/`), removes the
+namespaced `<media>/.replay-<id>-<pid>-<uuid>.staging/` folder, and `run` prints
 `replay: <absolute path>` to stdout. `RunReport.replay` carries the archive
 path. Without `"replay"` export (or with a custom `recorder`) the default
 replay recorder does not run; `--export video` alone writes no replay archive.
@@ -369,8 +379,10 @@ dependent at the directory level.
 - `opencode-drive/driver`: driver namespace and types.
 - `opencode-drive/llm`: pure LLM output schemas and constructors.
 - `opencode-drive/recording`: timeline/annotation/pointer/export utilities.
-- `opencode-drive/replay`: `replay-v1` schemas, zip archive reader/writer,
-  hashing, store, recorder.
+- `opencode-drive/replay`: browser-safe `replay-v1` schemas
+  (`TerminalFrame` included), hashing, and lazy zip byte reader/writer.
+- `opencode-drive/replay/node`: Node-only path reader, store, recorder, and
+  PNG rendering.
 - `opencode-drive/client`: canonical simulation protocol schemas.
 - `opencode-drive/frame`: terminal frame utilities.
 
