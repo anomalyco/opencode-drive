@@ -165,6 +165,8 @@ describe("OpenCodeRune", () => {
       expect(OpenCodeRune.modelShown([{ id: "model-provider", label: "simulation" }, { id: "model-name", label: "Claude Opus 5.5" }], model)).toBe(false)
       expect(OpenCodeRune.modelShown([{ id: "model-provider", label: "Anthropic" }, { id: "model-name", label: "Claude Opus 5.5" }], model)).toBe(true)
       expect(OpenCodeRune.modelShown([{ id: "model-provider", label: "Anthropic" }], model)).toBe(false)
+      // The unified model picker shows no provider.
+      expect(OpenCodeRune.modelShown([{ id: "model-name", label: "Claude Opus 5.5" }], model)).toBe(true)
       expect(yield* Effect.promise(() => OpenCodeRune.configuredModel(join(root, "missing")))).toBeUndefined()
     })))
 
