@@ -23,7 +23,7 @@ test("exports the final frame as a PNG and creates its parent", async () => {
   )
   const output = join(directory, "nested", "frame.png")
   const result = await exportRecording(timeline, output)
-  expect(result).toEqual({ frames: 1, durationMs: 0, width: 40, height: 40 })
+  expect(result).toEqual({ frames: 1, durationMs: 0, trimmedStartMs: 0, width: 40, height: 40 })
   expect((await readFile(output)).subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
   expect((await stat(output)).size).toBeGreaterThan(100)
 })
@@ -162,7 +162,7 @@ test("exports resized recordings on a stable maximum-size canvas", async () => {
   const result = await exportRecording(timeline, output)
   const data = await readFile(output)
 
-  expect(result).toEqual({ frames: 7, durationMs: 100, width: 80, height: 80 })
+  expect(result).toEqual({ frames: 7, durationMs: 100, trimmedStartMs: 0, width: 80, height: 80 })
   expect(data.readUInt32BE(16)).toBe(80)
   expect(data.readUInt32BE(20)).toBe(80)
 })

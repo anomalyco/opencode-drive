@@ -76,32 +76,53 @@ export type Surface = typeof Terminal.Surface | typeof Image.Surface
 /** What Drive needs from each surface beyond the core protocol. */
 const surfaceRequired: Record<Surface, ReadonlyArray<Handshake.Capability>> = {
   [Terminal.Surface]: ["ui.capture", "ui.recording.finish"],
-  [Image.Surface]: Image.Capabilities,
+  // Image native recording is optional so older Rune builds without
+  // ui.recording.finish still connect (gui() falls back to screenshots).
+  [Image.Surface]: ["ui.captureImage"],
 }
 
 function isSurface(surface: Handshake.Surface): surface is Surface {
   return Object.hasOwn(surfaceRequired, surface)
 }
 
-/** The surface a capability belongs to, or undefined for a core capability. */
+/**
+ * The surface a capability belongs to, or undefined for a core capability.
+ * Shared surface capabilities (such as ui.recording.finish) report terminal
+ * for compatibility; use supportsUiCapability with the connection's surface.
+ */
 export function capabilitySurface(capability: Handshake.Capability): Surface | undefined {
   if ((Terminal.Capabilities as ReadonlyArray<string>).includes(capability)) return Terminal.Surface
   if ((Image.Capabilities as ReadonlyArray<string>).includes(capability)) return Image.Surface
   return undefined
 }
 
+function surfaceDeclares(
+  surface: Handshake.Surface,
+  capability: Handshake.Capability,
+): boolean {
+  if (surface === Terminal.Surface)
+    return (Terminal.Capabilities as ReadonlyArray<string>).includes(capability)
+  if (surface === Image.Surface)
+    return (Image.Capabilities as ReadonlyArray<string>).includes(capability)
+  return false
+}
+
 /**
  * Whether a UI endpoint offers a capability. A surface's capability counts only when the endpoint
- * declares that surface.
+ * declares that surface (capabilities shared by surfaces, such as ui.recording.finish, count for
+ * either surface that declares them).
  */
 export function supportsUiCapability(
   connection: Pick<UiConnection, "compatibility" | "surface">,
   capability: Handshake.Capability,
 ) {
-  const surface = capabilitySurface(capability)
-  if (surface !== undefined && surface !== connection.surface) return false
+  const isSurfaceCap =
+    surfaceDeclares(Terminal.Surface, capability) ||
+    surfaceDeclares(Image.Surface, capability)
+  if (isSurfaceCap && !surfaceDeclares(connection.surface, capability)) return false
   if (connection.compatibility._tag === "Legacy")
-    return surface === Terminal.Surface
+    return connection.surface === Terminal.Surface &&
+      (!isSurfaceCap || surfaceDeclares(Terminal.Surface, capability))
   return supportsCapability(connection.compatibility, capability)
 }
 
@@ -114,6 +135,8 @@ export interface Options {
   readonly compatibility?: CompatibilityPolicy
   /** For a UI endpoint: the surface the caller drives. A different declared surface fails the handshake. */
   readonly surface?: Surface
+  /** Extra optional capabilities offered in the UI handshake (for example surface recordings). */
+  readonly optionalCapabilities?: ReadonlyArray<Handshake.Capability>
 }
 
 /** The core frontend RPCs and every surface's: `OpenCodeUi` exposes the declared surface's only. */
@@ -222,7 +245,12 @@ export const ui = Effect.fn("SimulationConnector.ui")(function* (
   // the handshake and fails below with the surface it declares rather than missing capabilities.
   const optionalCore: ReadonlyArray<Handshake.Capability> = ["ui.snapshot", "ui.click.semantic", "ui.mouse"]
   const required = FrontendProtocol.Capabilities.filter((capability) => !optionalCore.includes(capability))
-  const optional = [...optionalCore, ...Terminal.Capabilities, ...Image.Capabilities]
+  const optional = [...new Set<Handshake.Capability>([
+    ...optionalCore,
+    ...Terminal.Capabilities,
+    ...Image.Capabilities,
+    ...(options?.optionalCapabilities ?? []),
+  ])]
   const compatibility = yield* negotiate(
     endpoint,
     "ui",

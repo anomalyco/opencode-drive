@@ -11,7 +11,7 @@ export interface ReceivedRequest {
   readonly socket: Bun.ServerWebSocket<undefined>
 }
 
-const terminalCapabilities = new Set(["ui.capture", "ui.recording.finish", "ui.recording.pointer"])
+const terminalOnlyCapabilities = new Set(["ui.capture", "ui.recording.pointer"])
 
 export function startTransportPeer(
   onRequest: (received: ReceivedRequest) => void,
@@ -54,7 +54,7 @@ export function startTransportPeer(
             ...params.optionalCapabilities,
           ].filter((capability) =>
             options?.surface === "image"
-              ? !terminalCapabilities.has(capability)
+              ? !terminalOnlyCapabilities.has(capability)
               : capability !== "ui.captureImage",
           )
           // As OpenCode's endpoints do, a handshake requiring what the peer lacks fails.

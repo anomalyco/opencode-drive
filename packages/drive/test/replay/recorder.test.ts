@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import * as Cause from "effect/Cause"
@@ -18,7 +18,7 @@ import {
   type Host,
 } from "../../src/index.js"
 import { runMediaDirectory } from "../../src/instance/media.js"
-import { screenHash } from "../../src/replay/hash.js"
+import { imageHash, screenHash } from "../../src/replay/hash.js"
 import {
   ReplayRecorder,
   ReplayStore,
@@ -123,7 +123,8 @@ describe("ReplayRecorder", () => {
 
       expect(result.report.replay).toBeDefined()
       expect(result.report.replay).toBe(replayFile(result.value))
-      const { replay } = yield* readRecordedReplay(result.value)
+      expect(result.report.recordings).toEqual([])
+      const { replay, archive } = yield* readRecordedReplay(result.value)
       expect(replay.format).toBe("replay-v1")
       expect(replay.source.tool).toBe("drive")
       expect(replay.outcome).toEqual({ status: "pass" })
@@ -137,7 +138,20 @@ describe("ReplayRecorder", () => {
       ])
       expect(replay.boot.observe.alice?.frame).toMatch(/^frames\/[0-9a-f]{64}\.json$/)
       expect(replay.boot.observe.alice?.screenHash).toMatch(/^sha256:/)
-      expect(replay.boot.observe.alice?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
+      // Replay implies video: the host is video-backed, so no redundant shots/ PNGs.
+      expect(replay.boot.observe.alice?.screenshot).toBeUndefined()
+      expect(typeof replay.boot.observe.alice?.videoAtMs).toBe("number")
+      expect(replay.boot.observe.alice?.videoAtMs).toBeGreaterThanOrEqual(0)
+      expect(archive.files).toContain("videos/alice.mp4")
+      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(false)
+      expect(archive.readVideo("videos/alice.mp4")?.byteLength).toBeGreaterThan(0)
+      expect(replay.videos).toEqual([
+        expect.objectContaining({
+          host: "alice",
+          path: "videos/alice.mp4",
+          mime: "video/mp4",
+        }),
+      ])
       expect(replay.steps).toHaveLength(1)
       const step = replay.steps[0]!
       expect(step.action).toEqual({
@@ -152,7 +166,9 @@ describe("ReplayRecorder", () => {
       const observation = step.observe.alice!
       expect(observation.settled).toBe(true)
       expect(observation.frame).toMatch(/^frames\/[0-9a-f]{64}\.json$/)
-      expect(observation.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
+      expect(observation.screenshot).toBeUndefined()
+      expect(typeof observation.videoAtMs).toBe("number")
+      expect(observation.videoAtMs).toBeGreaterThanOrEqual(0)
       expect(step.meta).toMatchObject({ waits: ["waitFor hello"] })
       yield* removeArtifacts(result.value)
     }),
@@ -298,7 +314,7 @@ describe("ReplayRecorder", () => {
     }),
   )
 
-  it.live("deduplicates content-addressed frames and shots across steps", () =>
+  it.live("deduplicates content-addressed frames and skips shots for video-backed hosts", () =>
     Effect.gen(function* () {
       const result = yield* OpenCodeDriver.useReport(
         {
@@ -323,14 +339,12 @@ describe("ReplayRecorder", () => {
       expect(replay.steps).toHaveLength(2)
       // Boot frame plus one step frame (the unchanged arrow frame is the same bytes).
       expect(archive.files.filter((entry) => entry.startsWith("frames/"))).toHaveLength(2)
-      // One rendered PNG for the boot frame plus one per distinct final step frame.
-      expect(archive.files.filter((entry) => entry.startsWith("shots/"))).toHaveLength(2)
-      expect(replay.boot.observe.alice?.screenshot).not.toBe(
-        replay.steps[0]!.observe.alice!.screenshot,
-      )
-      expect(replay.steps[0]!.observe.alice!.screenshot).toBe(
-        replay.steps[1]!.observe.alice!.screenshot,
-      )
+      // Video-backed hosts keep frames/ and screenHash but render no shots/.
+      expect(archive.files.filter((entry) => entry.startsWith("shots/"))).toHaveLength(0)
+      expect(replay.boot.observe.alice?.screenshot).toBeUndefined()
+      expect(replay.steps[0]!.observe.alice?.screenshot).toBeUndefined()
+      expect(replay.steps[1]!.observe.alice?.screenshot).toBeUndefined()
+      expect(archive.files).toContain("videos/alice.mp4")
       yield* removeArtifacts(result.value)
     }),
   )
@@ -1352,6 +1366,352 @@ describe("ReplayRecorder", () => {
       )
       expect((yield* readCli(noExport.value)).animations).toBeUndefined()
       yield* removeArtifacts(noExport.value)
+    }),
+  )
+
+  it.effect("records videoAtMs on video-backed hosts, skips their shots, and attaches videos", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      let now = 1000
+      const store = yield* ReplayStore.make(dir, {
+        id: "video-unit",
+        source: { tool: "drive", version: "3.0.0" },
+        hosts: [],
+      })
+      const recorder = yield* ReplayRecorder.make(store, { nowMs: () => now })
+      let current = frame("boot")
+      yield* recorder.register(
+        "tui",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => current),
+      )
+      const imageBytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3])
+      yield* recorder.register(
+        "gui",
+        { kind: "opencode-desktop", surface: "image" },
+        Effect.sync(() => ({ kind: "image" as const, png: imageBytes })),
+      )
+      yield* recorder.register(
+        "plain",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => frame("plain")),
+      )
+      yield* recorder.markVideoStart("tui")
+      yield* recorder.markVideoStart("gui")
+      yield* recorder.captureBoot()
+      now = 1250
+      yield* recorder.step(
+        { host: "tui", op: "submit", args: { text: "hi" } },
+        Effect.sync(() => {
+          current = frame("changed")
+        }),
+      )
+      now = 1500
+      yield* recorder.settled("waitFor hi")
+      const tuiMp4 = join(dir, "tui.mp4")
+      const guiMp4 = join(dir, "gui.mp4")
+      yield* Effect.promise(async () => {
+        await writeFile(tuiMp4, new Uint8Array([1, 2, 3]))
+        await writeFile(guiMp4, new Uint8Array([4, 5, 6]))
+      })
+      const path = yield* recorder.finalize({
+        status: "pass",
+        videos: [
+          { file: tuiMp4, host: "tui", mime: "video/mp4" },
+          { file: guiMp4, host: "gui", mime: "video/mp4", durationMs: 500 },
+        ],
+      })
+      const archive = yield* readReplay(path)
+      const replay = archive.replay
+
+      expect(replay.boot.observe.tui?.videoAtMs).toBe(0)
+      expect(replay.boot.observe.gui?.videoAtMs).toBe(0)
+      expect(replay.boot.observe.tui?.screenshot).toBeUndefined()
+      expect(replay.boot.observe.gui?.screenshot).toBeUndefined()
+      expect(replay.boot.observe.plain?.videoAtMs).toBeUndefined()
+      expect(replay.boot.observe.plain?.screenshot).toBeDefined()
+
+      const step = replay.steps[0]!
+      expect(step.observe.tui?.videoAtMs).toBe(500)
+      expect(step.observe.gui?.videoAtMs).toBe(500)
+      expect(step.observe.tui?.settled).toBe(true)
+      expect(step.observe.tui?.screenshot).toBeUndefined()
+      expect(step.observe.gui?.screenshot).toBeUndefined()
+      expect(step.observe.gui?.screenHash).toBe(imageHash(imageBytes))
+      expect(archive.files.filter((entry) => entry.startsWith("shots/"))).toHaveLength(1)
+      expect(archive.files).toContain("videos/tui.mp4")
+      expect(archive.files).toContain("videos/gui.mp4")
+      expect(replay.videos).toEqual([
+        {
+          host: "tui",
+          path: "videos/tui.mp4",
+          mime: "video/mp4",
+          tStartNs: "0",
+        },
+        {
+          host: "gui",
+          path: "videos/gui.mp4",
+          mime: "video/mp4",
+          tStartNs: "0",
+          durationMs: 500,
+        },
+      ])
+    }),
+  )
+
+  it.effect("tracks each recording generation across host restarts", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      let now = 0
+      const store = yield* ReplayStore.make(dir, {
+        id: "restart-unit",
+        source: { tool: "drive", version: "3.0.0" },
+        hosts: [],
+      })
+      const recorder = yield* ReplayRecorder.make(store, { nowMs: () => now })
+      let current = frame("alice first")
+      const observe = terminalObserve(() => current)
+
+      now = 1000
+      const firstStart = yield* recorder.markVideoStart("alice")
+      expect(firstStart).toBe("1000000000")
+      yield* recorder.register(
+        "alice",
+        { kind: "opencode-tui", surface: "terminal" },
+        observe,
+      )
+      now = 1400
+      yield* recorder.captureBoot()
+      now = 1500
+      yield* recorder.step(
+        { host: "alice", op: "submit", args: { text: "one" } },
+        Effect.sync(() => {
+          current = frame("alice first done")
+        }),
+      )
+      now = 1600
+      yield* recorder.unregister("alice")
+
+      now = 2000
+      const secondStart = yield* recorder.markVideoStart("alice")
+      expect(secondStart).toBe("2000000000")
+      yield* recorder.register(
+        "alice",
+        { kind: "opencode-tui", surface: "terminal" },
+        observe,
+      )
+      now = 2200
+      yield* recorder.step(
+        { host: "alice", op: "enter" },
+        Effect.sync(() => {
+          current = frame("alice second done")
+        }),
+      )
+      now = 2500
+      yield* recorder.unregister("alice")
+
+      const firstMp4 = join(dir, "alice-1.mp4")
+      const secondMp4 = join(dir, "alice-2.mp4")
+      yield* Effect.promise(async () => {
+        await writeFile(firstMp4, new Uint8Array([1, 2, 3]))
+        await writeFile(secondMp4, new Uint8Array([4, 5, 6]))
+      })
+      const path = yield* recorder.finalize({
+        status: "pass",
+        videos: [
+          {
+            file: firstMp4,
+            host: "alice",
+            tStartNs: firstStart,
+            mime: "video/mp4",
+            durationMs: 500,
+          },
+          {
+            file: secondMp4,
+            host: "alice",
+            tStartNs: secondStart,
+            mime: "video/mp4",
+            durationMs: 300,
+          },
+        ],
+      })
+      const archive = yield* readReplay(path)
+      const replay = archive.replay
+      expect(replay.videos).toEqual([
+        {
+          host: "alice",
+          path: "videos/alice.mp4",
+          mime: "video/mp4",
+          tStartNs: "1100000000",
+          durationMs: 500,
+        },
+        {
+          host: "alice",
+          path: "videos/alice-2.mp4",
+          mime: "video/mp4",
+          tStartNs: "2200000000",
+          durationMs: 300,
+        },
+      ])
+      expect(replay.boot.observe.alice?.videoAtMs).toBe(300)
+      expect(replay.steps[0]?.observe.alice?.videoAtMs).toBe(400)
+      expect(replay.steps[1]?.observe.alice?.videoAtMs).toBe(0)
+      expect(archive.files).toContain("videos/alice.mp4")
+      expect(archive.files).toContain("videos/alice-2.mp4")
+      expect(archive.readVideo("videos/alice.mp4")).toEqual(new Uint8Array([1, 2, 3]))
+      expect(archive.readVideo("videos/alice-2.mp4")).toEqual(new Uint8Array([4, 5, 6]))
+    }),
+  )
+
+  it.effect("clears the active video start on unregister so a restarted host without recording uses screenshots", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      let now = 0
+      const store = yield* ReplayStore.make(dir, {
+        id: "unregister-unit",
+        source: { tool: "drive", version: "3.0.0" },
+        hosts: [],
+      })
+      const recorder = yield* ReplayRecorder.make(store, { nowMs: () => now })
+      let current = frame("bob first")
+      const observe = terminalObserve(() => current)
+      const start = yield* recorder.markVideoStart("bob")
+      yield* recorder.register(
+        "bob",
+        { kind: "opencode-tui", surface: "terminal" },
+        observe,
+      )
+      yield* recorder.captureBoot()
+      now = 100
+      yield* recorder.unregister("bob")
+      now = 200
+      yield* recorder.register(
+        "bob",
+        { kind: "opencode-tui", surface: "terminal" },
+        observe,
+      )
+      now = 250
+      yield* recorder.step(
+        { host: "bob", op: "enter" },
+        Effect.sync(() => {
+          current = frame("bob restarted")
+        }),
+      )
+      const mp4 = join(dir, "bob.mp4")
+      yield* Effect.promise(() => writeFile(mp4, new Uint8Array([7, 8, 9])))
+      const path = yield* recorder.finalize({
+        status: "pass",
+        videos: [{ file: mp4, host: "bob", tStartNs: start, mime: "video/mp4" }],
+      })
+      const archive = yield* readReplay(path)
+      expect(archive.replay.boot.observe.bob?.videoAtMs).toBe(0)
+      expect(archive.replay.boot.observe.bob?.screenshot).toBeUndefined()
+      expect(archive.replay.steps[0]?.observe.bob?.videoAtMs).toBeUndefined()
+      expect(archive.replay.steps[0]?.observe.bob?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
+    }),
+  )
+
+  it.effect("anchors a finished video start from durationMs when attaching", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      let now = 0
+      const store = yield* ReplayStore.make(dir, {
+        id: "anchor-unit",
+        source: { tool: "drive", version: "3.0.0" },
+        hosts: [],
+      })
+      const recorder = yield* ReplayRecorder.make(store, { nowMs: () => now })
+      const imageBytes = new Uint8Array([137, 80, 78, 71, 4, 5, 6])
+      now = 1000
+      const start = yield* recorder.markVideoStart("gui")
+      yield* recorder.register(
+        "gui",
+        { kind: "opencode-desktop", surface: "image" },
+        Effect.sync(() => ({ kind: "image" as const, png: imageBytes })),
+      )
+      now = 1300
+      yield* recorder.captureBoot()
+      now = 1500
+      yield* recorder.step(
+        { host: "gui", op: "enter" },
+        Effect.sync(() => undefined),
+      )
+      const mp4 = join(dir, "gui.mp4")
+      yield* Effect.promise(() => writeFile(mp4, new Uint8Array([1, 2, 3])))
+      now = 2000
+      const path = yield* recorder.finalize({
+        status: "pass",
+        videos: [
+          {
+            file: mp4,
+            host: "gui",
+            tStartNs: start,
+            mime: "video/mp4",
+            durationMs: 800,
+          },
+        ],
+      })
+      const archive = yield* readReplay(path)
+      expect(archive.replay.videos).toEqual([
+        {
+          host: "gui",
+          path: "videos/gui.mp4",
+          mime: "video/mp4",
+          tStartNs: "1200000000",
+          durationMs: 800,
+        },
+      ])
+      expect(archive.replay.boot.observe.gui?.videoAtMs).toBe(100)
+      expect(archive.replay.steps[0]?.observe.gui?.videoAtMs).toBe(300)
+      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(false)
+    }),
+  )
+
+  it.effect("strips dangling videoAtMs and falls back to shots when a video-backed host produces no video", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      let now = 0
+      const store = yield* ReplayStore.make(dir, {
+        id: "fallback-unit",
+        source: { tool: "drive", version: "3.0.0" },
+        hosts: [],
+      })
+      const recorder = yield* ReplayRecorder.make(store, { nowMs: () => now })
+      let current = frame("tui boot")
+      yield* recorder.markVideoStart("gui")
+      yield* recorder.markVideoStart("tui")
+      yield* recorder.register(
+        "gui",
+        { kind: "opencode-desktop", surface: "image" },
+        Effect.sync(() => ({ kind: "image" as const, png: new Uint8Array([137, 80, 78, 71, 1]) })),
+      )
+      yield* recorder.register(
+        "tui",
+        { kind: "opencode-tui", surface: "terminal" },
+        terminalObserve(() => current),
+      )
+      now = 100
+      yield* recorder.captureBoot()
+      now = 200
+      yield* recorder.step(
+        { host: "tui", op: "enter" },
+        Effect.sync(() => {
+          current = frame("tui after")
+        }),
+      )
+      now = 300
+      const path = yield* recorder.finalize({ status: "fail", failure: { message: "crashed" } })
+      const archive = yield* readReplay(path)
+      expect(archive.replay.videos).toBeUndefined()
+      expect(archive.replay.boot.observe.gui?.videoAtMs).toBeUndefined()
+      expect(archive.replay.boot.observe.gui?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
+      expect(archive.replay.boot.observe.tui?.videoAtMs).toBeUndefined()
+      expect(archive.replay.boot.observe.tui?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
+      expect(archive.replay.steps[0]?.observe.gui?.videoAtMs).toBeUndefined()
+      expect(archive.replay.steps[0]?.observe.gui?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
+      expect(archive.replay.steps[0]?.observe.tui?.videoAtMs).toBeUndefined()
+      expect(archive.replay.steps[0]?.observe.tui?.screenshot).toMatch(/^shots\/[0-9a-f]{64}\.png$/)
+      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
     }),
   )
 })

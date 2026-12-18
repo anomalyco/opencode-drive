@@ -278,12 +278,16 @@ export function tui(
       Effect.gen(function* () {
         const parentScope = yield* Scope.Scope
         const scope = yield* Scope.fork(parentScope)
+        // Replay implies video: a replay records every surface host so viewers
+        // can seek straight to the settled frame.
+        const recordVideo =
+          ctx.exports.includes("video") || ctx.exports.includes("replay")
         const started = yield* Effect.gen(function* () {
           const connector = yield* SimulationConnectorLayer.Service
           return yield* OpenCodeTui.make(
             ctx.instance,
             ctx.hostId,
-            { ...launchOptions, record: ctx.exports.includes("video") },
+            { ...launchOptions, record: recordVideo },
             connector,
             ctx.compatibility,
           )
@@ -301,11 +305,25 @@ export function tui(
           Effect.onError(() => Scope.close(scope, Exit.void)),
         )
         ctx.reportCompatibility?.(started.compatibility)
+        let tStartNs: string | undefined
+        if (recordVideo && ctx.markVideoStart !== undefined)
+          tStartNs = yield* ctx.markVideoStart().pipe(
+            Effect.mapError(
+              (cause) =>
+                new HostError({
+                  host: ctx.hostId,
+                  reason: "start-failed",
+                  message: messageOf(cause),
+                }),
+            ),
+          )
         const recordingHandle = started._recording
         if (recordingHandle !== undefined) {
           ctx.addRecording?.({
             path: recordingHandle.path,
             timeline: recordingHandle.timeline,
+            ...(tStartNs === undefined ? {} : { tStartNs }),
+            mime: "video/mp4",
             finish: recordingHandle.finish,
           })
         }

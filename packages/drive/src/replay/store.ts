@@ -1,6 +1,6 @@
-import { closeSync, openSync, writeSync } from "node:fs"
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { dirname, join, resolve } from "node:path"
+import { closeSync, openSync, readSync, writeSync } from "node:fs"
+import { mkdir, rename, rm, writeFile } from "node:fs/promises"
+import { basename, dirname, join, resolve } from "node:path"
 import * as Effect from "effect/Effect"
 import * as Semaphore from "effect/Semaphore"
 import { Zip, ZipDeflate, ZipPassThrough } from "fflate"
@@ -13,10 +13,12 @@ import {
   ReplayStoreError,
   type Boot,
   type Host,
+  type Json,
   type Outcome,
   type Replay,
   type Source,
   type Step,
+  type Video,
 } from "./schema.js"
 
 export { ReplayStoreError }
@@ -74,21 +76,46 @@ function writeReplayZip(file: string, entries: ReadonlyArray<ZipEntry>): Promise
     })
     return (async () => {
       const chunkSize = 64 * 1024
+      const push = (
+        stream: ZipDeflate | ZipPassThrough,
+        chunk: Uint8Array,
+        final: boolean,
+      ) => {
+        stream.push(chunk, final)
+        if (failure !== undefined) throw failure
+      }
       for (const entry of entries) {
         if (failure !== undefined) throw failure
         const stream = entry.path.endsWith(".json")
           ? new ZipDeflate(entry.path, { level: 6 })
           : new ZipPassThrough(entry.path)
         zip.add(stream)
-        const bytes = "bytes" in entry ? entry.bytes : new Uint8Array(await readFile(entry.file))
-        if (bytes.length === 0) {
-          stream.push(bytes, true)
-        } else {
-          for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-            const end = Math.min(offset + chunkSize, bytes.length)
-            stream.push(bytes.subarray(offset, end), end === bytes.length)
-            if (failure !== undefined) throw failure
+        if ("bytes" in entry) {
+          const bytes = entry.bytes
+          if (bytes.length === 0) {
+            push(stream, bytes, true)
+          } else {
+            for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+              const end = Math.min(offset + chunkSize, bytes.length)
+              push(stream, bytes.subarray(offset, end), end === bytes.length)
+            }
           }
+          continue
+        }
+        const input = openSync(entry.file, "r")
+        try {
+          const buffer = new Uint8Array(chunkSize)
+          let pending: Uint8Array | undefined
+          for (;;) {
+            const read = readSync(input, buffer, 0, chunkSize, null)
+            if (read <= 0) break
+            if (pending !== undefined) push(stream, pending, false)
+            pending = buffer.slice(0, read)
+          }
+          if (pending === undefined) push(stream, new Uint8Array(0), true)
+          else push(stream, pending, true)
+        } finally {
+          closeSync(input)
         }
       }
       zip.end()
@@ -129,6 +156,50 @@ function stripUndefined(value: unknown): unknown {
   return value
 }
 
+/** A finished MP4 to bundle into the replay archive at finalize. */
+export interface VideoAttachment {
+  /** Absolute path of the finished MP4 on disk. */
+  readonly file: string
+  readonly host?: string
+  /** Explicit archive path; defaults to `videos/<host>.mp4`. */
+  readonly path?: string
+  readonly mime?: string
+  readonly tStartNs?: string
+  readonly durationMs?: number
+  readonly meta?: Json
+}
+
+export interface FinalizeOptions {
+  readonly videos?: ReadonlyArray<VideoAttachment>
+  /** Staged archive paths to omit from the zip (for example shots superseded by video). */
+  readonly omit?: ReadonlyArray<string>
+}
+
+function videoArchivePath(video: VideoAttachment, used: Set<string>): string {
+  let archivePath: string
+  if (video.path !== undefined) {
+    if (
+      !video.path.startsWith("videos/") ||
+      video.path.length <= "videos/".length ||
+      video.path.includes("\\") ||
+      video.path.split("/").some((part) => part === "" || part === ".." || part === ".")
+    )
+      throw new Error(`invalid video archive path: ${video.path}`)
+    archivePath = video.path
+  } else {
+    const raw = video.host ?? basename(video.file).replace(/\.[^.]+$/, "")
+    const safe = raw.replace(/[^A-Za-z0-9._-]/g, "_") || "video"
+    let name = safe
+    for (let index = 2; used.has(`videos/${name}.mp4`); index += 1)
+      name = `${safe}-${index}`
+    archivePath = `videos/${name}.mp4`
+  }
+  if (used.has(archivePath))
+    throw new Error(`duplicate video archive path: ${archivePath}`)
+  used.add(archivePath)
+  return archivePath
+}
+
 export interface Store {
   /** The run media directory containing the replay archive. */
   readonly directory: string
@@ -150,7 +221,7 @@ export interface Store {
    * Atomically writes the `replay-<id>.replay.zip` archive into the run media
    * directory, removes the loose staging folder, and returns the archive path.
    */
-  finalize(): Effect.Effect<string, ReplayStoreError>
+  finalize(options?: FinalizeOptions): Effect.Effect<string, ReplayStoreError>
 }
 
 export const make = Effect.fn("ReplayStore.make")(function* (
@@ -294,9 +365,30 @@ export const make = Effect.fn("ReplayStore.make")(function* (
       }),
     )
 
-  const finalize = () =>
+  const finalize = (finalizeOptions: FinalizeOptions = {}) =>
     lock.withPermit(
       Effect.gen(function* () {
+        const usedVideoNames = new Set<string>()
+        const videos: Array<{ readonly entry: ZipEntry; readonly meta: Video }> = []
+        for (const video of finalizeOptions.videos ?? []) {
+          let archivePath: string
+          try {
+            archivePath = videoArchivePath(video, usedVideoNames)
+          } catch (cause) {
+            return yield* Effect.fail(error("replay.finalize", cause))
+          }
+          videos.push({
+            entry: { path: archivePath, file: video.file },
+            meta: stripUndefined({
+              ...(video.host === undefined ? {} : { host: video.host }),
+              path: archivePath,
+              ...(video.mime === undefined ? {} : { mime: video.mime }),
+              ...(video.tStartNs === undefined ? {} : { tStartNs: video.tStartNs }),
+              ...(video.durationMs === undefined ? {} : { durationMs: video.durationMs }),
+              ...(video.meta === undefined ? {} : { meta: video.meta }),
+            }),
+          })
+        }
         const replay: Replay = stripUndefined({
           format: "replay-v1",
           id,
@@ -304,19 +396,24 @@ export const make = Effect.fn("ReplayStore.make")(function* (
           hosts: [...hosts],
           boot,
           steps: [...steps],
+          ...(videos.length === 0 ? {} : { videos: videos.map((video) => video.meta) }),
           outcome,
         })
         const encoded = yield* encodeReplay(replay).pipe(
           Effect.mapError((cause) => error("replay.finalize", cause)),
         )
         const json = `${JSON.stringify(encoded, undefined, 2)}\n`
+        const omitted = new Set(finalizeOptions.omit ?? [])
         const entries: ZipEntry[] = [
           { path: "replay.json", bytes: new TextEncoder().encode(json) },
           ...[...written].sort().map((relative) => ({
             path: relative,
             file: join(staging, relative),
           })),
-        ].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
+          ...videos.map((video) => video.entry),
+        ]
+          .filter((entry) => !omitted.has(entry.path))
+          .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
         const file = join(root, archiveName)
         yield* attempt("replay.finalize", async () => {
           const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`

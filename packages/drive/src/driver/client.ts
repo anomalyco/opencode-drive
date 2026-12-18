@@ -4,7 +4,7 @@ import type * as OpenCodeInstance from "../instance/runtime.js"
 import type * as SimulationConnector from "../simulation/connector.js"
 import { supportsUiCapability } from "../simulation/connector.js"
 import type { Frontend } from "../client/protocol.js"
-import { finalizeRecording } from "../recording/finalize.js"
+import { finalizeRecording, type FinalizedRecording } from "../recording/finalize.js"
 import { appendMark } from "../recording/marks.js"
 import type { PointerOverlayOptions } from "../recording/pointer.js"
 import { error, type OpenCodeDriverError } from "./error.js"
@@ -33,8 +33,9 @@ export interface Recording {
 interface ManagedRecordingHandle {
   readonly path: string
   readonly timeline: string
+  readonly durationMs?: number
   readonly finish: () => Effect.Effect<
-    string,
+    FinalizedRecording,
     OpenCodeDriverError | OpenCodeUi.OperationError
   >
 }
@@ -98,11 +99,12 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
           OpenCodeDriverError | OpenCodeUi.OperationError
         >
         readonly exportRecording: Effect.Effect<
-          string,
+          FinalizedRecording,
           OpenCodeDriverError | OpenCodeUi.OperationError
         >
       }
     | undefined
+  let durationMs: number | undefined
   if (recording !== undefined) {
     const finishTimeline = yield* SharedEffect.make(
       Effect.gen(function* () {
@@ -120,7 +122,11 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
     const exportFinishedRecording = yield* SharedEffect.make(
       Effect.flatMap(finishTimeline, (timeline) =>
         Effect.tryPromise({
-          try: (signal) => finalizeRecording(timeline, recording, { signal, pointerOverlay: options.pointerOverlay }),
+          try: async (signal) => {
+            const result = await finalizeRecording(timeline, recording, { signal, pointerOverlay: options.pointerOverlay })
+            durationMs = result.durationMs
+            return result
+          },
           catch: (cause) => error("recording.export", cause),
         }),
       ),
@@ -158,6 +164,9 @@ export const make = Effect.fn("OpenCodeTui.make")(function* (
           _recording: {
             path: recording.video,
             timeline: recording.timeline,
+            get durationMs() {
+              return durationMs
+            },
             finish: () => managedRecording.exportRecording,
           },
         }),

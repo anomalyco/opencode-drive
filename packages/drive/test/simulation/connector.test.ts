@@ -59,6 +59,36 @@ describe("SimulationConnector", () => {
     }).pipe(Effect.provide(SimulationConnector.layer)),
   )
 
+  it.effect("does not report shared ui.recording.finish on legacy image connections", () =>
+    Effect.sync(() => {
+      const legacy = {
+        _tag: "Legacy",
+        endpoint: "ws://127.0.0.1:41001",
+        role: "ui",
+        profile: "opencode-simulation-jsonrpc-v0",
+        reason: "method not found",
+      } as const
+      expect(
+        SimulationConnector.supportsUiCapability(
+          { compatibility: legacy, surface: "image" },
+          "ui.recording.finish",
+        ),
+      ).toBe(false)
+      expect(
+        SimulationConnector.supportsUiCapability(
+          { compatibility: legacy, surface: "image" },
+          "ui.captureImage",
+        ),
+      ).toBe(false)
+      expect(
+        SimulationConnector.supportsUiCapability(
+          { compatibility: legacy, surface: "terminal" },
+          "ui.recording.finish",
+        ),
+      ).toBe(true)
+    }),
+  )
+
   it.live("attaches after installing a validated backend request stream", () =>
     Effect.gen(function* () {
       const exchange = {

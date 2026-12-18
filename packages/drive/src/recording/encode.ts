@@ -76,6 +76,8 @@ export async function encodeFrames(
         "0",
         "-pix_fmt",
         "yuv420p",
+        "-g",
+        String(Math.max(1, Math.round(fps / 2))),
         "-movflags",
         "+faststart",
         "-fps_mode",

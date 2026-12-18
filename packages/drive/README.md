@@ -13,9 +13,10 @@ raw `act({ host, op, args })` action.
 
 ## Requirements
 
-OpenCode Drive requires [Bun](https://bun.sh/) 1.3.14 or newer. MP4 recording
-export also requires `ffmpeg` on `PATH`. Repository development, CI, and
-releases use Bun 1.4.2.
+OpenCode Drive requires [Bun](https://bun.sh/) 1.3.14 or newer. MP4
+recording export (`--export video` and `--export replay`, for both TUI and Rune
+native GUI recordings) also requires `ffmpeg` on `PATH`. Repository
+development, CI, and releases use Bun 1.4.2.
 
 Effect programs must use `effect@4.0.1`, Drive's exact peer dependency. The
 exact `@opencode/client` version is pinned in [`package.json`](package.json),
@@ -92,10 +93,13 @@ recording: <absolute path to .mp4>
 replay: <absolute path to .replay.zip>
 ```
 
-There is one `recording:` line per encoded MP4 and one `replay:` line per
-written replay zip, even when settlement or startup fails after the file was
-written. The same paths are on `RunReport.replay` and
-`RunReport.recordings`. All other output goes to stderr: Effect logs, script
+There is one `recording:` line per standalone MP4 (`--export video`) and one
+`replay:` line per written replay zip, even when settlement or startup fails
+after the file was written. `--export replay` alone implies video for the
+archive but prints only its `replay:` line and removes the temporary MP4 after
+bundling; `--export replay,video` prints both and keeps the standalone MP4s.
+The same paths are on `RunReport.replay` and `RunReport.recordings`
+(`recordings` is empty when only `replay` was requested). All other output goes to stderr: Effect logs, script
 `console.log` output, and child processes. Programmatic
 `OpenCodeDriver.make`/`useReport` never print export lines. There is no
 environment variable for exports. `SIGINT` and `SIGTERM` interrupt the run,
@@ -234,7 +238,7 @@ export default OpenCodeDriver.useReport(
 
 - `artifacts`: branded absolute path to the isolated artifact root.
 - `retained`: whether `keepArtifacts: true` kept the artifact directory.
-- `recordings`: absolute paths of every exported TUI video (empty unless `video` is exported), including ones from hosts stopped mid-run.
+- `recordings`: absolute paths of every standalone exported TUI/GUI video (empty unless `video` is exported; `--export replay` alone bundles videos in the archive and leaves this empty), including ones from hosts stopped mid-run.
 - `compatibility`: negotiated or legacy `EndpointCompatibility` records for the server and every frontend host.
 - `replay`: absolute path to the `replay-<runId>.replay.zip` archive when replay was exported with the default recorder; absent without `replay` export or with a custom `recorder`.
 
@@ -320,7 +324,7 @@ Queries read state and are not recorded as actions:
 - `matches(text)` reports whether text is currently visible.
 - `capture()` returns the raw terminal frame as data.
 - `screenshot(name?)` captures the current frame, renders it to a PNG, and returns its absolute path.
-- `recording` is always available and exposes only `mark(label)`. Without `--export video`, `mark` is a no-op. Scripts get no `path`, `timeline`, or `finish()`; export happens at settlement.
+- `recording` is always available and exposes only `mark(label)`. Without `--export video` or `--export replay`, `mark` is a no-op (replay implies video). Scripts get no `path`, `timeline`, or `finish()`; export happens at settlement.
 
 Successful `waitFor`, `getElement`, `getNode`, and `screenshot` queries mark
 the latest eligible step's replay observation as settled (or refresh `boot`
@@ -348,9 +352,13 @@ are the same minus `capture`, plus `captureImage()` returning Rune's PNG frame.
 `screenshot(name?)` saves that image. Coordinates and sizes (mouse, click
 positions, element bounds, resize) are logical points. On macOS the Cmd key is
 `super`; elsewhere Rune maps `ctrl` to the shortcut modifier. Rune renders with
-Mesa lavapipe on Linux when `VK_ICD_FILENAMES` is unset, needs no GPU or display,
-and does not support recording. This is the only desktop host; there is no
-Electron/Playwright desktop path.
+Mesa lavapipe on Linux when `VK_ICD_FILENAMES` is unset and needs no GPU or
+display. When video is exported, `gui()` asks Rune to record natively through
+the launch manifest (`recording: { video, fps: 30 }`) and finishes through
+`ui.recording.finish`; if an older Rune build does not advertise that optional
+capability it still boots and replay falls back to screenshot observations for
+that host. This is the only desktop host; there is no Electron/Playwright
+desktop path.
 
 ```ts
 import { Effect } from "effect"
@@ -878,15 +886,26 @@ them with `"OpenCode Drive"` by default or a `title(handler)` you register
 before the request arrives. Titles are recorded as replay events on the LLM
 host.
 
-## Recording TUI hosts
+## Recording TUI and GUI hosts
 
 Videos are selected on the CLI: `opencode-drive run ./drive.ts --export video`
-(or `--export replay,video`) records every `tui()` host that can record and
-exports one MP4 per host when settlement finishes each timeline. The file is
-`<media>/recording-<hostId>.mp4`; if the same host is recorded again (for
-example after an `env` stop and start), the next file is
-`recording-<hostId>-2.mp4`. `run` prints `recording: <absolute path>` on
-stdout for each exported video.
+(or `--export replay` / `--export replay,video`) records every `tui()` and
+`gui()` host that can record and exports one MP4 per host when settlement
+finishes each recording. The file is `<media>/recording-<hostId>.mp4`; if the
+same host is recorded again (for example after an `env` stop and start), the
+next file is `recording-<hostId>-2.mp4`. `run` prints
+`recording: <absolute path>` on stdout for each standalone video.
+
+- `tui()` hosts record the terminal timeline and export H.264 MP4 with
+  `-movflags +faststart` and half-second keyframes.
+- `gui()` hosts use Rune's native video recording: when video is needed the
+  Rune launch manifest includes `recording: { video, fps: 30 }` and Drive offers
+  `ui.recording.finish` as an optional capability. When Rune negotiates it,
+  `ui.recording.finish` returns `{ path }` with Rune's already-encoded MP4 and
+  the recording is wired into `ctx.addRecording`/`settleRecordings` like TUI
+  recordings. If an older Rune build does not advertise `ui.recording.finish`,
+  it still connects and boots; `--export replay` falls back to
+  `shots/*.png` observations for that host.
 
 ```ts
 import { Effect } from "effect"
@@ -937,14 +956,14 @@ export default OpenCodeDriver.use(
   waits.
 - `recording.mark(label)` labels the current instant; marks become burned-in
   footer labels in the exported video (`""` clears). Settlement exports the
-  video; only `mark` is available to scripts. Without video, `mark` is a
-  no-op. `RunReport.recordings` includes recordings of hosts stopped mid-run.
+  video; only `mark` is available to scripts. Without video (`--export video`
+  or `--export replay`), `mark` is a no-op. `RunReport.recordings` includes
+  recordings of hosts stopped mid-run.
 - `exportRecording(timeline, output, options)` from
   `opencode-drive/recording` accepts `annotations` (labelled raw-timeline
   instants), `clips` (`{ fromMs, toMs, speed?, holdMs?, label? }` segments
   concatenated in order), `footer` (`false` suppresses it; `{ brand }`
   overrides branding), and the same `pointerOverlay` option.
-- `gui()` hosts do not record; use `screenshot()` for their image surface.
 - Captures use the bundled Commit Mono v1.143 faces at 16px with Noto symbol
   fallbacks in a fixed 10×20 cell grid. Set `OPENCODE_DRIVE_FONT` to a
   comma-separated list of font files (for example regular, bold, italic, and
@@ -958,21 +977,27 @@ the default replay recorder. A replay is one self-contained zip archive:
 `<media>/replay-<runId>.replay.zip`, where `<runId>` is the run artifact
 directory name (and the replay `id`). Read its absolute path from
 `RunReport.replay`; `run` prints `replay: <absolute path>` on stdout.
+`--export replay` implies video: every surface host records an MP4 and the
+archive bundles it under `videos/<hostId>.mp4`; when `video` was not also
+requested, the temporary MP4 (and terminal timeline) are removed after
+bundling and no `recording:` line is printed.
 
 ```text
 <media>/replay-<runId>.replay.zip
   replay.json                   # replay-v1 document (DEFLATE)
   frames/<sha256>.json          # terminal frames: opencode-terminal-frame-v1 (DEFLATE)
-  shots/<sha256>.<ext>          # PNG screenshots, content-addressed and shared (STORE)
+  videos/<hostId>.mp4           # bundled host videos, H.264 MP4 (STORE)
+  shots/<sha256>.<ext>          # PNGs for non-video hosts only (STORE)
 ```
 
 A zip has a central directory, so a viewer can read `replay.json` and
-individual screenshots without extracting everything; it works in browsers,
-and PNGs are already compressed. Drive stores PNGs (and other binary entries)
-uncompressed with zip method STORE and DEFLATE-compresses JSON
-(`replay.json`, `frames/*.json`). Paths inside the archive are exactly the
-replay-v1 paths above (`replay.json` at the root, `shots/…`, `frames/…`), so
-`replay-v1` is unchanged apart from the container. The archive is written
+individual screenshots/videos without extracting everything; it works in
+browsers, and binary entries are already compressed. Drive stores all
+non-JSON entries (PNGs and MP4s) uncompressed with zip method STORE and
+DEFLATE-compresses JSON (`replay.json`, `frames/*.json`). Paths inside the
+archive are `replay.json` at the root, `frames/…`, `videos/…`, and
+`shots/…` only for non-video hosts; the change is additive, so
+`replay-v1` stays `format: "replay-v1"`. The archive is written
 atomically (temporary file + rename) at settlement, including when the run
 fails after recording started; the loose staging folder is removed afterwards.
 The `opencode-drive/replay` export is browser-safe: it publishes the
@@ -982,10 +1007,11 @@ in-memory `.replay.zip` `Uint8Array` bytes (via fflate). Import
 `opencode-drive/replay/node` for Node-only pieces: reading a `.replay.zip`
 path (`readReplay(pathOrBytes)`/`readReplaySync`), `ReplayStore`,
 `ReplayRecorder`, and PNG rendering. Reading uses the zip central directory:
-only `replay.json` is inflated eagerly, stored screenshots are zero-copy views,
+only `replay.json` is inflated eagerly, stored screenshots and videos are zero-copy views,
 and frames are inflated on demand; `readFrame(path)` reads only `frames/`
 entries and validates them against the exported `TerminalFrame`
-(`opencode-terminal-frame-v1`) schema. `Source.tool` is an open string so
+(`opencode-terminal-frame-v1`) schema, and `readVideo(path)` reads only
+`videos/` entries (zero-copy for STORED MP4s). `Source.tool` is an open string so
 other producers can write replay-v1. The archive writer streams entries into
 the zip one staged asset at a time and namespaces its staging directory per
 store. `decodeReplay` remains the schema decoder for a parsed `replay.json`
@@ -1015,39 +1041,51 @@ with a surface looked like afterwards.
   ],
   "boot": {
     "observe": {
-      "alice": { "frame": "frames/0c.json", "screenHash": "sha256:11…", "settled": true }
+      "alice": {
+        "frame": "frames/0c.json",
+        "screenHash": "sha256:11…",
+        "videoAtMs": 12.5,
+        "settled": true
+      }
     }
   },
   "steps": [
     {
       "action": { "host": "env", "op": "start", "args": { "host": "bob" } },
       "observe": {
-        "alice": { "frame": "frames/1d.json", "screenHash": "sha256:22…", "settled": false },
-        "bob": { "frame": "frames/1e.json", "screenHash": "sha256:33…", "settled": false }
+        "alice": { "frame": "frames/1d.json", "screenHash": "sha256:22…", "videoAtMs": 240, "settled": false },
+        "bob": { "frame": "frames/1e.json", "screenHash": "sha256:33…", "videoAtMs": 310, "settled": false }
       },
       "tStartNs": "120000000",
       "tEndNs": "180000000"
     }
+  ],
+  "videos": [
+    { "host": "alice", "path": "videos/alice.mp4", "mime": "video/mp4", "tStartNs": "10000000", "durationMs": 2500 }
   ],
   "outcome": { "status": "pass" }
 }
 ```
 
 - **Boot observations**: auto surface hosts are observed before the first step
-  with `settled: true`. Terminal hosts record `frame`, `screenHash`, and a
-  rendered `screenshot` PNG at boot; image hosts record `screenshot` and
-  `screenHash` (and `snapshot` when available).
+  with `settled: true`. Video-backed hosts record `videoAtMs` (milliseconds
+  offset from that host's video start, clamped to >= 0) and skip `screenshot`;
+  terminal hosts keep `frame` and `screenHash`; non-video hosts record
+  `screenshot` and `screenHash` (plus `snapshot` when available).
 - **Steps**: each foreground act becomes a step; numeric `focus`/`click`
   targets keep the numeric index plus a `resolved` element identity
   (`{ id, role?, label? }`). After the act, the recorder observes every live
   surface host with `settled: false`, writing frames but no PNG yet. A successful `waitFor`, `getElement`, `getNode`, or
   `screenshot` refreshes the latest eligible step's observations with
-  `settled: true`, records the wait descriptions in `meta.waits`, and for
-  terminal hosts renders that step's final PNG (the `screenshot` field) when
-  the next step starts or at finalize. Before the first act, a successful wait
-  refreshes the boot observation and records `boot.meta.waits`. Frames written
-  for every observation are content-addressed, so identical frames are stored
-  once.
+  `settled: true` (including a fresh `videoAtMs`), records the wait
+  descriptions in `meta.waits`, and for terminal non-video hosts renders that
+  step's final PNG (the `screenshot` field) when the next step starts or at
+  finalize. Video-backed hosts omit per-step `shots/*.png`; their video is
+  bundled under `videos/<hostId>.mp4` and listed in the replay `videos` array
+  (`{ host?, path, mime?, tStartNs?, durationMs?, meta? }`). Before the first
+  act, a successful wait refreshes the boot observation and records
+  `boot.meta.waits`. Frames written for every observation are
+  content-addressed, so identical frames are stored once.
 - **LLM answers** are background steps: reserved as
   `{ host: "llm", op: "respond", args: { call: "llm#1" } }` when the answer
   starts, then completed with the actual `outputs`, `meta.status`
@@ -1074,7 +1112,8 @@ with a surface looked like afterwards.
   `RunReport.replay`; read it with `readReplay`/`readReplaySync` from
   `opencode-drive/replay/node` (path or bytes) or pass bytes to the
   browser-safe `opencode-drive/replay`, returning the decoded `replay` plus
-  lazy `shots/` and `frames/` access (frames validated as `TerminalFrame`).
+  lazy `shots/`, `frames/`, and `videos/` access (frames validated as
+  `TerminalFrame`, videos only from `videos/`).
   `opencode-drive/replay` exports the replay schemas/types,
   `decodeReplay`/`encodeReplay`, `encodeReplayArchive`, `screenHash`, and
   `maskScreenText`; `opencode-drive/replay/node` adds path reading,

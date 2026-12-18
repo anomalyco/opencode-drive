@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import * as Effect from "effect/Effect"
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import type { Terminal } from "../../src/client/protocol.js"
@@ -315,6 +315,111 @@ describe("ReplayStore", () => {
       expect(() => archive.read(framePath)).toThrow()
       expect(() => archive.readFrame("replay.json")).not.toThrow()
       expect(archive.readFrame("replay.json")).toBeUndefined()
+    }),
+  )
+
+  it.effect("bundles finished MP4 videos STORED under videos/ with metadata and readVideo", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      const store = yield* ReplayStore.make(dir, { id: "run-video", source, hosts })
+      const framePath = yield* store.writeFrame(frame("hello"))
+      const mp4 = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 109, 112, 52, 50])
+      const first = join(dir, "recording-tui.mp4")
+      const second = join(dir, "recording-desktop.mp4")
+      yield* Effect.promise(() => writeFile(first, mp4))
+      yield* Effect.promise(() => writeFile(second, new Uint8Array([9, 8, 7, 6])))
+      yield* store.setBoot({
+        observe: { tui: { frame: framePath, videoAtMs: 12.5, settled: true } },
+      })
+      yield* store.appendStep(
+        step("one", { tui: { frame: framePath, videoAtMs: 42, settled: true } }),
+      )
+      const path = yield* store.finalize({
+        videos: [
+          {
+            file: first,
+            host: "tui",
+            mime: "video/mp4",
+            tStartNs: "1000000",
+            durationMs: 1250,
+            meta: { source: "tui" },
+          },
+          { file: second, host: "desktop", mime: "video/mp4", durationMs: 400 },
+        ],
+      })
+      const archive = yield* readReplay(path)
+      expect(archive.files).toEqual([
+        framePath,
+        "replay.json",
+        "videos/desktop.mp4",
+        "videos/tui.mp4",
+      ])
+      expect(archive.replay.videos).toEqual([
+        {
+          host: "tui",
+          path: "videos/tui.mp4",
+          mime: "video/mp4",
+          tStartNs: "1000000",
+          durationMs: 1250,
+          meta: { source: "tui" },
+        },
+        {
+          host: "desktop",
+          path: "videos/desktop.mp4",
+          mime: "video/mp4",
+          durationMs: 400,
+        },
+      ])
+      expect(archive.replay.boot.observe.tui?.videoAtMs).toBe(12.5)
+      expect(archive.replay.steps[0]?.observe.tui?.videoAtMs).toBe(42)
+      expect(archive.readVideo("videos/tui.mp4")).toEqual(mp4)
+      expect(archive.readVideo("videos/desktop.mp4")).toEqual(new Uint8Array([9, 8, 7, 6]))
+      expect(archive.readVideo("shots/x.png")).toBeUndefined()
+      const zip = yield* Effect.promise(() => readFile(path))
+      const methods = zipMethods(new Uint8Array(zip))
+      expect(methods["videos/tui.mp4"]).toBe(0)
+      expect(methods["replay.json"]).toBe(8)
+      // STORED MP4s are zero-copy views into the archive bytes.
+      const bytes = new Uint8Array(zip)
+      const inMemory = yield* readReplay(bytes)
+      expect(inMemory.readVideo("videos/tui.mp4")!.buffer).toBe(bytes.buffer)
+    }),
+  )
+
+  it.effect("streams >64 KiB videos in chunks and rejects duplicate explicit video paths", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      const store = yield* ReplayStore.make(dir, { id: "run-chunked", source, hosts })
+      const bytes = new Uint8Array(64 * 1024 * 3 + 17)
+      for (let index = 0; index < bytes.length; index += 1)
+        bytes[index] = (index * 31 + 7) % 256
+      const first = join(dir, "recording-large.mp4")
+      const second = join(dir, "recording-second.mp4")
+      yield* Effect.promise(() => writeFile(first, bytes))
+      yield* Effect.promise(() => writeFile(second, new Uint8Array([1, 2, 3, 4])))
+      const path = yield* store.finalize({
+        videos: [{ file: first, host: "alice", path: "videos/alice.mp4", mime: "video/mp4" }],
+      })
+      const archive = yield* readReplay(path)
+      expect(archive.files).toContain("videos/alice.mp4")
+      expect(archive.readVideo("videos/alice.mp4")).toEqual(bytes)
+      expect(zipMethods(new Uint8Array(yield* Effect.promise(() => readFile(path))))["videos/alice.mp4"]).toBe(0)
+
+      const duplicate = yield* Effect.exit(
+        store.finalize({
+          videos: [
+            { file: first, host: "alice", path: "videos/same.mp4" },
+            { file: second, host: "bob", path: "videos/same.mp4" },
+          ],
+        }),
+      )
+      expect(duplicate._tag).toBe("Failure")
+      const emptySegment = yield* Effect.exit(
+        store.finalize({
+          videos: [{ file: first, host: "alice", path: "videos/a//b.mp4" }],
+        }),
+      )
+      expect(emptySegment._tag).toBe("Failure")
     }),
   )
 

@@ -240,6 +240,43 @@ describe("replay-v1 schema", () => {
     }),
   )
 
+  it.effect("accepts optional videos and observation videoAtMs additively", () =>
+    Effect.gen(function* () {
+      const replay: Replay = {
+        ...exampleOne,
+        boot: {
+          observe: {
+            tui: {
+              screenshot: "shots/a1.png",
+              frame: "frames/0c.json",
+              screenHash: "sha256:11",
+              videoAtMs: 125.5,
+              settled: true,
+            },
+          },
+        },
+        videos: [
+          {
+            host: "tui",
+            path: "videos/tui.mp4",
+            mime: "video/mp4",
+            tStartNs: "1000000",
+            durationMs: 2500.5,
+            meta: { renderer: "ts" },
+          },
+        ],
+      }
+      const decoded = yield* decodeReplay(replay)
+      expect(decoded.videos).toEqual(replay.videos)
+      expect(decoded.boot.observe.tui?.videoAtMs).toBe(125.5)
+      expect(yield* encodeReplay(decoded)).toEqual(replay)
+      // Old producers without videos/videoAtMs still decode unchanged.
+      const old = yield* decodeReplay(exampleOne)
+      expect(old.videos).toBeUndefined()
+      expect(old.boot.observe.tui?.videoAtMs).toBeUndefined()
+    }),
+  )
+
   it.effect("decodes opencode-terminal-frame-v1 terminal frames", () =>
     Effect.gen(function* () {
       const frame = {

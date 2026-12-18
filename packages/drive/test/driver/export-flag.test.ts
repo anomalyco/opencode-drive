@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { OpenCodeDriver, tui } from "../../src/index.js"
 import type { ExportKind } from "../../src/index.js"
+import { runMediaDirectory } from "../../src/instance/media.js"
 import { readReplay } from "../../src/replay/node.js"
 
 const fakeOpenCode = [
@@ -101,7 +102,25 @@ describe("run exports", () => {
       ])
       expect(archive.files).toContain("replay.json")
       expect(archive.files.some((entry) => entry.startsWith("frames/"))).toBe(true)
-      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
+      // --export replay implies video: bundled under videos/<host>.mp4, no shots/.
+      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(false)
+      expect(archive.files).toContain("videos/alice.mp4")
+      expect(archive.replay.videos).toEqual([
+        expect.objectContaining({
+          host: "alice",
+          path: "videos/alice.mp4",
+          mime: "video/mp4",
+        }),
+      ])
+      expect(archive.readVideo("videos/alice.mp4")?.byteLength).toBeGreaterThan(0)
+      expect(typeof archive.replay.boot.observe.alice?.videoAtMs).toBe("number")
+      expect(
+        typeof archive.replay.steps[0]?.observe.alice?.videoAtMs,
+      ).toBe("number")
+      expect(typeof archive.replay.videos?.[0]?.durationMs).toBe("number")
+      // The temporary MP4 and timeline are removed when only replay was requested.
+      expect(yield* exists(join(media, "recording-alice.mp4"))).toBe(false)
+      expect(yield* exists(join(media, "recording-alice.jsonl"))).toBe(false)
       expect(yield* exists(join(media, "replay"))).toBe(false)
     }),
   )
@@ -142,7 +161,135 @@ describe("run exports", () => {
       expect(yield* exists(value.report.recordings[0]!)).toBe(true)
       const archive = yield* readReplay(value.report.replay!)
       expect(archive.replay.outcome).toEqual({ status: "pass" })
+      expect(archive.files).toContain("videos/alice.mp4")
+      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(false)
+      expect(archive.replay.videos).toEqual([
+        expect.objectContaining({
+          host: "alice",
+          path: "videos/alice.mp4",
+          mime: "video/mp4",
+        }),
+      ])
+      expect(typeof archive.replay.boot.observe.alice?.videoAtMs).toBe("number")
+      expect(
+        typeof archive.replay.steps[0]?.observe.alice?.videoAtMs,
+      ).toBe("number")
+      expect(archive.readVideo("videos/alice.mp4")?.byteLength).toBeGreaterThan(0)
+    }),
+  )
+
+  it.live("cleans TUI sidecars when --export replay alone succeeds", () =>
+    Effect.gen(function* () {
+      const result = yield* OpenCodeDriver.useReport(
+        {
+          keepArtifacts: true,
+          hosts: { alice: tui({ keypressOverlay: true }) },
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            yield* ctx.hosts.alice.waitFor((state) =>
+              Effect.succeed(state.focused.editor),
+            )
+            const media = runMediaDirectory(ctx.artifacts)
+            yield* ctx.hosts.alice.recording.mark("marked")
+            yield* ctx.hosts.alice.press("x")
+            yield* Effect.promise(() =>
+              Bun.write(
+                join(media, "recording-alice.pointers.jsonl"),
+                '{"action":"move","atMs":1,"x":0,"y":0}\n',
+              ),
+            )
+            return ctx.artifacts
+          }),
+        { export: ["replay"] },
+      )
+      const media = yield* Effect.promise(() => mediaDirectory(result.value))
+      yield* Effect.addFinalizer(() => cleanup(result.value, media))
+      const { entries } = yield* Effect.promise(() =>
+        artifactsAndMedia(result.value),
+      )
+      expect(entries).toEqual([`replay-${basename(result.value)}.replay.zip`])
+    }),
+  )
+
+  it.live("cleans temporary recordings and sidecars when make exits before settle", () =>
+    Effect.gen(function* () {
+      let artifacts = ""
+      let media = ""
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const driver = yield* OpenCodeDriver.make({
+            keepArtifacts: true,
+            hosts: { alice: tui({ keypressOverlay: true }) },
+            opencode: { command: fakeOpenCode },
+            export: ["replay"],
+          })
+          artifacts = driver.artifacts
+          media = runMediaDirectory(artifacts)
+          yield* driver.hosts.alice.waitFor((state) =>
+            Effect.succeed(state.focused.editor),
+          )
+          yield* driver.hosts.alice.recording.mark("abandoned")
+          yield* driver.hosts.alice.press("x")
+          yield* Effect.promise(() =>
+            Bun.write(join(media, "recording-alice.pointers.jsonl"), "{}\n"),
+          )
+        }),
+      )
+      yield* Effect.addFinalizer(() => cleanup(artifacts, media))
+      const { entries } = yield* Effect.promise(() =>
+        artifactsAndMedia(artifacts),
+      )
+      const id = basename(artifacts)
+      expect(entries).toEqual([`replay-${id}.replay.zip`])
+      const archive = yield* readReplay(join(media, `replay-${id}.replay.zip`))
+      expect(archive.replay.outcome.status).toBe("fail")
+    }),
+  )
+
+  it.live("cleans temporary recordings and sidecars when replay video finalization fails", () =>
+    Effect.gen(function* () {
+      let artifacts = ""
+      const failure = yield* OpenCodeDriver.useReport(
+        {
+          keepArtifacts: true,
+          hosts: { alice: tui({ keypressOverlay: true }) },
+          opencode: { command: fakeOpenCode },
+        },
+        (ctx) =>
+          Effect.gen(function* () {
+            artifacts = ctx.artifacts
+            yield* ctx.hosts.alice.waitFor((state) =>
+              Effect.succeed(state.focused.editor),
+            )
+            const media = runMediaDirectory(ctx.artifacts)
+            yield* ctx.hosts.alice.recording.mark("will fail")
+            yield* ctx.hosts.alice.press("x")
+            yield* Effect.promise(() =>
+              rm(join(media, "recording-alice.jsonl"), { force: true }),
+            )
+            yield* Effect.promise(() =>
+              Bun.write(join(media, "recording-alice.pointers.jsonl"), "{}\n"),
+            )
+            return ctx.artifacts
+          }),
+        { export: ["replay"] },
+      ).pipe(Effect.flip)
+      expect(failure).toBeDefined()
+      const media = runMediaDirectory(artifacts)
+      yield* Effect.addFinalizer(() => cleanup(artifacts, media))
+      const { entries } = yield* Effect.promise(() =>
+        artifactsAndMedia(artifacts),
+      )
+      const id = basename(artifacts)
+      expect(entries).toEqual([`replay-${id}.replay.zip`])
+      const archive = yield* readReplay(join(media, `replay-${id}.replay.zip`))
+      expect(archive.replay.outcome.status).toBe("fail")
+      expect(archive.replay.boot.observe.alice?.videoAtMs).toBeUndefined()
+      expect(archive.replay.boot.observe.alice?.screenshot).toMatch(/^shots\//)
       expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
+      expect(archive.files.some((entry) => entry.startsWith("videos/"))).toBe(false)
     }),
   )
 

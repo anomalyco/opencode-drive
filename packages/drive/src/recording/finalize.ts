@@ -5,11 +5,17 @@ export interface RecordingPaths {
   readonly video: string
 }
 
+export interface FinalizedRecording {
+  readonly path: string
+  readonly durationMs: number
+  readonly trimmedStartMs: number
+}
+
 export async function finalizeRecording(
   timeline: string,
   expected: RecordingPaths,
   options?: ExportRecordingOptions,
-) {
+): Promise<FinalizedRecording> {
   if (timeline !== expected.timeline)
     throw new Error(`OpenCode returned an unexpected recording path: ${timeline}`)
   if (!(await Bun.file(timeline).exists()))
@@ -20,6 +26,10 @@ export async function finalizeRecording(
   // Marks recorded during the run become footer annotations automatically.
   const annotations = options?.annotations ?? (await loadAnnotations(timeline))
   const keypresses = options?.keypresses ?? (await loadKeypresses(timeline))
-  await exportRecording(timeline, expected.video, { ...options, annotations, keypresses })
-  return expected.video
+  const result = await exportRecording(timeline, expected.video, { ...options, annotations, keypresses })
+  return {
+    path: expected.video,
+    durationMs: result.durationMs,
+    trimmedStartMs: result.trimmedStartMs,
+  }
 }

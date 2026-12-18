@@ -24,14 +24,19 @@ opencode-drive script init <file.ts>
   flag: a comma-separated list of `replay`, `video`, or `replay,video`
   (any order, duplicates ignored), or `none` for nothing; unknown values fail
   with a clear error. No flag exports nothing: no replay archive and no MP4s.
-  There is no environment variable for exports. `run` prints exactly one
-  line per written export to stdout and nothing else on stdout:
-  `replay: <absolute path to .replay.zip>` and, per encoded MP4,
-  `recording: <absolute path to .mp4>`, even when settlement or startup
-  fails after the file was written. Effect logs, script output, child
-  processes, and errors go to stderr; programmatic `make`/`useReport` print
-  no export lines. The same archive and MP4 paths are on `RunReport.replay`
-  and `RunReport.recordings`. `SIGINT`/`SIGTERM` interrupt the program and run
+  There is no environment variable for exports. `--export replay` implies
+  video: it records every surface host (`tui()` and `gui()`), bundles each MP4
+  under `videos/<hostId>.mp4` in the replay zip, removes the temporary MP4
+  after bundling, and prints only `replay: <absolute path to .replay.zip>`.
+  `--export video` records every `tui()` and `gui()` host and prints one
+  `recording: <absolute path to .mp4>` per standalone video;
+  `--export replay,video` prints both and keeps the standalone MP4s. `run`
+  prints exactly one line per written output to stdout and nothing else on
+  stdout, even when settlement or startup fails after the file was written.
+  Effect logs, script output, child processes, and errors go to stderr;
+  programmatic `make`/`useReport` print no export lines. The same archive and
+  standalone MP4 paths are on `RunReport.replay` and
+  `RunReport.recordings` (`recordings` is empty for `--export replay` alone). `SIGINT`/`SIGTERM` interrupt the program and run
   Effect finalizers, stopping spawned OpenCode, TUI and Rune processes and
   removing temp directories. Unexpected server, TUI and Rune exit errors include
   the tail of that child's stderr log.
@@ -152,10 +157,11 @@ const RunReport = Schema.Struct({
 
 `AbsolutePath` is a branded string validated as a fully rooted POSIX or Windows
 path without NUL bytes. `decodeAbsolutePath` and `decodeRunReport` validate
-unknown values. `recordings` holds one MP4 per recorded TUI host (empty unless
-`video` is exported), including hosts stopped mid-run. `replay` is the
-absolute path to the `replay-<runId>.replay.zip` archive when replay was
-exported with the default recorder.
+unknown values. `recordings` holds one standalone MP4 per recorded TUI or GUI
+host (empty unless `video` is exported), including hosts stopped mid-run;
+`--export replay` alone keeps videos inside the archive and leaves this empty.
+`replay` is the absolute path to the `replay-<runId>.replay.zip` archive when
+replay was exported with the default recorder.
 
 ## Hosts
 
@@ -249,7 +255,7 @@ Queries:
 | `matches(text)` | `boolean` for current screen text. |
 | `capture()` | Raw terminal frame (`Terminal.CapturedFrame`). |
 | `screenshot(name?)` | Captures, renders a PNG into the media directory, returns its absolute path. |
-| `recording` | Always present: `{ mark(label) }`. Without `--export video`, `mark` is a no-op. Scripts get no `path`, `timeline`, or `finish()`. |
+| `recording` | Always present: `{ mark(label) }`. Without `--export video` or `--export replay`, `mark` is a no-op. Scripts get no `path`, `timeline`, or `finish()`. |
 
 Successful `waitFor`, `getElement`, `getNode`, and `screenshot` call the
 recorder's `settled` hook. The wait-start cutoff is captured when the query
@@ -286,8 +292,11 @@ use their `num` and geometry, and `SemanticNode` clicks require
 Queries are `TuiBaseQueries` without `capture`, plus
 `captureImage(): Effect<Image.CapturedFrame>`. `screenshot` writes Rune's PNG
 as is. Coordinates and sizes are logical points; on macOS Cmd is `super`, and
-elsewhere Rune maps `ctrl` to the shortcut modifier. `gui` hosts do not
-record. Rune connects with the server credential, gets per-host manifest/logs/
+elsewhere Rune maps `ctrl` to the shortcut modifier. When video is exported,
+`gui()` asks Rune to record natively through the launch manifest
+(`recording: { video, fps: 30 }`) and finishes through `ui.recording.finish`;
+older Rune builds without that optional capability still boot and fall back to
+screenshot observations in replay. Rune connects with the server credential, gets per-host manifest/logs/
 directories under `<artifacts>/hosts/<id>/`, skips onboarding, focuses the
 composer before the program starts, and reports endpoint compatibility in the
 run report. Unexpected Rune exit fails the run.
@@ -526,11 +535,31 @@ Legacy `tui.jsonc` is not written.
 ## Recording
 
 Videos are a CLI-only export choice: `opencode-drive run ./drive.ts --export video`
-(programmatically `export: ["video"]`) records every `tui()` host that can
-record and exports one MP4 per host as `<media>/recording-<hostId>.mp4`;
-when the same host records again (for example after an `env` stop and start),
-the suffix increments to `recording-<hostId>-2.mp4`, and so on. `gui()`/`Rune`
-hosts do not record.
+(programmatically `export: ["video"]`) records every `tui()` and `gui()`
+host that can record and exports one MP4 per host as
+`<media>/recording-<hostId>.mp4`; when the same host records again (for example
+after an `env` stop and start), the suffix increments to
+`recording-<hostId>-2.mp4`, and so on. `--export replay` implies video: hosts
+record too, their MP4s are bundled into the replay zip as
+`videos/<hostId>.mp4`, the temporary MP4 is removed when `video` was not also
+requested, and no `recording:` line is printed.
+
+- `tui()` hosts record the terminal timeline and export H.264 MP4 with
+  `-movflags +faststart` and half-second keyframes (`-g 30` at 60 fps,
+  `-g 15` at 30 fps).
+- `gui()` hosts use Rune's native video recording. When video is needed, the
+  Rune launch manifest written under `<artifacts>/hosts/<id>/drive/` includes
+  `recording: { video: <media>/recording-<hostId>.mp4, fps: 30 }`, and Drive
+  offers `ui.recording.finish` as an optional capability (required capabilities
+  stay limited to `ui.captureImage`, so older Rune builds still connect).
+  When Rune negotiates `ui.recording.finish`, its `ui.recording.finish` returns
+  `{ path }` with the already-encoded MP4, and the recording is wired into
+  `ctx.addRecording`/`settleRecordings` like TUI recordings, so both
+  `--export video` and `--export replay` work. If the connected Rune build does
+  not advertise `ui.recording.finish`, boot still succeeds and
+  `--export replay` falls back to `shots/*.png` screenshot observations for
+  that host instead of video.
+
 `tui()` stages how the video looks:
 
 ```ts
@@ -605,11 +634,18 @@ type Replay = {
   hosts: Host[] // { id, kind, process?, surface?, key?, meta? }
   boot: { observe: Record<HostId, Observation>; state?; events?; meta? }
   steps: Step[] // index is position; action: { host, op, args? } | { round: [Action, Action, ...] }
+  videos?: Video[] // bundled MP4s, e.g. videos/<hostId>.mp4
   outcome: { status: "pass" | "fail"; failure?; failedStep? }
 }
 type Observation = {
   screenshot?: string; frame?: string; more?: { series, screenshot }[]
-  screenHash?: string; stateHash?: string; snapshot?: Json; settled?: boolean
+  screenHash?: string; stateHash?: string; snapshot?: Json
+  videoAtMs?: number // seek offset into this host's video, clamped >= 0
+  settled?: boolean
+}
+type Video = {
+  host?: string; path: string; mime?: string
+  tStartNs?: string; durationMs?: number; meta?: Json
 }
 type Step = {
   action: Action | { round: Action[] }
@@ -623,7 +659,7 @@ type Event = { host: string; name: string; tNs?: string; data?: Json }
 
 Schema/type exports: `Json`, `Surface`, `Host`, `Source`, `Action`,
 `Round`, `StepAction`, `ObservationMore`, `Observation`, `Event`, `Boot`,
-`Step`, `Outcome`, `Replay`, and `TerminalFrame` (plus
+`Step`, `Video`, `Outcome`, `Replay`, and `TerminalFrame` (plus
 `TerminalColor`/`TerminalSpan`/`TerminalLine`/`TerminalImage`) for
 `opencode-terminal-frame-v1` documents under `frames/`. Decode/encode helpers:
 `decodeReplay`, `encodeReplay`, `decodeReplaySync`, `encodeReplaySync`,
@@ -645,11 +681,12 @@ To consume a replay, read the absolute path from `RunReport.replay` (or read
 the `.replay.zip` bytes) with `readReplay`/`readReplaySync` from
 `opencode-drive/replay/node`, or pass bytes to `opencode-drive/replay`; it
 returns `{ replay, files, path?, read(path), readText(path), readFrame(path),
-readShot(path) }`, where every observation's `frame`/`screenshot` path is
-relative to the archive root. Reading parses the zip central directory, so only
-`replay.json` is inflated eagerly, stored entries are zero-copy views, and
-frames inflate on demand; `readFrame` only accepts `frames/` entries and
-validates them as `TerminalFrame`. `decodeReplay` and `decodeReplaySync`
+readShot(path), readVideo(path) }`, where every observation's
+`frame`/`screenshot` path is relative to the archive root. Reading parses the
+zip central directory, so only `replay.json` is inflated eagerly, stored entries
+are zero-copy views, and frames inflate on demand; `readFrame` only accepts
+`frames/` entries and validates them as `TerminalFrame`, and `readVideo` only
+accepts `videos/` entries (zero-copy for STORED MP4s). `decodeReplay` and `decodeReplaySync`
 validate a parsed `replay.json` object. `Source.tool` is an open string.
 Drive sets `id` to the run artifact directory name and `source` to
 `{ tool: "drive", version }`, plus `script` (the resolved script path) when
@@ -670,10 +707,21 @@ Paths inside the zip are exactly the replay-v1 paths:
 
 ```text
 <media>/replay-<runId>.replay.zip
-  replay.json            # DEFLATE
+  replay.json            # DEFLATE (replay-v1, may include videos[])
   frames/<sha256>.json   # { format: "opencode-terminal-frame-v1", ...frame } (DEFLATE)
-  shots/<sha256>.<ext>   # rendered PNGs (STORE)
+  videos/<hostId>.mp4    # bundled host videos, H.264 MP4 (STORE)
+  shots/<sha256>.<ext>   # PNGs for non-video hosts only (STORE)
 ```
+
+`--export replay` implies video: every surface host records an MP4 bundled
+under `videos/<hostId>.mp4` (streamed into the zip with `ZipPassThrough`,
+STORE). When `video` was not also requested, the temporary MP4/timeline are
+removed after bundling and only the `replay:` line is printed. Video-backed
+hosts omit redundant per-step `shots/*.png`; the schema keeps `screenshot`
+optional for non-video hosts and external producers. The recording start time
+of each host is recorded on the recorder's monotonic ns clock (same as
+`tStartNs`), and every observation computes `videoAtMs` relative to that
+host's video start (clamped >= 0), refreshed on `settled()`.
 
 Producer behavior with the default recorder:
 
@@ -682,9 +730,11 @@ Producer behavior with the default recorder:
   `start` and unregister on `env` `stop`; every host id that appeared is listed
   in `hosts`. Each host record has `id`, `kind`, `surface?`, and host-specific
   `meta` (TUI viewport and overlay flags, GUI viewport/scale/theme, tool name).
-  Boot observations are recorded with `settled: true`; terminal hosts carry
-  `frame`, `screenHash`, and a rendered `screenshot` PNG, while image hosts
-  carry `screenshot`, `screenHash`, and `snapshot` when available.
+  Boot observations are recorded with `settled: true`. Video-backed hosts
+  carry `videoAtMs` and no `screenshot` (terminal hosts keep `frame` +
+  `screenHash`); non-video terminal hosts carry `frame`, `screenHash`, and a
+  rendered `screenshot` PNG, while non-video image hosts carry `screenshot`,
+  `screenHash`, and `snapshot` when available.
 - **Foreground steps**: one per `act`. The step slot records
   `{ host, op, args }` (omitting `args` when absent) and `tStartNs` before the
   act runs, so steps stay in start order even if the act triggers background
@@ -692,14 +742,15 @@ Producer behavior with the default recorder:
   alongside the numeric index; after the act it records monotonic nanosecond
   `tEndNs` since run start, `failures` if the act fails, and `events` emitted
   during the act. Then it observes every live surface host with
-  `settled: false`, writes terminal frames to `frames/`, and defers PNG
-  rendering until the step's final observation is known.
+  `settled: false`, writes terminal frames to `frames/`, adds `videoAtMs` for
+  video-backed hosts, and defers PNG rendering until the step's final
+  observation is known (video-backed hosts never render `shots/*.png`).
 - **Settling**: a query captures its wait-start cutoff when the wait begins.
   `settled(description)` re-observes all live surface hosts, merges the fresh
   observations over the selected step's previous ones (fresh ones carry
-  `settled: true` when capture succeeds), appends the description to
-  `meta.waits`, and renders the pending final PNG when the next step starts or
-  at finalize. A wait's eligible scope is the latest foreground step started
+  `settled: true` when capture succeeds and refresh `videoAtMs`), appends the
+  description to `meta.waits`, and renders the pending final PNG (non-video
+  hosts) when the next step starts or at finalize. A wait's eligible scope is the latest foreground step started
   before the cutoff plus any background steps started since it, or background
   steps alone when no foreground step precedes the cutoff. It selects the newest
   unsettled completed step, then the newest unsettled in-flight step, then the
@@ -749,6 +800,10 @@ Producer behavior with the default recorder:
 Write a replay with `--export replay` (or `--export replay,video`, or
 programmatically `export: ["replay"]`); without it, or when supplying a custom
 `recorder`, `RunReport.replay` is unset and no replay archive is written.
+`--export replay` alone records video for the archive, removes the temporary
+MP4 after bundling, leaves `RunReport.recordings` empty, and prints only the
+`replay:` line; `--export replay,video` also keeps the standalone MP4s and
+prints `recording:` lines.
 
 ## Errors
 

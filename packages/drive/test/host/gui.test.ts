@@ -1,9 +1,11 @@
 import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { OpenCodeDriver, gui } from "../../src/index.js"
+import { runMediaDirectory } from "../../src/instance/media.js"
+import { readReplay } from "../../src/replay/node.js"
 import type { Observation, StepRecorder } from "../../src/index.js"
 import type { GuiInstance } from "../../src/host/gui.js"
 import type { Frontend } from "../../src/client/protocol.js"
@@ -47,6 +49,11 @@ const readLaunch = (artifacts: string, id: string) =>
       readonly runeDirsRoot: string
       readonly opencodeDrive?: string
       readonly mark?: string
+      readonly recording?: { readonly video: string; readonly fps: number }
+      readonly handshake?: {
+        readonly requiredCapabilities?: ReadonlyArray<string>
+        readonly optionalCapabilities?: ReadonlyArray<string>
+      }
     }
   )
 
@@ -168,6 +175,7 @@ describe("gui host", () => {
                   Bun.file(join(manifestDir, manifestName!)).json(),
                 )
                 expect(manifest.display).toEqual({ scale: 1, theme: "light" })
+                expect(manifest.recording).toBeUndefined()
                 expect(registered?.observe).toBeDefined()
                 const observation = yield* registered!.observe!
                 expect(observation.kind).toBe("image")
@@ -689,6 +697,184 @@ describe("gui host", () => {
             reason: "start-failed",
           })
           expect(failure.message).toContain("gui() requires binary or checkout")
+        }),
+      ),
+    30_000,
+  )
+
+  it.live(
+    "records Rune native gui video with --export replay and --export video",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const root = yield* temporary
+          const binary = yield* fakeRuneBinary(root, "opencode-desktop")
+          const runGui = (
+            exports: ReadonlyArray<"replay" | "video">,
+            env: Record<string, string> = {
+              FAKE_RUNE_MARK: "record",
+              FAKE_RUNE_RECORDING_DURATION_MS: "250",
+            },
+          ) =>
+            OpenCodeDriver.useReport(
+              {
+                keepArtifacts: true,
+                hosts: {
+                  desktop: gui({
+                    binary,
+                    env,
+                    scale: 1,
+                  }),
+                },
+                opencode: { command: fakeOpenCode },
+              },
+              (ctx) =>
+                Effect.gen(function* () {
+                  yield* ctx.hosts.desktop.waitFor("Fake Rune")
+                  yield* ctx.hosts.desktop.submit("hello")
+                  yield* ctx.hosts.desktop.waitFor("hello")
+                  return ctx.artifacts
+                }),
+              { export: exports },
+            )
+          const cleanup = (artifacts: string) =>
+            Effect.promise(async () => {
+              const media = runMediaDirectory(artifacts)
+              await rm(artifacts, { recursive: true, force: true })
+              await rm(dirname(media), { recursive: true, force: true })
+            }).pipe(Effect.ignore)
+
+          const replayed = yield* runGui(["replay"])
+          yield* Effect.addFinalizer(() => cleanup(replayed.value))
+          const replayMedia = runMediaDirectory(replayed.value)
+          expect(replayed.report.replay).toBe(
+            join(replayMedia, `replay-${basename(replayed.value)}.replay.zip`),
+          )
+          expect(replayed.report.recordings).toEqual([])
+          const launch = yield* readLaunch(replayed.value, "desktop")
+          expect(launch.recording).toEqual({
+            video: join(replayMedia, "recording-desktop.mp4"),
+            fps: 30,
+          })
+          expect(launch.handshake?.requiredCapabilities).not.toContain("ui.recording.finish")
+          expect(launch.handshake?.optionalCapabilities).toContain("ui.captureImage")
+          expect(launch.handshake?.optionalCapabilities).toContain("ui.recording.finish")
+          const archive = yield* readReplay(replayed.report.replay!)
+          expect(archive.files).toContain("videos/desktop.mp4")
+          expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(false)
+          expect(archive.replay.videos).toEqual([
+            expect.objectContaining({
+              host: "desktop",
+              path: "videos/desktop.mp4",
+              mime: "video/mp4",
+              durationMs: 250,
+            }),
+          ])
+          expect(typeof archive.replay.boot.observe.desktop?.videoAtMs).toBe("number")
+          expect(
+            typeof archive.replay.steps[0]?.observe.desktop?.videoAtMs,
+          ).toBe("number")
+          expect(archive.replay.boot.observe.desktop?.screenshot).toBeUndefined()
+          expect(archive.readVideo("videos/desktop.mp4")?.byteLength).toBeGreaterThan(0)
+          expect(
+            yield* Effect.promise(() =>
+              Bun.file(join(replayMedia, "recording-desktop.mp4")).exists(),
+            ),
+          ).toBe(false)
+
+          const videoOnly = yield* runGui(["video"])
+          yield* Effect.addFinalizer(() => cleanup(videoOnly.value))
+          const videoMedia = runMediaDirectory(videoOnly.value)
+          expect(videoOnly.report.replay).toBeUndefined()
+          expect(videoOnly.report.recordings).toEqual([
+            join(videoMedia, "recording-desktop.mp4"),
+          ])
+          const recording = videoOnly.report.recordings[0]!
+          expect(yield* Effect.promise(() => Bun.file(recording).bytes())).not.toHaveLength(0)
+          const ffprobe = Bun.which("ffprobe")
+          if (ffprobe !== null) {
+            const probed = Bun.spawnSync(
+              [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name,pix_fmt",
+                "-of",
+                "json",
+                recording,
+              ],
+              { stdout: "pipe", stderr: "pipe" },
+            )
+            expect(probed.exitCode, probed.stderr.toString()).toBe(0)
+            const info = JSON.parse(probed.stdout.toString()) as {
+              readonly streams: ReadonlyArray<{
+                readonly codec_name: string
+                readonly pix_fmt: string
+              }>
+            }
+            expect(info.streams[0]).toMatchObject({
+              codec_name: "h264",
+              pix_fmt: "yuv420p",
+            })
+          }
+        }),
+      ),
+    30_000,
+  )
+
+  it.live(
+    "falls back to screenshot observations when Rune does not advertise ui.recording.finish",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const root = yield* temporary
+          const binary = yield* fakeRuneBinary(root, "opencode-desktop")
+          const run = yield* OpenCodeDriver.useReport(
+            {
+              keepArtifacts: true,
+              hosts: {
+                desktop: gui({
+                  binary,
+                  env: {
+                    FAKE_RUNE_MARK: "fallback",
+                    FAKE_RUNE_NO_RECORDING: "1",
+                  },
+                  scale: 1,
+                }),
+              },
+              opencode: { command: fakeOpenCode },
+            },
+            (ctx) =>
+              Effect.gen(function* () {
+                yield* ctx.hosts.desktop.waitFor("Fake Rune")
+                yield* ctx.hosts.desktop.submit("hello")
+                yield* ctx.hosts.desktop.waitFor("hello")
+                return ctx.artifacts
+              }),
+            { export: ["replay"] },
+          )
+          yield* Effect.addFinalizer(() =>
+            Effect.promise(async () => {
+              const media = runMediaDirectory(run.value)
+              await rm(run.value, { recursive: true, force: true })
+              await rm(dirname(media), { recursive: true, force: true })
+            }).pipe(Effect.ignore),
+          )
+          expect(run.report.recordings).toEqual([])
+          expect(run.report.replay).toBeDefined()
+          const launch = yield* readLaunch(run.value, "desktop")
+          expect(launch.recording).toEqual({
+            video: join(runMediaDirectory(run.value), "recording-desktop.mp4"),
+            fps: 30,
+          })
+          const archive = yield* readReplay(run.report.replay!)
+          expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
+          expect(archive.replay.videos).toBeUndefined()
+          expect(archive.replay.boot.observe.desktop?.screenshot).toBeDefined()
+          expect(archive.replay.boot.observe.desktop?.videoAtMs).toBeUndefined()
         }),
       ),
     30_000,

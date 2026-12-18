@@ -202,8 +202,13 @@ export function gui(
       Effect.gen(function* () {
         const parentScope = yield* Scope.Scope
         const scope = yield* Scope.fork(parentScope)
+        // Replay implies video: a replay records every surface host so viewers
+        // can seek straight to the settled frame.
+        const recordVideo =
+          ctx.exports.includes("video") || ctx.exports.includes("replay")
         const launchOptions: OpenCodeRune.RuneOptions = {
           id: ctx.hostId,
+          recording: recordVideo,
           ...(options?.binary === undefined ? {} : { binary: options.binary }),
           ...(options?.checkout === undefined ? {} : { checkout: options.checkout }),
           ...(options?.viewport === undefined
@@ -231,6 +236,30 @@ export function gui(
           Effect.onError(() => Scope.close(scope, Exit.void)),
         )
         ctx.reportCompatibility?.(launched.compatibility)
+        // Native Rune recording is present only when recording was requested
+        // and the endpoint negotiated ui.recording.finish. Older Rune builds
+        // leave it undefined; replay then falls back to screenshot observations.
+        const recordingHandle = launched._recording
+        let tStartNs: string | undefined
+        if (recordingHandle !== undefined) {
+          if (ctx.markVideoStart !== undefined)
+            tStartNs = yield* ctx.markVideoStart().pipe(
+              Effect.mapError(
+                (cause) =>
+                  new HostError({
+                    host: ctx.hostId,
+                    reason: "start-failed",
+                    message: messageOf(cause),
+                  }),
+              ),
+            )
+          ctx.addRecording?.({
+            path: recordingHandle.path,
+            ...(tStartNs === undefined ? {} : { tStartNs }),
+            mime: "video/mp4",
+            finish: recordingHandle.finish,
+          })
+        }
         const stopping = yield* Ref.make(false)
         yield* launched.failure.pipe(
           Effect.catch((cause) =>
@@ -258,6 +287,14 @@ export function gui(
           beginStop: () => Ref.set(stopping, true),
           close: () =>
             Effect.gen(function* () {
+              // Finish Rune's native recording while the app is still alive;
+              // the handle caches the result for settlement's finish() call.
+              if (recordingHandle !== undefined)
+                yield* recordingHandle.finish().pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logError("Rune recording finalization failed", cause),
+                  ),
+                )
               yield* launched.stop
               yield* Scope.close(scope, Exit.void)
             }),

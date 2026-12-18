@@ -16,6 +16,9 @@ up front; every action goes through `act({ host, op, args })`; typed helpers on
 `hosts.<id>` call `act`, while queries read state. Exports are CLI-only and off
 by default: `--export replay`, `--export video`, or `--export replay,video`
 (`none` means nothing); no flag writes no replay archive and no MP4s.
+`--export replay` implies video: every `tui()` and `gui()` host records an
+MP4 bundled under `videos/<hostId>.mp4` in the replay zip, and only the
+`replay:` line is printed.
 
 ## Scripts
 
@@ -61,11 +64,13 @@ clearly): no `--command.*`, no `--dev`/`--gui`, no arguments after `--`. No
 flag exports nothing; there is no export environment variable. When the run
 finishes, `run` prints exactly one line per written export on stdout and
 nothing else on stdout: `replay: <absolute path to .replay.zip>` and one
-`recording: <absolute path to .mp4>` per encoded MP4, even when settlement or
-startup fails after the file was written. Effect logs, script output, child
-processes, and errors go to stderr; programmatic `make`/`useReport` print no
-export lines. The same paths are on `RunReport.replay` and
-`RunReport.recordings`. `SIGINT` and `SIGTERM` interrupt the run, run Effect
+`recording: <absolute path to .mp4>` per standalone encoded MP4, even when
+settlement or startup fails after the file was written. `--export replay`
+alone prints only `replay:` (temporary MP4s are deleted after bundling and
+`RunReport.recordings` is empty); `--export replay,video` prints both and
+keeps the MP4s. Effect logs, script output, child processes, and errors go to
+stderr; programmatic `make`/`useReport` print no export lines. The same paths
+are on `RunReport.replay` and `RunReport.recordings`. `SIGINT` and `SIGTERM` interrupt the run, run Effect
 finalizers to stop spawned OpenCode, TUI and Rune processes, and remove temp
 directories; unexpected server, TUI and Rune exit errors include the child's
 stderr tail. `check` type-checks without running and appends focused
@@ -129,7 +134,10 @@ Host kinds:
   actions: numeric `focus`/`click` resolve once against `state()`, and
   `click` also accepts `Element`/`SemanticNode` targets (`focus` accepts
   `Element`). Queries are the same minus `capture`, plus `captureImage()`.
-  No recording.
+  When video is exported, Rune records natively (manifest
+  `recording: { video, fps: 30 }`, finish through `ui.recording.finish`);
+  older Rune builds without that capability still boot and replay falls back to
+  `shots/*.png` observations.
 - **`llm(options?)`** — simulated model service. Queries: `queue`, `send`,
   `serve`, `title`, `calls`, `take`; op `respond` (helper `respond`).
   Options `requestTimeout`, `settlementTimeout`.
@@ -412,14 +420,21 @@ Dynamic spec example:
 
 ## Recording Annotations
 
-Pass `--export video` (or `--export replay,video`) to `opencode-drive run` to
-record every `tui()` host that can record: settlement finishes each timeline
-and exports one MP4 per host as `<media>/recording-<hostId>.mp4` (a second
-recording of the same host, e.g. after an `env` stop/start, is
-`recording-<hostId>-2.mp4`). `run` prints
-`recording: <absolute path>` on stdout for each. `RunReport.recordings` lists
-every exported video, including hosts stopped mid-run. `gui()` hosts do not record. Scripts have no `recording` option, no
-`replay: false`, and no runner options on `OpenCodeDriver.use`; programmatic
+Pass `--export video` (or `--export replay` / `--export replay,video`) to
+`opencode-drive run` to record every `tui()` and `gui()` host that can record:
+settlement finishes each recording and exports one MP4 per host as
+`<media>/recording-<hostId>.mp4` (a second recording of the same host, e.g.
+after an `env` stop/start, is `recording-<hostId>-2.mp4`). `run` prints
+`recording: <absolute path>` on stdout for each standalone video.
+`RunReport.recordings` lists every standalone exported video, including hosts
+stopped mid-run. `--export replay` implies video but bundles the MP4 in the
+archive and removes the temporary file. `gui()` hosts use Rune's native
+recording: the launch manifest includes `recording: { video, fps: 30 }`, Drive
+offers `ui.recording.finish` as an optional capability, and Rune returns the
+already-encoded MP4 `{ path }`. If an older Rune build lacks
+`ui.recording.finish`, `gui()` still boots and replay falls back to
+`shots/*.png` observations for that host. Scripts have no `recording` option, no `replay: false`,
+and no runner options on `OpenCodeDriver.use`; programmatic
 `OpenCodeDriver.make`/`useReport` take `export` (default none).
 
 ```ts
@@ -496,14 +511,23 @@ an after-only demo:
 ## Replay And The Replay Tree
 
 Pass `--export replay` (or `--export replay,video`) to write `replay-v1` as
-one zip archive `<media>/replay-<runId>.replay.zip`. Inside the zip the paths
-are unchanged: `replay.json` (DEFLATE), content-addressed
-`frames/<sha256>.json` (DEFLATE), and `shots/<sha256>.<ext>` (PNG, STORE).
-The zip central directory lets a viewer read `replay.json` and individual
-screenshots without extracting everything, works in browsers, and PNGs are
-already compressed; the archive is written atomically at settlement and the
-loose staging folder is removed. Without `--export replay` no replay archive
-is written; a custom `recorder` also overrides the default replay recorder.
+one zip archive `<media>/replay-<runId>.replay.zip`. `--export replay` implies
+video for every surface host (`tui()` and `gui()`): MP4s are bundled under
+`videos/<hostId>.mp4` (STORE), listed in the replay `videos` array, and the
+temporary MP4 is removed after bundling when `video` was not also requested
+(then only `replay: <path>` is printed and `RunReport.recordings` is empty).
+Inside the zip are `replay.json` (DEFLATE), content-addressed
+`frames/<sha256>.json` (DEFLATE), `videos/<hostId>.mp4` (MP4, STORE), and
+`shots/<sha256>.<ext>` (PNG, STORE) only for non-video hosts—video-backed hosts
+skip redundant per-step `shots/*.png` and keep `frames/` + `screenHash` for
+terminal hosts. Observations carry `videoAtMs` (relative to that host's video
+start, clamped >= 0, refreshed on `settled()`); `videos` entries are
+`{ host?, path, mime?, tStartNs?, durationMs?, meta? }`. The zip central
+directory lets a viewer read `replay.json`, screenshots, and videos without
+extracting everything, works in browsers, and binary entries are already
+compressed; the archive is written atomically at settlement and the loose
+staging folder is removed. Without `--export replay` no replay archive is
+written; a custom `recorder` also overrides the default replay recorder.
 `RunReport.replay` is the absolute path to the archive when the default
 recorder ran, unset otherwise; `run` prints `replay: <absolute path>` to
 stdout. Default media is `<system tmp>/opencode-drive/output/<run-id>`;
@@ -518,8 +542,9 @@ a background step; numeric `focus`/`click` targets include a resolved
 `{ id, role?, label? }` element identity alongside the numeric index), the
 `observe` map of every live surface host afterwards (terminal `frame` path
 and `screenHash`; image `screenshot` and `screenHash`, plus `snapshot` when
-available), monotonic `tStartNs`/`tEndNs`, and `failures` or `events` when
-present. Terminal observations get a `screenshot` PNG rendered lazily once the
+available; video-backed hosts carry `videoAtMs` and no `screenshot`),
+monotonic `tStartNs`/`tEndNs`, and `failures` or `events` when present.
+Non-video terminal observations get a `screenshot` PNG rendered lazily once the
 step's final observation is known, and terminal boot observations carry a
 rendered `screenshot` PNG too.
 
@@ -544,7 +569,7 @@ Settling rules:
 To inspect a run, read `RunReport.replay` (a `.replay.zip` path) with
 `readReplay`/`readReplaySync` from `opencode-drive/replay/node` (path or
 `Uint8Array`): it returns the decoded `replay` plus `files`, `read`,
-`readText`, `readFrame`, and `readShot` by path inside the zip. The
+`readText`, `readFrame`, `readShot`, and `readVideo` by path inside the zip. The
 `opencode-drive/replay` entry is browser-safe (schemas including
 `TerminalFrame`, decoders, hashing, and `readReplay(bytes)`/`readReplaySync`
 for `Uint8Array` zip bytes); node-only path reading, `ReplayStore`, and

@@ -225,9 +225,16 @@ export interface TerminalUi extends Ui {
   readonly capture: () => Effect.Effect<Terminal.CapturedFrame, OperationError>
 }
 
-/** An image frontend's UI (OpenCode in Rune): the core plus its pixels. */
+export interface FinishRecordingResult {
+  readonly path: string
+  readonly durationMs?: number
+}
+
+/** An image frontend's UI (OpenCode in Rune): the core plus its pixels and native recording. */
 export interface ImageUi extends Ui {
   readonly captureImage: () => Effect.Effect<Image.CapturedFrame, OperationError>
+  /** Finish Rune's native video recording and return the encoded MP4 path and duration. */
+  readonly finishRecording: () => Effect.Effect<FinishRecordingResult, OperationError>
 }
 
 interface TerminalControl extends TerminalUi {
@@ -261,8 +268,14 @@ export function transform(ui: Ui | TerminalUi | ImageUi, apply: Transform): Ui |
     getElement: (target, options) => apply(ui.getElement(target, options)),
     getNode: (target, options) => apply(ui.getNode(target, options)),
   }
-  if ("capture" in ui) return { ...core, capture: () => apply(ui.capture()) }
-  if ("captureImage" in ui) return { ...core, captureImage: () => apply(ui.captureImage()) }
+  if ("capture" in ui) return { ...core, capture: () => apply(ui.capture()) } satisfies TerminalUi
+  if ("captureImage" in ui) {
+    return {
+      ...core,
+      captureImage: () => apply(ui.captureImage()),
+      finishRecording: () => apply(ui.finishRecording()),
+    } satisfies ImageUi
+  }
   return core
 }
 
@@ -282,13 +295,16 @@ const CurrentPoll = Context.Reference<ActivePoll | undefined>(
 
 /** The UI of a terminal endpoint (the OpenCode TUI). */
 export const make = (connection: UiConnection, options?: Options): TerminalControl => {
-  const { captureImage: _, ...ui } = build(connection, options, Terminal.Surface)
-  return ui
+  const { captureImage: _, finishRecording: finish, ...ui } = build(connection, options, Terminal.Surface)
+  return {
+    ...ui,
+    finishRecording: () => finish().pipe(Effect.map((result) => result.path)),
+  }
 }
 
 /** The UI of an image endpoint (OpenCode in Rune). */
 export const makeImage = (connection: UiConnection, options?: Options): ImageUi => {
-  const { capture: _, finishRecording: __, ...ui } = build(connection, options, Image.Surface)
+  const { capture: _, ...ui } = build(connection, options, Image.Surface)
   return ui
 }
 
@@ -402,7 +418,9 @@ const build = (
     })
   })
   const finishRecording = Effect.fn("Ui.finishRecording")(() =>
-    call("finishRecording", rpc["ui.recording.finish"]()),
+    Effect.map(call("finishRecording", rpc["ui.recording.finish"]()), (result) =>
+      typeof result === "string" ? { path: result } : result,
+    ),
   )
   const type = Effect.fn("Ui.type")((text: string) =>
     call("type", rpc["ui.type"]({ text })),

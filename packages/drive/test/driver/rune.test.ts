@@ -86,6 +86,16 @@ describe("OpenCodeRune", () => {
         viewport: { cols: 1280, rows: 800 },
         display: { scale: 2, theme: "dark" },
       })
+      expect(yield* Effect.promise(() => Bun.file(defaults).json())).not.toHaveProperty("recording")
+      const recording = join(root, "media", "recording-test.mp4")
+      const withRecording = yield* OpenCodeRune.writeManifest(join(root, "registry"), "rune-recording", {
+        endpoints,
+        media: join(root, "media"),
+        recording: { video: recording, fps: 30 },
+      })
+      expect(yield* Effect.promise(() => Bun.file(withRecording).json())).toMatchObject({
+        recording: { video: recording, fps: 30 },
+      })
     })))
 
   it.effect("runs a binary and builds a checkout", () =>
@@ -211,6 +221,19 @@ describe("OpenCodeRune", () => {
         viewport: { cols: 1000, rows: 700 },
         display: { scale: 1, theme: "light" },
       })
+      const recorded = yield* OpenCodeRune.allocate(instance, { id: "recorded", recording: true })
+      expect(recorded.recording).toEqual({
+        video: join(artifacts, "media", "recording-recorded.mp4"),
+        fps: 30,
+      })
+      expect(yield* Effect.promise(() => Bun.file(recorded.manifest).json())).toMatchObject({
+        recording: {
+          video: join(artifacts, "media", "recording-recorded.mp4"),
+          fps: 30,
+        },
+      })
+      const aliceRecording = yield* OpenCodeRune.allocate(instance, { id: "alice", recording: true })
+      expect(aliceRecording.recording?.video.endsWith("recording-alice.mp4")).toBe(true)
     })))
 
   it.effect("rejects host ids that escape or name no host directory", () =>
@@ -355,6 +378,59 @@ describe("OpenCodeRune", () => {
       yield* bob.stop
       expect(yield* gone([b.launch.pid])).toEqual([])
     })), 20_000)
+
+  it.live("finishes native recording before killing Rune on scope teardown and stop", () =>
+    Effect.gen(function* () {
+      const root = yield* temporary
+      const artifacts = join(root, "artifacts")
+      const instance = yield* launchInstance(root, artifacts)
+      const binary = yield* fakeRuneBinary(root)
+
+      let scopeVideo = ""
+      let scopePid = 0
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const launched = yield* OpenCodeRune.launch(instance, {
+            id: "scope-recording",
+            binary,
+            recording: true,
+            timeout: 10_000,
+          })
+          scopeVideo = launched._recording?.path ?? ""
+          expect(scopeVideo).not.toBe("")
+          const launch = yield* Effect.promise(() =>
+            readRuneLaunch(artifacts, "scope-recording"),
+          )
+          scopePid = launch.launch.pid
+        }),
+      )
+      expect(yield* gone([scopePid])).toEqual([])
+      expect(yield* Effect.promise(() => Bun.file(scopeVideo).exists())).toBe(true)
+
+      let stopVideo = ""
+      let stopPid = 0
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const launched = yield* OpenCodeRune.launch(instance, {
+            id: "stop-recording",
+            binary,
+            recording: true,
+            timeout: 10_000,
+          })
+          stopVideo = launched._recording?.path ?? ""
+          expect(stopVideo).not.toBe("")
+          const launch = yield* Effect.promise(() =>
+            readRuneLaunch(artifacts, "stop-recording"),
+          )
+          stopPid = launch.launch.pid
+          yield* launched.stop
+        }),
+      )
+      expect(yield* gone([stopPid])).toEqual([])
+      expect(yield* Effect.promise(() => Bun.file(stopVideo).exists())).toBe(true)
+    }),
+    20_000,
+  )
 
   it.live("fails when Rune cannot negotiate and compatibility is required", () =>
     Effect.scoped(Effect.gen(function* () {
