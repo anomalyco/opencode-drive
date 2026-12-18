@@ -369,7 +369,7 @@ export async function configuredModel(directory: string) {
 
 /**
  * Whether the composer's model picker shows the model's provider and name (known ones only). Rune
- * shows no provider for OpenCode's own models (`opencode/*`).
+ * shows no provider for OpenCode's own models (`opencode/*`), and none in its unified model picker.
  */
 export function modelShown(
   nodes: ReadonlyArray<{ readonly id: string; readonly label?: string }>,
@@ -379,8 +379,8 @@ export function modelShown(
   const name = label("model-name")
   if (model.providerID === "opencode") return name !== undefined && (model.name === undefined || name === model.name)
   const provider = label("model-provider")
-  return provider !== undefined && name !== undefined &&
-    (model.provider === undefined || provider === model.provider) &&
+  return name !== undefined &&
+    (provider === undefined || model.provider === undefined || provider === model.provider) &&
     (model.name === undefined || name === model.name)
 }
 
