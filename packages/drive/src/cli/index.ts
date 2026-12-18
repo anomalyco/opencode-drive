@@ -76,7 +76,7 @@ const runCommand = Command.make(
     },
     {
       command: "opencode-drive run ./drive.ts --export replay,video",
-      description: "Run a script and export its replay and terminal videos",
+      description: "Run a script and export its replay and host videos",
     },
   ]),
 )

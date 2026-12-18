@@ -240,9 +240,10 @@ export function gui(
         // and the endpoint negotiated ui.recording.finish. Older Rune builds
         // leave it undefined; replay then falls back to screenshot observations.
         const recordingHandle = launched._recording
+        let tStartNs: string | undefined
         if (recordingHandle !== undefined) {
           if (ctx.markVideoStart !== undefined)
-            yield* ctx.markVideoStart().pipe(
+            tStartNs = yield* ctx.markVideoStart().pipe(
               Effect.mapError(
                 (cause) =>
                   new HostError({
@@ -252,7 +253,12 @@ export function gui(
                   }),
               ),
             )
-          ctx.addRecording?.(recordingHandle)
+          ctx.addRecording?.({
+            path: recordingHandle.path,
+            ...(tStartNs === undefined ? {} : { tStartNs }),
+            mime: "video/mp4",
+            finish: recordingHandle.finish,
+          })
         }
         const stopping = yield* Ref.make(false)
         yield* launched.failure.pipe(

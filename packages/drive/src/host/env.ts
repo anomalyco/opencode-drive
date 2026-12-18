@@ -56,7 +56,7 @@ export interface EnvironmentOptions {
     readonly launch: () => Effect.Effect<OpenCodeSdk.OpenCode, EnvError>
     readonly kill: () => Effect.Effect<void, EnvError>
   }
-  readonly markVideoStart?: (hostId: string) => Effect.Effect<void, ReplayStoreError>
+  readonly markVideoStart?: (hostId: string) => Effect.Effect<string, ReplayStoreError>
   readonly network: OpenCodeNetworkService
   readonly guard?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly reportUnexpectedExit?: (exit: UnexpectedHostExit) => Effect.Effect<void>
@@ -88,7 +88,9 @@ export interface SettledRecording {
   readonly path: string
   readonly timeline?: string
   readonly mime?: string
+  readonly tStartNs?: string
   readonly durationMs?: number
+  readonly trimmedStartMs?: number
 }
 
 function messageOf(cause: unknown): string {
@@ -545,7 +547,18 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
     const results = yield* Effect.forEach(recorded, (recording) =>
       recording.handle.finish().pipe(
         Effect.mapError((cause) => driverError("recording.finish", cause)),
-        Effect.map((path) => ({ path, recording })),
+        Effect.map((finished) =>
+          typeof finished === "string"
+            ? { path: finished }
+            : finished,
+        ),
+        Effect.tap((finished) =>
+          Effect.sync(() => {
+            if (finished.durationMs !== undefined)
+              recording.handle.durationMs = finished.durationMs
+          }),
+        ),
+        Effect.map((finished) => ({ finished, recording })),
         Effect.exit,
       ),
     )
@@ -553,7 +566,9 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
     const videos: SettledRecording[] = []
     for (const result of results) {
       if (!Exit.isSuccess(result)) continue
-      const { path, recording } = result.value
+      const { finished, recording } = result.value
+      const path = finished.path
+      const durationMs = finished.durationMs ?? recording.handle.durationMs
       paths.push(path)
       videos.push({
         host: recording.host,
@@ -564,9 +579,13 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
         ...(recording.handle.mime === undefined
           ? {}
           : { mime: recording.handle.mime }),
-        ...(recording.handle.durationMs === undefined
+        ...(recording.handle.tStartNs === undefined
           ? {}
-          : { durationMs: recording.handle.durationMs }),
+          : { tStartNs: recording.handle.tStartNs }),
+        ...(durationMs === undefined ? {} : { durationMs }),
+        ...(finished.trimmedStartMs === undefined
+          ? {}
+          : { trimmedStartMs: finished.trimmedStartMs }),
       })
     }
     const settled = Exit.asVoidAll(results)

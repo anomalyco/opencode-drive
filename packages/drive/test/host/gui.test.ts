@@ -711,7 +711,10 @@ describe("gui host", () => {
           const binary = yield* fakeRuneBinary(root, "opencode-desktop")
           const runGui = (
             exports: ReadonlyArray<"replay" | "video">,
-            env: Record<string, string> = { FAKE_RUNE_MARK: "record" },
+            env: Record<string, string> = {
+              FAKE_RUNE_MARK: "record",
+              FAKE_RUNE_RECORDING_DURATION_MS: "250",
+            },
           ) =>
             OpenCodeDriver.useReport(
               {
@@ -764,6 +767,7 @@ describe("gui host", () => {
               host: "desktop",
               path: "videos/desktop.mp4",
               mime: "video/mp4",
+              durationMs: 250,
             }),
           ])
           expect(typeof archive.replay.boot.observe.desktop?.videoAtMs).toBe("number")

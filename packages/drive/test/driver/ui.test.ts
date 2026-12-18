@@ -275,10 +275,39 @@ describe("OpenCodeUi", () => {
       expect(SimulationConnector.supportsUiCapability(connection, "ui.recording.finish")).toBe(true)
       const ui = OpenCodeUi.makeImage(connection)
       expect("finishRecording" in ui).toBe(true)
-      expect(yield* ui.finishRecording()).toBe("/tmp/recording-rune.mp4")
+      expect(yield* ui.finishRecording()).toEqual({ path: "/tmp/recording-rune.mp4" })
       expect(peer.received.map(({ request }) => request)).toEqual([
         { jsonrpc: "2.0", id: 1, method: "ui.recording.finish" },
       ])
+    })
+  })
+
+  it.live("forwards finishRecording and its duration through OpenCodeUi.transform on an image UI", () => {
+    const peer = startTransportPeer(
+      ({ request, socket }) => {
+        if (request.method === "ui.recording.finish") {
+          sendResult(socket, request, { path: "/tmp/recording-rune.mp4", durationMs: 1250 })
+          return
+        }
+        sendResult(socket, request, state)
+      },
+      { surface: "image" },
+    )
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const connection = yield* SimulationConnector.ui(peer.url, { surface: "image" })
+      const transformed: string[] = []
+      const ui = OpenCodeUi.transform(OpenCodeUi.makeImage(connection), (effect) =>
+        effect.pipe(
+          Effect.tap(() => Effect.sync(() => transformed.push("finishRecording"))),
+        ),
+      )
+      expect(yield* ui.finishRecording()).toEqual({
+        path: "/tmp/recording-rune.mp4",
+        durationMs: 1250,
+      })
+      expect(transformed).toEqual(["finishRecording"])
     })
   })
 

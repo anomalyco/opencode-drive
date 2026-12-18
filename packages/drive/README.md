@@ -13,9 +13,10 @@ raw `act({ host, op, args })` action.
 
 ## Requirements
 
-OpenCode Drive requires [Bun](https://bun.sh/) 1.3.14 or newer. TUI MP4
-recording export also requires `ffmpeg` on `PATH`; Rune records GUI video
-natively. Repository development, CI, and releases use Bun 1.4.2.
+OpenCode Drive requires [Bun](https://bun.sh/) 1.3.14 or newer. MP4
+recording export (`--export video` and `--export replay`, for both TUI and Rune
+native GUI recordings) also requires `ffmpeg` on `PATH`. Repository
+development, CI, and releases use Bun 1.4.2.
 
 Effect programs must use `effect@4.0.1`, Drive's exact peer dependency. The
 exact `@opencode/client` version is pinned in [`package.json`](package.json),

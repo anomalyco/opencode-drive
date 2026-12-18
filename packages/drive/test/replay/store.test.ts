@@ -386,6 +386,43 @@ describe("ReplayStore", () => {
     }),
   )
 
+  it.effect("streams >64 KiB videos in chunks and rejects duplicate explicit video paths", () =>
+    Effect.gen(function* () {
+      const dir = yield* makeTempDir()
+      const store = yield* ReplayStore.make(dir, { id: "run-chunked", source, hosts })
+      const bytes = new Uint8Array(64 * 1024 * 3 + 17)
+      for (let index = 0; index < bytes.length; index += 1)
+        bytes[index] = (index * 31 + 7) % 256
+      const first = join(dir, "recording-large.mp4")
+      const second = join(dir, "recording-second.mp4")
+      yield* Effect.promise(() => writeFile(first, bytes))
+      yield* Effect.promise(() => writeFile(second, new Uint8Array([1, 2, 3, 4])))
+      const path = yield* store.finalize({
+        videos: [{ file: first, host: "alice", path: "videos/alice.mp4", mime: "video/mp4" }],
+      })
+      const archive = yield* readReplay(path)
+      expect(archive.files).toContain("videos/alice.mp4")
+      expect(archive.readVideo("videos/alice.mp4")).toEqual(bytes)
+      expect(zipMethods(new Uint8Array(yield* Effect.promise(() => readFile(path))))["videos/alice.mp4"]).toBe(0)
+
+      const duplicate = yield* Effect.exit(
+        store.finalize({
+          videos: [
+            { file: first, host: "alice", path: "videos/same.mp4" },
+            { file: second, host: "bob", path: "videos/same.mp4" },
+          ],
+        }),
+      )
+      expect(duplicate._tag).toBe("Failure")
+      const emptySegment = yield* Effect.exit(
+        store.finalize({
+          videos: [{ file: first, host: "alice", path: "videos/a//b.mp4" }],
+        }),
+      )
+      expect(emptySegment._tag).toBe("Failure")
+    }),
+  )
+
   it.effect("reads terminal frames only from frames/ and validates their schema", () =>
     Effect.gen(function* () {
       const dir = yield* makeTempDir()

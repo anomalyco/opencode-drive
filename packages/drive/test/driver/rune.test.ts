@@ -379,6 +379,59 @@ describe("OpenCodeRune", () => {
       expect(yield* gone([b.launch.pid])).toEqual([])
     })), 20_000)
 
+  it.live("finishes native recording before killing Rune on scope teardown and stop", () =>
+    Effect.gen(function* () {
+      const root = yield* temporary
+      const artifacts = join(root, "artifacts")
+      const instance = yield* launchInstance(root, artifacts)
+      const binary = yield* fakeRuneBinary(root)
+
+      let scopeVideo = ""
+      let scopePid = 0
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const launched = yield* OpenCodeRune.launch(instance, {
+            id: "scope-recording",
+            binary,
+            recording: true,
+            timeout: 10_000,
+          })
+          scopeVideo = launched._recording?.path ?? ""
+          expect(scopeVideo).not.toBe("")
+          const launch = yield* Effect.promise(() =>
+            readRuneLaunch(artifacts, "scope-recording"),
+          )
+          scopePid = launch.launch.pid
+        }),
+      )
+      expect(yield* gone([scopePid])).toEqual([])
+      expect(yield* Effect.promise(() => Bun.file(scopeVideo).exists())).toBe(true)
+
+      let stopVideo = ""
+      let stopPid = 0
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const launched = yield* OpenCodeRune.launch(instance, {
+            id: "stop-recording",
+            binary,
+            recording: true,
+            timeout: 10_000,
+          })
+          stopVideo = launched._recording?.path ?? ""
+          expect(stopVideo).not.toBe("")
+          const launch = yield* Effect.promise(() =>
+            readRuneLaunch(artifacts, "stop-recording"),
+          )
+          stopPid = launch.launch.pid
+          yield* launched.stop
+        }),
+      )
+      expect(yield* gone([stopPid])).toEqual([])
+      expect(yield* Effect.promise(() => Bun.file(stopVideo).exists())).toBe(true)
+    }),
+    20_000,
+  )
+
   it.live("fails when Rune cannot negotiate and compatibility is required", () =>
     Effect.scoped(Effect.gen(function* () {
       const root = yield* temporary

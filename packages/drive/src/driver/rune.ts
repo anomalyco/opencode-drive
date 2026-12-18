@@ -73,8 +73,8 @@ export interface LaunchedRune {
   readonly _recording?: {
     readonly path: string
     readonly mime: "video/mp4"
-    /** Finishes the recording while Rune is alive and returns the encoded MP4 path. */
-    readonly finish: () => Effect.Effect<string, OpenCodeUi.OperationError>
+    /** Finishes the recording while Rune is alive and returns the encoded MP4 path and duration. */
+    readonly finish: () => Effect.Effect<OpenCodeUi.FinishRecordingResult, OpenCodeUi.OperationError>
   }
 }
 
@@ -268,9 +268,17 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
         stopping = true
       }).pipe(Effect.andThen(Effect.promise(() => terminate(child)))),
   )
-  const stop = Effect.sync(() => {
+  const stop = Effect.gen(function* () {
     stopping = true
-  }).pipe(Effect.andThen(Effect.promise(() => terminate(child))))
+    if (recording !== undefined)
+      yield* recording.pipe(
+        Effect.asVoid,
+        Effect.catchCause((cause) =>
+          Effect.logError("Rune recording finalization failed", cause),
+        ),
+      )
+    yield* Effect.promise(() => terminate(child))
+  })
   const exited = Effect.promise(async () => {
     const status = await child.exited
     const stderr = await Bun.file(logs.stderr).text().catch(() => "")
@@ -299,6 +307,17 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
       SimulationConnector.supportsCapability(connection.compatibility, "ui.recording.finish")
     ? yield* SharedEffect.make(ui.finishRecording())
     : undefined
+  // LIFO: runs before the connection and process finalizers terminate Rune, so
+  // scope teardown never SIGTERMs Rune before ui.recording.finish is sent.
+  if (recording !== undefined)
+    yield* Effect.addFinalizer(() =>
+      recording.pipe(
+        Effect.asVoid,
+        Effect.catchCause((cause) =>
+          Effect.logError("Rune recording finalization failed", cause),
+        ),
+      ),
+    )
   // Connected to Drive's server, in a new session of Drive's project with its composer focused,
   // and the configured model's provider and name resolved from the server's catalog, so the first
   // frame a script captures doesn't depend on how fast the catalog arrived.

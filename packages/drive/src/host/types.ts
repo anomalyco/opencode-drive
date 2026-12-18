@@ -36,13 +36,21 @@ export interface PrepareContext {
   readonly hostId: string
 }
 
+export interface HostRecordingResult {
+  readonly path: string
+  readonly durationMs?: number
+  readonly trimmedStartMs?: number
+}
+
 export interface HostRecordingHandle {
   readonly path: string
   readonly timeline?: string
   readonly mime?: string
+  /** Replay recorder video-generation start marker, set when recording begins. */
+  readonly tStartNs?: string
   /** Known when finish() completes, so the replay video can carry exact duration. */
-  readonly durationMs?: number
-  readonly finish: () => Effect.Effect<string, unknown>
+  durationMs?: number
+  readonly finish: () => Effect.Effect<HostRecordingResult | string, unknown>
 }
 
 export interface UnexpectedHostExit {
@@ -66,9 +74,10 @@ export interface HostContext {
   readonly exports: ReadonlyArray<ExportKind>
   /**
    * Marks the instant this host's video recording began on the replay
-   * recorder's monotonic clock, so observations carry aligned videoAtMs.
+   * recorder's monotonic clock, returning that generation's tStartNs so the
+   * finished video can be matched back to observations from this generation.
    */
-  readonly markVideoStart?: () => Effect.Effect<void, ReplayStoreError>
+  readonly markVideoStart?: () => Effect.Effect<string, ReplayStoreError>
   /** Records an endpoint compatibility for RunReport.compatibility. */
   readonly reportCompatibility?: (compatibility: EndpointCompatibility) => void
   /** Keeps a recording across host stops so RunReport.recordings includes it. */

@@ -72,6 +72,8 @@ export interface Instance {
   readonly media: Effect.Effect<string>
   /** Allocates the next host-named video path (`recording-<hostId>.mp4`, `-2`, ...). */
   readonly recordingPath: (hostId: string) => Effect.Effect<string>
+  /** Every recording path pair allocated for this instance, in allocation order. */
+  readonly allocatedRecordings: () => ReadonlyArray<RecordingPaths>
   /** The chaos network proxy, present when the network option is enabled. */
   readonly network: ChaosProxy | undefined
   readonly tools: Tool.StaticControls
@@ -115,6 +117,12 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
   const files = options.directory ?? projectDirectory(artifacts)
   const media = runMediaDirectory(artifacts)
   const recordingCounts = new Map<string, number>()
+  const allocatedRecordings: RecordingPaths[] = []
+  const allocateRecordingPaths = (hostId: string) => {
+    const paths = recordingPaths(media, hostId, recordingCounts)
+    allocatedRecordings.push(paths)
+    return paths
+  }
   const endpoints = {
     ui: `ws://127.0.0.1:${yield* freePort}`,
     backend: `ws://127.0.0.1:${yield* freePort}`,
@@ -342,7 +350,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
   )
 
   const recordingPath = (hostId: string) =>
-    Effect.sync(() => recordingPaths(media, hostId, recordingCounts).video)
+    Effect.sync(() => allocateRecordingPaths(hostId).video)
 
   const launchTui = Effect.fn("OpenCodeInstance.launchTui")(function* (
     name: string,
@@ -366,7 +374,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
         }
         const driveName = processDriveName(options.name, `tui-${name}`)
         const recording = tuiOptions.record
-          ? recordingPaths(media, name, recordingCounts)
+          ? allocateRecordingPaths(name)
           : undefined
         yield* writeManifest(
           driveName,
@@ -515,6 +523,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     endpoints,
     media: Effect.sync(() => media),
     recordingPath,
+    allocatedRecordings: () => [...allocatedRecordings],
     network,
     tools: toolController.controls,
     toolNames: toolController.names,

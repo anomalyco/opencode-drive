@@ -202,7 +202,10 @@ function respond(
       if (video === undefined) throw new Error("fake-rune: ui.recording.finish without manifest recording")
       mkdirSync(dirname(video), { recursive: true })
       writeFileSync(video, Buffer.from(fakeMp4, "base64"))
-      return { path: video }
+      const durationRaw = process.env.FAKE_RUNE_RECORDING_DURATION_MS
+      return durationRaw === undefined
+        ? { path: video }
+        : { path: video, durationMs: Number(durationRaw) }
     }
     default:
       return state()

@@ -85,7 +85,11 @@ function isSurface(surface: Handshake.Surface): surface is Surface {
   return Object.hasOwn(surfaceRequired, surface)
 }
 
-/** The surface a capability belongs to, or undefined for a core capability. */
+/**
+ * The surface a capability belongs to, or undefined for a core capability.
+ * Shared surface capabilities (such as ui.recording.finish) report terminal
+ * for compatibility; use supportsUiCapability with the connection's surface.
+ */
 export function capabilitySurface(capability: Handshake.Capability): Surface | undefined {
   if ((Terminal.Capabilities as ReadonlyArray<string>).includes(capability)) return Terminal.Surface
   if ((Image.Capabilities as ReadonlyArray<string>).includes(capability)) return Image.Surface
@@ -112,11 +116,13 @@ export function supportsUiCapability(
   connection: Pick<UiConnection, "compatibility" | "surface">,
   capability: Handshake.Capability,
 ) {
-  const surface = capabilitySurface(capability)
-  if (surface !== undefined && !surfaceDeclares(connection.surface, capability))
-    return false
+  const isSurfaceCap =
+    surfaceDeclares(Terminal.Surface, capability) ||
+    surfaceDeclares(Image.Surface, capability)
+  if (isSurfaceCap && !surfaceDeclares(connection.surface, capability)) return false
   if (connection.compatibility._tag === "Legacy")
-    return surface === Terminal.Surface
+    return connection.surface === Terminal.Surface &&
+      (!isSurfaceCap || surfaceDeclares(Terminal.Surface, capability))
   return supportsCapability(connection.compatibility, capability)
 }
 

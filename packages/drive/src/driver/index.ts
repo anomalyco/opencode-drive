@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises"
-import { basename } from "node:path"
+import { basename, resolve } from "node:path"
 import * as Effect from "effect/Effect"
 import * as Cause from "effect/Cause"
 import * as Deferred from "effect/Deferred"
@@ -21,6 +21,9 @@ import type {
 import packageJson from "../../package.json" with { type: "json" }
 import * as ReplayRecorder from "../replay/recorder.js"
 import * as ReplayStore from "../replay/store.js"
+import { keypressesPath } from "../recording/keypresses.js"
+import { marksPath } from "../recording/marks.js"
+import { pointersPath } from "../recording/pointer.js"
 import { error, type OpenCodeDriverError } from "./error.js"
 import type * as LlmController from "./llm-controller.js"
 import * as OpenCodeProject from "./project.js"
@@ -178,18 +181,54 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
       readonly path: string
       readonly timeline?: string
       readonly mime?: string
+      readonly tStartNs?: string
       readonly durationMs?: number
+      readonly trimmedStartMs?: number
     }> = []
     let cleanedVideos = false
+    const cleanupTemporaryRecordings = (): Effect.Effect<void> => {
+      if (!replay || keepVideo || cleanedVideos) return Effect.void
+      cleanedVideos = true
+      const paths = new Set<string>()
+      const addTimelineSidecars = (timeline: string) => {
+        const canonical = resolve(timeline)
+        paths.add(canonical)
+        paths.add(marksPath(canonical))
+        paths.add(keypressesPath(canonical))
+        paths.add(pointersPath(canonical))
+      }
+      for (const allocated of instance.allocatedRecordings()) {
+        paths.add(resolve(allocated.video))
+        addTimelineSidecars(allocated.timeline)
+      }
+      for (const recording of settledVideos) {
+        paths.add(resolve(recording.path))
+        if (recording.timeline !== undefined)
+          addTimelineSidecars(recording.timeline)
+      }
+      return Effect.promise(() =>
+        Promise.all(
+          [...paths].map((path) =>
+            rm(path, { force: true }).catch(() => undefined),
+          ),
+        ).then(() => undefined),
+      )
+    }
     const finalizeReplay = (
       input?: ReplayRecorder.FinalizeInput,
     ): Effect.Effect<string | undefined, OpenCodeDriverError> => {
-      if (activeReplayRecorder === undefined)
-        return Effect.succeed<string | undefined>(undefined)
+      if (activeReplayRecorder === undefined) {
+        return cleanupTemporaryRecordings().pipe(
+          Effect.map(() => undefined),
+        )
+      }
       const videos = settledVideos.map((recording) => ({
         file: recording.path,
         host: recording.host,
         mime: recording.mime ?? "video/mp4",
+        ...(recording.tStartNs === undefined
+          ? {}
+          : { tStartNs: recording.tStartNs }),
         ...(recording.durationMs === undefined
           ? {}
           : { durationMs: recording.durationMs }),
@@ -209,24 +248,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
               reportExport("replay", path)
             }),
           ),
-          Effect.tap(() => {
-            if (!replay || keepVideo || cleanedVideos) return Effect.void
-            cleanedVideos = true
-            return Effect.promise(() =>
-              Promise.all(
-                settledVideos.flatMap((recording) => [
-                  rm(recording.path, { force: true }).catch(() => undefined),
-                  ...(recording.timeline === undefined
-                    ? []
-                    : [
-                        rm(recording.timeline, { force: true }).catch(
-                          () => undefined,
-                        ),
-                      ]),
-                ]),
-              ).then(() => undefined),
-            )
-          }),
+          Effect.ensuring(Effect.suspend(cleanupTemporaryRecordings)),
         )
     }
     const withReplay = (
@@ -244,21 +266,6 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
           }).pipe(
             Effect.mapError((cause) => error("report.make", cause)),
           )
-    if (activeReplayRecorder !== undefined)
-      yield* Effect.addFinalizer((exit) =>
-        finalizeReplay(
-          Exit.isFailure(exit)
-            ? {
-                status: "fail",
-                failure: ReplayRecorder.exitFailure(exit.cause),
-                cause: exit.cause,
-              }
-            : {
-                status: "fail",
-                failure: { message: "run ended before settlement" },
-              },
-        ).pipe(Effect.ignore, Effect.asVoid),
-      )
     const operationFailure = yield* Deferred.make<
       never,
       OpenCodeUi.UiTimeoutError
@@ -301,6 +308,33 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
           ),
         ).pipe(Effect.asVoid),
     })
+    let settledBaseCompleted = false
+    yield* Effect.addFinalizer((exit) =>
+      Effect.gen(function* () {
+        if (!settledBaseCompleted) {
+          yield* controller.stopAll().pipe(Effect.ignore)
+          const fallback = yield* controller
+            .settleRecordings()
+            .pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+          if (fallback !== undefined && fallback.videos.length > 0)
+            settledVideos = fallback.videos
+        }
+        if (activeReplayRecorder !== undefined)
+          yield* finalizeReplay(
+            Exit.isFailure(exit)
+              ? {
+                  status: "fail",
+                  failure: ReplayRecorder.exitFailure(exit.cause),
+                  cause: exit.cause,
+                }
+              : {
+                  status: "fail",
+                  failure: { message: "run ended before settlement" },
+                },
+          ).pipe(Effect.ignore)
+        yield* cleanupTemporaryRecordings().pipe(Effect.ignore)
+      }),
+    )
     yield* toolHosts.bindControls(prepared.tools)
     const opencode = yield* controller.startServer()
     yield* toolHosts.attachDynamic()
@@ -388,7 +422,13 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
           compatibility,
         }).pipe(Effect.mapError((cause) => error("report.make", cause)))
         return report
-      }),
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            settledBaseCompleted = true
+          }),
+        ),
+      ),
     )
     const settleWithFailure = () =>
       Effect.gen(function* () {

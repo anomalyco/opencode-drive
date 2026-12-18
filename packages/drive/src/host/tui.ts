@@ -305,10 +305,9 @@ export function tui(
           Effect.onError(() => Scope.close(scope, Exit.void)),
         )
         ctx.reportCompatibility?.(started.compatibility)
-        // The exported TUI video trims blank startup, so its t=0 is the moment
-        // the UI first appears (when start() finishes waiting for the editor).
+        let tStartNs: string | undefined
         if (recordVideo && ctx.markVideoStart !== undefined)
-          yield* ctx.markVideoStart().pipe(
+          tStartNs = yield* ctx.markVideoStart().pipe(
             Effect.mapError(
               (cause) =>
                 new HostError({
@@ -323,6 +322,7 @@ export function tui(
           ctx.addRecording?.({
             path: recordingHandle.path,
             timeline: recordingHandle.timeline,
+            ...(tStartNs === undefined ? {} : { tStartNs }),
             mime: "video/mp4",
             finish: recordingHandle.finish,
           })

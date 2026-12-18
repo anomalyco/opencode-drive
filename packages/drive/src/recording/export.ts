@@ -37,6 +37,8 @@ export interface ExportRecordingOptions extends ReplayOptions {
 export interface ExportRecordingResult {
   frames: number
   durationMs: number
+  /** Raw timeline time of the first retained frame (the exported video's t = 0). */
+  trimmedStartMs: number
   width: number
   height: number
 }
@@ -151,6 +153,7 @@ export async function exportRecording(
   return {
     frames: samples.length,
     durationMs: final.atMs,
+    trimmedStartMs: replayed[0]?.sourceAtMs ?? 0,
     width: cols * CellWidth,
     height: rows * CellHeight + (options.header ? HeaderHeight : 0) + (footerEnabled ? FooterHeight : 0),
   }

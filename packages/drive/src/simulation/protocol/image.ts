@@ -29,9 +29,10 @@ export interface CapturedFrame extends Schema.Schema.Type<typeof CapturedFrame> 
 export const FinishRecordingMethod = "ui.recording.finish" as const
 export type FinishRecordingMethod = typeof FinishRecordingMethod
 
-/** `ui.recording.finish`: the finished, Rune-encoded MP4 path. */
+/** `ui.recording.finish`: the finished, Rune-encoded MP4 path and its duration. */
 export const FinishRecordingResponse = Schema.Struct({
   path: Schema.String,
+  durationMs: Schema.optionalKey(Schema.Number),
 })
 export interface FinishRecordingResponse extends Schema.Schema.Type<typeof FinishRecordingResponse> {}
 

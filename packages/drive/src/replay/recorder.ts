@@ -79,10 +79,11 @@ export interface ReplayRecorder {
   /** Captures boot observations now, after all auto hosts have registered. */
   readonly captureBoot: () => Effect.Effect<void, ReplayStoreError>
   /**
-   * Records that a host's video recording started at this instant (the same
-   * monotonic clock as tStartNs), so observations carry videoAtMs.
+   * Records that a host's video recording generation started at this instant
+   * (the same monotonic clock as tStartNs) and returns that generation's
+   * tStartNs so its finished video can be matched to its observations.
    */
-  readonly markVideoStart: (hostId: string) => Effect.Effect<void, ReplayStoreError>
+  readonly markVideoStart: (hostId: string) => Effect.Effect<string, ReplayStoreError>
   /** The most recent step recorded with a failure, if any. */
   readonly lastFailedStep: () => number | undefined
   /** Number of steps appended so far. */
@@ -202,7 +203,29 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   const lock = yield* Semaphore.make(1)
 
   const registered = new Map<string, RegisteredHost>()
-  const videoStarts = new Map<string, string>()
+  type VideoGeneration = {
+    readonly id: number
+    readonly hostId: string
+    readonly tStartNs: string
+    tEndNs?: string
+    anchorStartNs?: string
+    durationMs?: number
+  }
+  const videoGenerations: VideoGeneration[] = []
+  const activeGeneration = new Map<string, VideoGeneration>()
+  let nextGenerationId = 0
+  type ObservedMeta = {
+    readonly tNs: string
+    readonly generationId?: number
+    readonly fallbackShot?: string
+  }
+  type MutableObservation = {
+    -readonly [K in keyof ReplayObservation]: ReplayObservation[K]
+  }
+  const bootObservedMeta = new Map<string, ObservedMeta>()
+  const stepObservedMeta = new Map<number, Map<string, ObservedMeta>>()
+  const stagedShots = new Set<string>()
+  const retainedFrames = new Map<number | "boot", Map<string, Terminal.CapturedFrame>>()
   const actions = new Map<number, Action>()
   const observations = new Map<number, Record<string, ReplayObservation>>()
   const metas = new Map<number, Json>()
@@ -230,55 +253,100 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   let lastFailed: number | undefined
   let finalized: string | undefined
 
-  const videoAtMsFor = (hostId: string): number | undefined => {
-    const start = videoStarts.get(hostId)
-    if (start === undefined) return undefined
-    const elapsedMs = (Number(nowNs()) - Number(start)) / 1_000_000
+  const observedMetaFor = (slot: number | "boot") => {
+    if (slot === "boot") return bootObservedMeta
+    let map = stepObservedMeta.get(slot)
+    if (map === undefined) {
+      map = new Map()
+      stepObservedMeta.set(slot, map)
+    }
+    return map
+  }
+
+  const retainedFramesFor = (slot: number | "boot") => {
+    let map = retainedFrames.get(slot)
+    if (map === undefined) {
+      map = new Map()
+      retainedFrames.set(slot, map)
+    }
+    return map
+  }
+
+  const videoAtMsFor = (
+    generation: VideoGeneration | undefined,
+    tNs: string,
+  ): number | undefined => {
+    if (generation === undefined) return undefined
+    const anchor = generation.anchorStartNs ?? generation.tStartNs
+    const elapsedMs = (Number(tNs) - Number(anchor)) / 1_000_000
     return Math.max(0, Math.round(elapsedMs * 1000) / 1000)
   }
 
-  const observeAllUnlocked = (settled: boolean) =>
+  const observeAllUnlocked = (settled: boolean, slot: number | "boot") =>
     Effect.gen(function* () {
       const observe: Record<string, ReplayObservation> = {}
       const frames = new Map<string, Terminal.CapturedFrame>()
+      const observedAtNs = nowNs()
       for (const entry of registered.values()) {
         if (entry.observe === undefined) continue
         const observed = yield* entry.observe.pipe(
           Effect.catchCause(() => Effect.succeed(undefined)),
         )
         if (observed === undefined) continue
-        const videoAtMs = videoAtMsFor(entry.id)
-        const videoBacked = videoStarts.has(entry.id)
+        const generation = activeGeneration.get(entry.id)
+        const videoAtMs = videoAtMsFor(generation, observedAtNs)
+        const metaMap = observedMetaFor(slot)
         if (observed.kind === "terminal") {
           const frame = observed.frame
           const relative = yield* store.writeFrame(frame)
-          if (!videoBacked) frames.set(entry.id, frame)
+          if (generation === undefined) {
+            frames.set(entry.id, frame)
+            retainedFrames.get(slot)?.delete(entry.id)
+          } else {
+            retainedFramesFor(slot).set(entry.id, frame)
+          }
           observe[entry.id] = {
             frame: relative,
             screenHash: screenHash(frame),
             ...(videoAtMs === undefined ? {} : { videoAtMs }),
             settled,
           }
-        } else if (videoBacked) {
-          // Video-backed image hosts are reconstructed from their video, so
-          // skip redundant per-step PNG shots in the archive.
-          observe[entry.id] = {
-            screenHash: imageHash(observed.png),
-            ...(observed.snapshot === undefined
+          metaMap.set(entry.id, {
+            tNs: observedAtNs,
+            ...(generation === undefined
               ? {}
-              : { snapshot: toJson(observed.snapshot) }),
-            ...(videoAtMs === undefined ? {} : { videoAtMs }),
-            settled,
-          }
+              : { generationId: generation.id }),
+          })
         } else {
+          // Stage every image so a video-backed host still has a screenshot
+          // fallback if its video fails; staged shots are omitted from the zip
+          // when the host's video is present.
           const shot = yield* store.writeShot(observed.png, "png")
-          observe[entry.id] = {
-            screenshot: shot,
-            screenHash: imageHash(observed.png),
-            ...(observed.snapshot === undefined
-              ? {}
-              : { snapshot: toJson(observed.snapshot) }),
-            settled,
+          if (generation !== undefined) {
+            stagedShots.add(shot)
+            observe[entry.id] = {
+              screenHash: imageHash(observed.png),
+              ...(observed.snapshot === undefined
+                ? {}
+                : { snapshot: toJson(observed.snapshot) }),
+              ...(videoAtMs === undefined ? {} : { videoAtMs }),
+              settled,
+            }
+            metaMap.set(entry.id, {
+              tNs: observedAtNs,
+              generationId: generation.id,
+              fallbackShot: shot,
+            })
+          } else {
+            observe[entry.id] = {
+              screenshot: shot,
+              screenHash: imageHash(observed.png),
+              ...(observed.snapshot === undefined
+                ? {}
+                : { snapshot: toJson(observed.snapshot) }),
+              settled,
+            }
+            metaMap.set(entry.id, { tNs: observedAtNs })
           }
         }
       }
@@ -321,7 +389,8 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
       }
       const current = { ...observations.get(index) }
       for (const [hostId, frame] of frames) {
-        if (videoStarts.has(hostId)) continue
+        if (stepObservedMeta.get(index)?.get(hostId)?.generationId !== undefined)
+          continue
         const shot = yield* store.renderShot(frame)
         current[hostId] = Object.assign({}, current[hostId], { screenshot: shot })
       }
@@ -345,7 +414,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     for (const [hostId, frame] of bootFrames) {
       const current = bootObserve[hostId]
       if (current === undefined) continue
-      if (videoStarts.has(hostId)) continue
+      if (bootObservedMeta.get(hostId)?.generationId !== undefined) continue
       const shot = yield* store.renderShot(frame)
       bootObserve = {
         ...bootObserve,
@@ -360,7 +429,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     Effect.gen(function* () {
       if (bootCaptured) return
       if (!bootReady && !force) return
-      const { observe, frames } = yield* observeAllUnlocked(true)
+      const { observe, frames } = yield* observeAllUnlocked(true, "boot")
       bootObserve = observe
       bootFrames = mergeFrames(bootFrames, frames)
       bootCaptured = true
@@ -378,7 +447,19 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   const markVideoStart = (hostId: string) =>
     lock.withPermit(
       Effect.sync(() => {
-        videoStarts.set(hostId, nowNs())
+        const previous = activeGeneration.get(hostId)
+        if (previous !== undefined) {
+          previous.tEndNs ??= nowNs()
+          activeGeneration.delete(hostId)
+        }
+        const generation: VideoGeneration = {
+          id: nextGenerationId++,
+          hostId,
+          tStartNs: nowNs(),
+        }
+        videoGenerations.push(generation)
+        activeGeneration.set(hostId, generation)
+        return generation.tStartNs
       }),
     )
 
@@ -410,6 +491,11 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   const unregister = (hostId: string) =>
     lock.withPermit(
       Effect.sync(() => {
+        const active = activeGeneration.get(hostId)
+        if (active !== undefined) {
+          active.tEndNs = nowNs()
+          activeGeneration.delete(hostId)
+        }
         registered.delete(hostId)
       }),
     )
@@ -468,7 +554,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
                 let frames = pendingFrames.get(index)
                 if (replayError === undefined) {
                   const observed = yield* Effect.exit(
-                    observeAllUnlocked(settledSteps.has(index)),
+                    observeAllUnlocked(settledSteps.has(index), index),
                   )
                   if (Exit.isSuccess(observed)) {
                     observe = mergeObservations(observe, observed.value.observe)
@@ -582,7 +668,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
           new Map<string, Terminal.CapturedFrame>()
         if (!keepSettledObservation) {
           // Re-settling an in-flight-settled step keeps settled: true.
-          const observed = yield* Effect.exit(observeAllUnlocked(wasSettled))
+          const observed = yield* Effect.exit(observeAllUnlocked(wasSettled, handle.index))
           if (Exit.isSuccess(observed)) {
             observe = mergeObservations(observe, observed.value.observe)
             frames = mergeFrames(frames, observed.value.frames)
@@ -699,12 +785,12 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         }
         if (index === undefined) {
           if (!bootCaptured && bootReady) {
-            const { observe, frames } = yield* observeAllUnlocked(true)
+            const { observe, frames } = yield* observeAllUnlocked(true, "boot")
             bootObserve = observe
             bootFrames = mergeFrames(bootFrames, frames)
             bootCaptured = true
           } else if (bootCaptured) {
-            const { observe, frames } = yield* observeAllUnlocked(true)
+            const { observe, frames } = yield* observeAllUnlocked(true, "boot")
             bootObserve = mergeObservations(bootObserve, observe)
             bootFrames = mergeFrames(bootFrames, frames)
           }
@@ -718,7 +804,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
         const previousObserve = observations.get(index) ?? {}
         const previousFrames = pendingFrames.get(index)
         const { observe: fresh, frames: freshFrames } =
-          yield* observeAllUnlocked(true)
+          yield* observeAllUnlocked(true, index)
         const observe = mergeObservations(previousObserve, fresh)
         const frames = mergeFrames(previousFrames, freshFrames)
         const previous = metas.get(index)
@@ -799,12 +885,112 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
                 ...(failedStep === undefined ? {} : { failedStep }),
               }
         yield* store.setOutcome(outcome)
-        const videos = (input.videos ?? []).map((video) => {
-          if (video.tStartNs !== undefined) return video
-          const tStartNs = video.host === undefined ? undefined : videoStarts.get(video.host)
-          return tStartNs === undefined ? video : { ...video, tStartNs }
+        const inputVideos = input.videos ?? []
+        const usedGenerations = new Set<number>()
+        const findGeneration = (video: VideoAttachment): VideoGeneration | undefined => {
+          if (video.host === undefined) return undefined
+          if (video.tStartNs !== undefined) {
+            return videoGenerations.find(
+              (generation) =>
+                generation.hostId === video.host &&
+                generation.tStartNs === video.tStartNs &&
+                !usedGenerations.has(generation.id),
+            )
+          }
+          const candidates = videoGenerations.filter(
+            (generation) =>
+              generation.hostId === video.host &&
+              !usedGenerations.has(generation.id),
+          )
+          return candidates.at(-1)
+        }
+        const videos = inputVideos.map((video) => {
+          const generation = findGeneration(video)
+          if (generation === undefined) return video
+          usedGenerations.add(generation.id)
+          if (video.durationMs !== undefined && Number.isFinite(video.durationMs)) {
+            // A finished video's duration anchors its own t = 0 at
+            // finishNs - durationMs, correcting cold-boot skew.
+            const finishNs = generation.tEndNs ?? nowNs()
+            const anchored = Math.max(
+              0,
+              Number(finishNs) - Math.round(video.durationMs * 1_000_000),
+            )
+            generation.anchorStartNs = String(anchored)
+            generation.durationMs = video.durationMs
+            return { ...video, tStartNs: generation.anchorStartNs }
+          }
+          generation.anchorStartNs = generation.tStartNs
+          return { ...video, tStartNs: video.tStartNs ?? generation.tStartNs }
         })
-        const path = yield* store.finalize(videos.length === 0 ? undefined : { videos })
+        const referencedShots = new Set<string>()
+        const adjustSlot = (
+          slot: number | "boot",
+          current: Record<string, ReplayObservation>,
+        ) =>
+          Effect.gen(function* () {
+            const metaMap =
+              slot === "boot" ? bootObservedMeta : stepObservedMeta.get(slot)
+            let changed = false
+            const next: Record<string, ReplayObservation> = { ...current }
+            for (const [hostId, observation] of Object.entries(current)) {
+              const meta = metaMap?.get(hostId)
+              if (meta?.generationId === undefined) {
+                if (observation.screenshot !== undefined)
+                  referencedShots.add(observation.screenshot)
+                continue
+              }
+              const generation = videoGenerations.find(
+                (candidate) => candidate.id === meta.generationId,
+              )
+              const updated: MutableObservation = Object.assign({}, observation)
+              delete updated.videoAtMs
+              delete updated.screenshot
+              if (
+                generation !== undefined &&
+                usedGenerations.has(generation.id)
+              ) {
+                const videoAtMs = videoAtMsFor(generation, meta.tNs)
+                if (videoAtMs !== undefined) updated.videoAtMs = videoAtMs
+                next[hostId] = updated
+                changed = true
+                continue
+              }
+              // This recording generation produced no video: strip dangling
+              // videoAtMs and attach a retained screenshot fallback.
+              let screenshot = meta.fallbackShot
+              if (screenshot === undefined) {
+                const frame = retainedFrames.get(slot)?.get(hostId)
+                if (frame !== undefined)
+                  screenshot = yield* store.renderShot(frame)
+              }
+              if (screenshot !== undefined) {
+                updated.screenshot = screenshot
+                referencedShots.add(screenshot)
+              }
+              next[hostId] = updated
+              changed = true
+            }
+            return { next, changed }
+          })
+        const bootAdjusted = yield* adjustSlot("boot", bootObserve)
+        if (bootAdjusted.changed) {
+          bootObserve = bootAdjusted.next
+          yield* writeBootUnlocked
+        }
+        for (const [index, observation] of observations) {
+          const adjusted = yield* adjustSlot(index, observation)
+          if (!adjusted.changed) continue
+          observations.set(index, adjusted.next)
+          yield* store.updateStep(index, { observe: adjusted.next })
+        }
+        const omittedShots = [...stagedShots].filter(
+          (shot) => !referencedShots.has(shot),
+        )
+        const path = yield* store.finalize({
+          ...(videos.length === 0 ? {} : { videos }),
+          ...(omittedShots.length === 0 ? {} : { omit: omittedShots }),
+        })
         finalized = path
         return path
       }),
