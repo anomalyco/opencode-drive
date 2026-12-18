@@ -101,7 +101,24 @@ describe("run exports", () => {
       ])
       expect(archive.files).toContain("replay.json")
       expect(archive.files.some((entry) => entry.startsWith("frames/"))).toBe(true)
-      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
+      // --export replay implies video: bundled under videos/<host>.mp4, no shots/.
+      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(false)
+      expect(archive.files).toContain("videos/alice.mp4")
+      expect(archive.replay.videos).toEqual([
+        expect.objectContaining({
+          host: "alice",
+          path: "videos/alice.mp4",
+          mime: "video/mp4",
+        }),
+      ])
+      expect(archive.readVideo("videos/alice.mp4")?.byteLength).toBeGreaterThan(0)
+      expect(typeof archive.replay.boot.observe.alice?.videoAtMs).toBe("number")
+      expect(
+        typeof archive.replay.steps[0]?.observe.alice?.videoAtMs,
+      ).toBe("number")
+      // The temporary MP4 and timeline are removed when only replay was requested.
+      expect(yield* exists(join(media, "recording-alice.mp4"))).toBe(false)
+      expect(yield* exists(join(media, "recording-alice.jsonl"))).toBe(false)
       expect(yield* exists(join(media, "replay"))).toBe(false)
     }),
   )
@@ -142,7 +159,20 @@ describe("run exports", () => {
       expect(yield* exists(value.report.recordings[0]!)).toBe(true)
       const archive = yield* readReplay(value.report.replay!)
       expect(archive.replay.outcome).toEqual({ status: "pass" })
-      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
+      expect(archive.files).toContain("videos/alice.mp4")
+      expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(false)
+      expect(archive.replay.videos).toEqual([
+        expect.objectContaining({
+          host: "alice",
+          path: "videos/alice.mp4",
+          mime: "video/mp4",
+        }),
+      ])
+      expect(typeof archive.replay.boot.observe.alice?.videoAtMs).toBe("number")
+      expect(
+        typeof archive.replay.steps[0]?.observe.alice?.videoAtMs,
+      ).toBe("number")
+      expect(archive.readVideo("videos/alice.mp4")?.byteLength).toBeGreaterThan(0)
     }),
   )
 

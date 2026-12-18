@@ -65,6 +65,8 @@ export const Observation = Schema.Struct({
   screenHash: Schema.optionalKey(Schema.String),
   stateHash: Schema.optionalKey(Schema.String),
   snapshot: Schema.optionalKey(Json),
+  /** Offset into this host's video where the observation was captured. */
+  videoAtMs: Schema.optionalKey(Schema.Number),
   settled: Schema.optionalKey(Schema.Boolean),
 })
 export interface Observation extends Schema.Schema.Type<typeof Observation> {}
@@ -170,6 +172,17 @@ export class ReplayStoreError extends Schema.TaggedError<ReplayStoreError>()(
   },
 ) {}
 
+/** One video bundled inside the replay archive under `videos/<name>.mp4`. */
+export const Video = Schema.Struct({
+  host: Schema.optionalKey(Schema.String),
+  path: Schema.String,
+  mime: Schema.optionalKey(Schema.String),
+  tStartNs: Schema.optionalKey(Schema.String),
+  durationMs: Schema.optionalKey(Schema.Number),
+  meta: Schema.optionalKey(Json),
+})
+export interface Video extends Schema.Schema.Type<typeof Video> {}
+
 /** The self-contained replay-v1 document stored as `replay.json`. */
 export const Replay = Schema.Struct({
   format: Schema.Literal("replay-v1"),
@@ -178,6 +191,7 @@ export const Replay = Schema.Struct({
   hosts: Schema.Array(Host),
   boot: Boot,
   steps: Schema.Array(Step),
+  videos: Schema.optionalKey(Schema.Array(Video)),
   outcome: Outcome,
 })
 export interface Replay extends Schema.Schema.Type<typeof Replay> {}

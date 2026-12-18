@@ -1,6 +1,6 @@
 import { closeSync, openSync, writeSync } from "node:fs"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import * as Effect from "effect/Effect"
 import * as Semaphore from "effect/Semaphore"
 import { Zip, ZipDeflate, ZipPassThrough } from "fflate"
@@ -13,10 +13,12 @@ import {
   ReplayStoreError,
   type Boot,
   type Host,
+  type Json,
   type Outcome,
   type Replay,
   type Source,
   type Step,
+  type Video,
 } from "./schema.js"
 
 export { ReplayStoreError }
@@ -129,6 +131,42 @@ function stripUndefined(value: unknown): unknown {
   return value
 }
 
+/** A finished MP4 to bundle into the replay archive at finalize. */
+export interface VideoAttachment {
+  /** Absolute path of the finished MP4 on disk. */
+  readonly file: string
+  readonly host?: string
+  /** Explicit archive path; defaults to `videos/<host>.mp4`. */
+  readonly path?: string
+  readonly mime?: string
+  readonly tStartNs?: string
+  readonly durationMs?: number
+  readonly meta?: Json
+}
+
+export interface FinalizeOptions {
+  readonly videos?: ReadonlyArray<VideoAttachment>
+}
+
+function videoArchivePath(video: VideoAttachment, used: Set<string>): string {
+  if (video.path !== undefined) {
+    if (
+      !video.path.startsWith("videos/") ||
+      video.path.length <= "videos/".length ||
+      video.path.includes("\\") ||
+      video.path.split("/").some((part) => part === ".." || part === ".")
+    )
+      throw new Error(`invalid video archive path: ${video.path}`)
+    return video.path
+  }
+  const raw = video.host ?? basename(video.file).replace(/\.[^.]+$/, "")
+  const safe = raw.replace(/[^A-Za-z0-9._-]/g, "_") || "video"
+  let name = safe
+  for (let index = 2; used.has(name); index += 1) name = `${safe}-${index}`
+  used.add(name)
+  return `videos/${name}.mp4`
+}
+
 export interface Store {
   /** The run media directory containing the replay archive. */
   readonly directory: string
@@ -150,7 +188,7 @@ export interface Store {
    * Atomically writes the `replay-<id>.replay.zip` archive into the run media
    * directory, removes the loose staging folder, and returns the archive path.
    */
-  finalize(): Effect.Effect<string, ReplayStoreError>
+  finalize(options?: FinalizeOptions): Effect.Effect<string, ReplayStoreError>
 }
 
 export const make = Effect.fn("ReplayStore.make")(function* (
@@ -294,9 +332,31 @@ export const make = Effect.fn("ReplayStore.make")(function* (
       }),
     )
 
-  const finalize = () =>
+  const finalize = (finalizeOptions: FinalizeOptions = {}) =>
     lock.withPermit(
       Effect.gen(function* () {
+        const usedVideoNames = new Set<string>()
+        const videos: Array<{ readonly entry: ZipEntry; readonly meta: Video }> = []
+        for (const video of finalizeOptions.videos ?? []) {
+          let archivePath: string
+          try {
+            archivePath = videoArchivePath(video, usedVideoNames)
+          } catch (cause) {
+            return yield* Effect.fail(error("replay.finalize", cause))
+          }
+          usedVideoNames.add(archivePath.slice("videos/".length, -".mp4".length))
+          videos.push({
+            entry: { path: archivePath, file: video.file },
+            meta: stripUndefined({
+              ...(video.host === undefined ? {} : { host: video.host }),
+              path: archivePath,
+              ...(video.mime === undefined ? {} : { mime: video.mime }),
+              ...(video.tStartNs === undefined ? {} : { tStartNs: video.tStartNs }),
+              ...(video.durationMs === undefined ? {} : { durationMs: video.durationMs }),
+              ...(video.meta === undefined ? {} : { meta: video.meta }),
+            }),
+          })
+        }
         const replay: Replay = stripUndefined({
           format: "replay-v1",
           id,
@@ -304,6 +364,7 @@ export const make = Effect.fn("ReplayStore.make")(function* (
           hosts: [...hosts],
           boot,
           steps: [...steps],
+          ...(videos.length === 0 ? {} : { videos: videos.map((video) => video.meta) }),
           outcome,
         })
         const encoded = yield* encodeReplay(replay).pipe(
@@ -316,6 +377,7 @@ export const make = Effect.fn("ReplayStore.make")(function* (
             path: relative,
             file: join(staging, relative),
           })),
+          ...videos.map((video) => video.entry),
         ].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
         const file = join(root, archiveName)
         yield* attempt("replay.finalize", async () => {

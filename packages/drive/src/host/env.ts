@@ -56,6 +56,7 @@ export interface EnvironmentOptions {
     readonly launch: () => Effect.Effect<OpenCodeSdk.OpenCode, EnvError>
     readonly kill: () => Effect.Effect<void, EnvError>
   }
+  readonly markVideoStart?: (hostId: string) => Effect.Effect<void, ReplayStoreError>
   readonly network: OpenCodeNetworkService
   readonly guard?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly reportUnexpectedExit?: (exit: UnexpectedHostExit) => Effect.Effect<void>
@@ -74,10 +75,20 @@ export interface EnvironmentController {
   ) => unknown
   readonly settleRecordings: () => Effect.Effect<{
     readonly paths: ReadonlyArray<string>
+    readonly videos: ReadonlyArray<SettledRecording>
     readonly exit: Exit.Exit<void, OpenCodeDriverError>
   }>
   readonly compatibility: () => ReadonlyArray<EndpointCompatibility>
   readonly recordings: () => ReadonlyArray<HostRecordingHandle>
+}
+
+/** One host recording after its finish() produced the final MP4 path. */
+export interface SettledRecording {
+  readonly host: string
+  readonly path: string
+  readonly timeline?: string
+  readonly mime?: string
+  readonly durationMs?: number
 }
 
 function messageOf(cause: unknown): string {
@@ -113,7 +124,7 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
   options: EnvironmentOptions,
 ) {
   const compatibilities: EndpointCompatibility[] = []
-  const recorded: HostRecordingHandle[] = []
+  const recorded: Array<{ readonly host: string; readonly handle: HostRecordingHandle }> = []
   const serverRunning = yield* Ref.make(false)
   const slots = new Map<string, EnvironmentHostSlot>()
   for (const { id, host } of options.hosts) {
@@ -193,11 +204,14 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
         llm: options.llm,
         recorder: options.recorder,
         exports: options.exports,
+        ...(options.markVideoStart === undefined
+          ? {}
+          : { markVideoStart: () => options.markVideoStart!(slot.id) }),
         reportCompatibility: (compatibility) => {
           compatibilities.push(compatibility)
         },
         addRecording: (recording) => {
-          recorded.push(recording)
+          recorded.push({ host: slot.id, handle: recording })
         },
         ...(options.reportUnexpectedExit === undefined
           ? {}
@@ -529,17 +543,36 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
 
   const settleRecordings = Effect.fn("Hosts.settleRecordings")(function* () {
     const results = yield* Effect.forEach(recorded, (recording) =>
-      recording.finish().pipe(
+      recording.handle.finish().pipe(
         Effect.mapError((cause) => driverError("recording.finish", cause)),
+        Effect.map((path) => ({ path, recording })),
         Effect.exit,
       ),
     )
     const paths: string[] = []
-    for (const result of results)
-      if (Exit.isSuccess(result)) paths.push(result.value)
+    const videos: SettledRecording[] = []
+    for (const result of results) {
+      if (!Exit.isSuccess(result)) continue
+      const { path, recording } = result.value
+      paths.push(path)
+      videos.push({
+        host: recording.host,
+        path,
+        ...(recording.handle.timeline === undefined
+          ? {}
+          : { timeline: recording.handle.timeline }),
+        ...(recording.handle.mime === undefined
+          ? {}
+          : { mime: recording.handle.mime }),
+        ...(recording.handle.durationMs === undefined
+          ? {}
+          : { durationMs: recording.handle.durationMs }),
+      })
+    }
     const settled = Exit.asVoidAll(results)
     return {
       paths,
+      videos,
       exit: settled,
     }
   })
@@ -553,6 +586,6 @@ export const makeEnvironment = Effect.fn("Hosts.makeEnvironment")(function* (
     hostApi,
     settleRecordings,
     compatibility: () => [...compatibilities],
-    recordings: () => [...recorded],
+    recordings: () => recorded.map((recording) => recording.handle),
   } satisfies EnvironmentController
 })

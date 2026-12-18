@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises"
 import { basename } from "node:path"
 import * as Effect from "effect/Effect"
 import * as Cause from "effect/Cause"
@@ -82,6 +83,7 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
       runnerOptions.export ?? getRunnerOptions().export,
     )
     const replay = exports.includes("replay")
+    const keepVideo = exports.includes("video")
     const script = runnerOptions.script ?? getRunnerOptions().script
     if (
       options === undefined ||
@@ -171,22 +173,62 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
     }
     const activeReplayRecorder = replayRecorder
     let replayReported = false
+    let settledVideos: ReadonlyArray<{
+      readonly host: string
+      readonly path: string
+      readonly timeline?: string
+      readonly mime?: string
+      readonly durationMs?: number
+    }> = []
+    let cleanedVideos = false
     const finalizeReplay = (
       input?: ReplayRecorder.FinalizeInput,
-    ): Effect.Effect<string | undefined, OpenCodeDriverError> =>
-      activeReplayRecorder === undefined
-        ? Effect.succeed<string | undefined>(undefined)
-        : activeReplayRecorder.finalize(input).pipe(
-            Effect.mapError((cause) => error("replay.finalize", cause)),
-            Effect.map((path) => path),
-            Effect.tap((path) =>
-              Effect.sync(() => {
-                if (replayReported) return
-                replayReported = true
-                reportExport("replay", path)
-              }),
-            ),
-          )
+    ): Effect.Effect<string | undefined, OpenCodeDriverError> => {
+      if (activeReplayRecorder === undefined)
+        return Effect.succeed<string | undefined>(undefined)
+      const videos = settledVideos.map((recording) => ({
+        file: recording.path,
+        host: recording.host,
+        mime: recording.mime ?? "video/mp4",
+        ...(recording.durationMs === undefined
+          ? {}
+          : { durationMs: recording.durationMs }),
+      }))
+      return activeReplayRecorder
+        .finalize({
+          ...input,
+          ...(videos.length === 0 ? {} : { videos }),
+        })
+        .pipe(
+          Effect.mapError((cause) => error("replay.finalize", cause)),
+          Effect.map((path) => path),
+          Effect.tap((path) =>
+            Effect.sync(() => {
+              if (replayReported) return
+              replayReported = true
+              reportExport("replay", path)
+            }),
+          ),
+          Effect.tap(() => {
+            if (!replay || keepVideo || cleanedVideos) return Effect.void
+            cleanedVideos = true
+            return Effect.promise(() =>
+              Promise.all(
+                settledVideos.flatMap((recording) => [
+                  rm(recording.path, { force: true }).catch(() => undefined),
+                  ...(recording.timeline === undefined
+                    ? []
+                    : [
+                        rm(recording.timeline, { force: true }).catch(
+                          () => undefined,
+                        ),
+                      ]),
+                ]),
+              ).then(() => undefined),
+            )
+          }),
+        )
+    }
     const withReplay = (
       report: RunReport,
       replay: string | undefined,
@@ -239,6 +281,12 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
         launch: () => prepared.server.launch(),
         kill: () => prepared.server.kill(),
       },
+      ...(activeReplayRecorder === undefined
+        ? {}
+        : {
+            markVideoStart: (hostId: string) =>
+              activeReplayRecorder.markVideoStart(hostId),
+          }),
       network: prepared.network,
       exports,
       guard,
@@ -311,12 +359,16 @@ const makeWithServices = <const HS extends Hosts, Net extends boolean = false>(
           recordings.exit,
           toolsExit,
         ])
-        const recordingPaths = [
-          ...new Set([
-            ...(Exit.isSuccess(baseExit) ? baseExit.value.recordings : []),
-            ...recordings.paths,
-          ]),
-        ]
+        settledVideos = recordings.videos
+        const replayOnly = replay && !keepVideo
+        const recordingPaths = replayOnly
+          ? []
+          : [
+              ...new Set([
+                ...(Exit.isSuccess(baseExit) ? baseExit.value.recordings : []),
+                ...recordings.paths,
+              ]),
+            ]
         yield* Effect.sync(() => {
           for (const recording of recordingPaths)
             reportExport("recording", recording)

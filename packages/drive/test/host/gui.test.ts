@@ -1,9 +1,11 @@
 import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { OpenCodeDriver, gui } from "../../src/index.js"
+import { runMediaDirectory } from "../../src/instance/media.js"
+import { readReplay } from "../../src/replay/node.js"
 import type { Observation, StepRecorder } from "../../src/index.js"
 import type { GuiInstance } from "../../src/host/gui.js"
 import type { Frontend } from "../../src/client/protocol.js"
@@ -689,6 +691,114 @@ describe("gui host", () => {
             reason: "start-failed",
           })
           expect(failure.message).toContain("gui() requires binary or checkout")
+        }),
+      ),
+    30_000,
+  )
+
+  it.live(
+    "records gui video with --export replay and --export video",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const root = yield* temporary
+          const binary = yield* fakeRuneBinary(root, "opencode-desktop")
+          const runGui = (exports: ReadonlyArray<"replay" | "video">) =>
+            OpenCodeDriver.useReport(
+              {
+                keepArtifacts: true,
+                hosts: {
+                  desktop: gui({
+                    binary,
+                    env: { FAKE_RUNE_MARK: "record", FAKE_RUNE_VIDEO: "1" },
+                    scale: 1,
+                  }),
+                },
+                opencode: { command: fakeOpenCode },
+              },
+              (ctx) =>
+                Effect.gen(function* () {
+                  yield* ctx.hosts.desktop.waitFor("Fake Rune")
+                  yield* Effect.sleep(130)
+                  yield* ctx.hosts.desktop.submit("hello")
+                  yield* ctx.hosts.desktop.waitFor("hello")
+                  yield* Effect.sleep(130)
+                  return ctx.artifacts
+                }),
+              { export: exports },
+            )
+          const cleanup = (artifacts: string) =>
+            Effect.promise(async () => {
+              const media = runMediaDirectory(artifacts)
+              await rm(artifacts, { recursive: true, force: true })
+              await rm(dirname(media), { recursive: true, force: true })
+            }).pipe(Effect.ignore)
+
+          const replayed = yield* runGui(["replay"])
+          yield* Effect.addFinalizer(() => cleanup(replayed.value))
+          const replayMedia = runMediaDirectory(replayed.value)
+          expect(replayed.report.replay).toBe(
+            join(replayMedia, `replay-${basename(replayed.value)}.replay.zip`),
+          )
+          expect(replayed.report.recordings).toEqual([])
+          const archive = yield* readReplay(replayed.report.replay!)
+          expect(archive.files).toContain("videos/desktop.mp4")
+          expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(false)
+          expect(archive.replay.videos).toEqual([
+            expect.objectContaining({
+              host: "desktop",
+              path: "videos/desktop.mp4",
+              mime: "video/mp4",
+            }),
+          ])
+          expect(archive.replay.videos?.[0]?.durationMs).toBeGreaterThan(0)
+          expect(typeof archive.replay.boot.observe.desktop?.videoAtMs).toBe("number")
+          expect(
+            typeof archive.replay.steps[0]?.observe.desktop?.videoAtMs,
+          ).toBe("number")
+          expect(archive.replay.boot.observe.desktop?.screenshot).toBeUndefined()
+          expect(archive.readVideo("videos/desktop.mp4")?.byteLength).toBeGreaterThan(0)
+          expect(
+            yield* Effect.promise(() =>
+              Bun.file(join(replayMedia, "recording-desktop.mp4")).exists(),
+            ),
+          ).toBe(false)
+
+          const videoOnly = yield* runGui(["video"])
+          yield* Effect.addFinalizer(() => cleanup(videoOnly.value))
+          const videoMedia = runMediaDirectory(videoOnly.value)
+          expect(videoOnly.report.replay).toBeUndefined()
+          expect(videoOnly.report.recordings).toEqual([
+            join(videoMedia, "recording-desktop.mp4"),
+          ])
+          const recording = videoOnly.report.recordings[0]!
+          expect(yield* Effect.promise(() => Bun.file(recording).exists())).toBe(true)
+          const probed = Bun.spawnSync(
+            [
+              "ffprobe",
+              "-v",
+              "error",
+              "-select_streams",
+              "v:0",
+              "-show_entries",
+              "stream=codec_name,pix_fmt",
+              "-of",
+              "json",
+              recording,
+            ],
+            { stdout: "pipe", stderr: "pipe" },
+          )
+          expect(probed.exitCode, probed.stderr.toString()).toBe(0)
+          const info = JSON.parse(probed.stdout.toString()) as {
+            readonly streams: ReadonlyArray<{
+              readonly codec_name: string
+              readonly pix_fmt: string
+            }>
+          }
+          expect(info.streams[0]).toMatchObject({
+            codec_name: "h264",
+            pix_fmt: "yuv420p",
+          })
         }),
       ),
     30_000,

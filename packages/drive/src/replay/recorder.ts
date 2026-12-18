@@ -17,7 +17,7 @@ import type {
   Observation as ReplayObservation,
   Outcome,
 } from "./schema.js"
-import type { ReplayStoreError, StepPatch, Store } from "./store.js"
+import type { ReplayStoreError, StepPatch, Store, VideoAttachment } from "./store.js"
 
 export interface ReplayRecorderOptions {
   /** Monotonic clock in milliseconds; defaults to performance.now(). */
@@ -35,6 +35,8 @@ export interface FinalizeInput {
   /** Cause of the uncaught failure, used to attribute failedStep. */
   readonly cause?: Cause.Cause<unknown>
   readonly failedStep?: number
+  /** Finished MP4 files to bundle into the archive under `videos/`. */
+  readonly videos?: ReadonlyArray<VideoAttachment>
 }
 
 export interface ReplayRecorder {
@@ -76,6 +78,11 @@ export interface ReplayRecorder {
   ) => Effect.Effect<string, ReplayStoreError>
   /** Captures boot observations now, after all auto hosts have registered. */
   readonly captureBoot: () => Effect.Effect<void, ReplayStoreError>
+  /**
+   * Records that a host's video recording started at this instant (the same
+   * monotonic clock as tStartNs), so observations carry videoAtMs.
+   */
+  readonly markVideoStart: (hostId: string) => Effect.Effect<void, ReplayStoreError>
   /** The most recent step recorded with a failure, if any. */
   readonly lastFailedStep: () => number | undefined
   /** Number of steps appended so far. */
@@ -195,6 +202,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   const lock = yield* Semaphore.make(1)
 
   const registered = new Map<string, RegisteredHost>()
+  const videoStarts = new Map<string, string>()
   const actions = new Map<number, Action>()
   const observations = new Map<number, Record<string, ReplayObservation>>()
   const metas = new Map<number, Json>()
@@ -222,6 +230,13 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
   let lastFailed: number | undefined
   let finalized: string | undefined
 
+  const videoAtMsFor = (hostId: string): number | undefined => {
+    const start = videoStarts.get(hostId)
+    if (start === undefined) return undefined
+    const elapsedMs = (Number(nowNs()) - Number(start)) / 1_000_000
+    return Math.max(0, Math.round(elapsedMs * 1000) / 1000)
+  }
+
   const observeAllUnlocked = (settled: boolean) =>
     Effect.gen(function* () {
       const observe: Record<string, ReplayObservation> = {}
@@ -232,13 +247,27 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
           Effect.catchCause(() => Effect.succeed(undefined)),
         )
         if (observed === undefined) continue
+        const videoAtMs = videoAtMsFor(entry.id)
+        const videoBacked = videoStarts.has(entry.id)
         if (observed.kind === "terminal") {
           const frame = observed.frame
           const relative = yield* store.writeFrame(frame)
-          frames.set(entry.id, frame)
+          if (!videoBacked) frames.set(entry.id, frame)
           observe[entry.id] = {
             frame: relative,
             screenHash: screenHash(frame),
+            ...(videoAtMs === undefined ? {} : { videoAtMs }),
+            settled,
+          }
+        } else if (videoBacked) {
+          // Video-backed image hosts are reconstructed from their video, so
+          // skip redundant per-step PNG shots in the archive.
+          observe[entry.id] = {
+            screenHash: imageHash(observed.png),
+            ...(observed.snapshot === undefined
+              ? {}
+              : { snapshot: toJson(observed.snapshot) }),
+            ...(videoAtMs === undefined ? {} : { videoAtMs }),
             settled,
           }
         } else {
@@ -292,6 +321,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
       }
       const current = { ...observations.get(index) }
       for (const [hostId, frame] of frames) {
+        if (videoStarts.has(hostId)) continue
         const shot = yield* store.renderShot(frame)
         current[hostId] = Object.assign({}, current[hostId], { screenshot: shot })
       }
@@ -315,6 +345,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     for (const [hostId, frame] of bootFrames) {
       const current = bootObserve[hostId]
       if (current === undefined) continue
+      if (videoStarts.has(hostId)) continue
       const shot = yield* store.renderShot(frame)
       bootObserve = {
         ...bootObserve,
@@ -341,6 +372,13 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
       Effect.gen(function* () {
         bootReady = true
         yield* ensureBootUnlocked(true)
+      }),
+    )
+
+  const markVideoStart = (hostId: string) =>
+    lock.withPermit(
+      Effect.sync(() => {
+        videoStarts.set(hostId, nowNs())
       }),
     )
 
@@ -761,7 +799,12 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
                 ...(failedStep === undefined ? {} : { failedStep }),
               }
         yield* store.setOutcome(outcome)
-        const path = yield* store.finalize()
+        const videos = (input.videos ?? []).map((video) => {
+          if (video.tStartNs !== undefined) return video
+          const tStartNs = video.host === undefined ? undefined : videoStarts.get(video.host)
+          return tStartNs === undefined ? video : { ...video, tStartNs }
+        })
+        const path = yield* store.finalize(videos.length === 0 ? undefined : { videos })
         finalized = path
         return path
       }),
@@ -777,6 +820,7 @@ export const make = Effect.fn("ReplayRecorder.make")(function* (
     settled,
     event,
     captureBoot,
+    markVideoStart,
     finalize,
     lastFailedStep: () => lastFailed,
     stepCount: () => (lastIndex === undefined ? 0 : lastIndex + 1),

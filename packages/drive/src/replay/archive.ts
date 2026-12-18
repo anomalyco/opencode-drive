@@ -33,7 +33,7 @@ export interface ReplayArchive {
   readonly replay: Replay
   /** Absolute archive path when read from disk; absent for in-memory bytes. */
   readonly path?: string
-  /** Sorted paths of every file in the archive (`replay.json`, `shots/…`, `frames/…`). */
+  /** Sorted paths of every file in the archive (`replay.json`, `shots/…`, `frames/…`, `videos/…`). */
   readonly files: ReadonlyArray<string>
   /** Raw bytes of one archive entry by its path inside the zip. */
   read(path: string): Uint8Array | undefined
@@ -43,6 +43,8 @@ export interface ReplayArchive {
   readFrame(path: string): TerminalFrame | undefined
   /** Raw PNG/image bytes of one `shots/*` entry. */
   readShot(path: string): Uint8Array | undefined
+  /** Raw MP4 bytes of one `videos/*` entry (zero-copy for STORED videos). */
+  readVideo(path: string): Uint8Array | undefined
 }
 
 /**
@@ -281,6 +283,10 @@ export function openReplayArchive(
     },
     readShot: (entry) => {
       if (!entry.startsWith("shots/")) return undefined
+      return read(entry)
+    },
+    readVideo: (entry) => {
+      if (!entry.startsWith("videos/")) return undefined
       return read(entry)
     },
   }

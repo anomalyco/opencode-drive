@@ -1,9 +1,11 @@
+import { join } from "node:path"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Ref from "effect/Ref"
 import * as Scope from "effect/Scope"
 import type { Frontend, Image } from "../client/protocol.js"
 import * as OpenCodeRune from "../driver/rune.js"
+import { startImageRecording, type ImageRecording } from "../recording/image.js"
 import * as OpenCodeUi from "../driver/ui.js"
 import type { EndpointCompatibility } from "../simulation/connector.js"
 import type { TuiBaseQueries, TuiError, TuiHelpers, TuiOps } from "./tui.js"
@@ -172,6 +174,8 @@ export function gui(
     submit: (i, args) => i.ui.submit(args.text).pipe(Effect.asVoid),
   }
 
+  let recordingCount = 0
+
   function act<K extends keyof GuiOps>(
     i: GuiInstance,
     op: K,
@@ -231,6 +235,56 @@ export function gui(
           Effect.onError(() => Scope.close(scope, Exit.void)),
         )
         ctx.reportCompatibility?.(launched.compatibility)
+        let recording: ImageRecording | undefined
+        const recordVideo =
+          ctx.exports.includes("video") || ctx.exports.includes("replay")
+        if (recordVideo) {
+          const media = yield* ctx.instance.media
+          recordingCount += 1
+          const name =
+            recordingCount === 1
+              ? `recording-${ctx.hostId}`
+              : `recording-${ctx.hostId}-${recordingCount}`
+          const output = join(media, `${name}.mp4`)
+          if (ctx.markVideoStart !== undefined)
+            yield* ctx.markVideoStart().pipe(
+              Effect.mapError(
+                (cause) =>
+                  new HostError({
+                    host: ctx.hostId,
+                    reason: "start-failed",
+                    message: messageOf(cause),
+                  }),
+              ),
+            )
+          const activeRecording = yield* startImageRecording({
+            capture: () =>
+              launched.ui.captureImage().pipe(
+                Effect.map((frame) => new Uint8Array(Buffer.from(frame.data, "base64"))),
+              ),
+            output,
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new HostError({
+                  host: ctx.hostId,
+                  reason: "start-failed",
+                  message: messageOf(cause),
+                }),
+            ),
+          )
+          recording = activeRecording
+          const handle = activeRecording
+          yield* Effect.addFinalizer(() => handle.dispose().pipe(Effect.ignore))
+          ctx.addRecording?.({
+            path: output,
+            mime: "video/mp4",
+            get durationMs() {
+              return handle.durationMs()
+            },
+            finish: () => handle.finish(),
+          })
+        }
         const stopping = yield* Ref.make(false)
         yield* launched.failure.pipe(
           Effect.catch((cause) =>
@@ -258,6 +312,7 @@ export function gui(
           beginStop: () => Ref.set(stopping, true),
           close: () =>
             Effect.gen(function* () {
+              if (recording !== undefined) yield* recording.stop()
               yield* launched.stop
               yield* Scope.close(scope, Exit.void)
             }),

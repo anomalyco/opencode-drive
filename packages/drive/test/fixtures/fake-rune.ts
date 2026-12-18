@@ -22,6 +22,10 @@ if (process.env.RUNE_DIRS_ROOT) {
 }
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+const pngVideo =
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAEUlEQVR4nGNkqGcAAhYGMAAABiwAhQHKmNgAAAAASUVORK5CYII="
+const capturePng = process.env.FAKE_RUNE_VIDEO === "1" ? pngVideo : png
+const captureSize = process.env.FAKE_RUNE_VIDEO === "1" ? 2 : 1
 let screen = "Fake Rune"
 
 const elements = [
@@ -143,7 +147,13 @@ function respond(
     case "ui.snapshot":
       return snapshot()
     case "ui.captureImage":
-      return { format: "png", width: 1, height: 1, scale: 1, data: png }
+      return {
+        format: "png",
+        width: captureSize,
+        height: captureSize,
+        scale: 1,
+        data: capturePng,
+      }
     case "ui.matches":
       return screen.includes(params?.text ?? "")
     case "ui.type":

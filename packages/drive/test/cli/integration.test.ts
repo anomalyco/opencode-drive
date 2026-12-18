@@ -109,8 +109,43 @@ describe("opencode-drive", () => {
     expect(archive.replay.source.script).toBe(fixture("script.ts"))
     expect(archive.replay.outcome).toEqual({ status: "pass" })
     expect(archive.files).toContain("replay.json")
-    expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(true)
+    expect(archive.files).toContain("videos/tui.mp4")
+    expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(false)
     expect(archive.files.some((entry) => entry.startsWith("frames/"))).toBe(true)
+    expect(typeof archive.replay.boot.observe.tui?.videoAtMs).toBe("number")
+  }, 60_000)
+
+  test("--export replay implies video, prints only replay, and cleans the temp MP4", async () => {
+    const root = await temporary()
+    const child = spawn(["run", fixture("script.ts"), "--export", "replay"], root)
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(status, stderr).toBe(0)
+    const artifacts = await artifactPath(root)
+    const media = runOutputDirectory(root, artifacts)
+    const replayZip = join(media, `replay-${basename(artifacts)}.replay.zip`)
+    const lines = stdout.split("\n").filter((line) => line.length > 0)
+    expect(lines).toEqual([`replay: ${replayZip}`])
+    expect(await Bun.file(replayZip).exists()).toBe(true)
+    expect(await Bun.file(join(media, "recording-tui.mp4")).exists()).toBe(false)
+    expect(await Bun.file(join(media, "recording-tui.jsonl")).exists()).toBe(false)
+    const archive = readReplaySync(replayZip)
+    expect(archive.files).toContain("videos/tui.mp4")
+    expect(archive.files.some((entry) => entry.startsWith("shots/"))).toBe(false)
+    expect(archive.replay.videos).toEqual([
+      expect.objectContaining({
+        host: "tui",
+        path: "videos/tui.mp4",
+        mime: "video/mp4",
+      }),
+    ])
+    expect(typeof archive.replay.boot.observe.tui?.videoAtMs).toBe("number")
+    expect(
+      typeof archive.replay.steps[0]?.observe.tui?.videoAtMs,
+    ).toBe("number")
   }, 60_000)
 
   test("exports nothing by default", async () => {

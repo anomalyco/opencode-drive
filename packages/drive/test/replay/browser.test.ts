@@ -7,6 +7,7 @@ import {
   readReplay,
   readReplaySync,
   screenHash,
+  Video,
 } from "../../src/replay/index.js"
 
 const replay = {
@@ -57,6 +58,7 @@ describe("browser-safe replay entry", () => {
         "replay.json": new TextEncoder().encode(JSON.stringify(replay)),
         "frames/frame.json": frameBytes,
         "shots/shot.png": new Uint8Array([137, 80, 78, 71]),
+        "videos/tui.mp4": new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]),
       })
       const archive = yield* readReplay(bytes)
       expect(archive.path).toBeUndefined()
@@ -64,6 +66,11 @@ describe("browser-safe replay entry", () => {
       expect(archive.replay.source.tool).toBe("custom-tool")
       expect(archive.readFrame("frames/frame.json")?.cols).toBe(1)
       expect(archive.readShot("shots/shot.png")).toEqual(new Uint8Array([137, 80, 78, 71]))
+      expect(archive.readVideo("videos/tui.mp4")).toEqual(
+        new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]),
+      )
+      expect(archive.readVideo("shots/shot.png")).toBeUndefined()
+      expect(Video).toBeDefined()
       expect(readReplaySync(bytes).replay).toEqual(replay)
       expect(screenHash(frame)).toMatch(/^sha256:[0-9a-f]{64}$/)
       expect(maskScreenText("1.2s")).toBe("<duration>")

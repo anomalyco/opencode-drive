@@ -8,6 +8,19 @@ export {
   type RecordingClip,
 } from "./edit.js"
 export { encodeFrames, type EncodeOptions, type ImageFrame } from "./encode.js"
+export {
+  dedupeImageFrames,
+  encodeImageSequence,
+  ImagePollingIntervalMs,
+  samePngBytes,
+  startImageRecording,
+  type DedupedImageFrames,
+  type EncodeImageSequenceOptions,
+  type ImageFrameCapture,
+  type ImageFrameSegment,
+  type ImageRecording,
+  type ImageRecordingOptions,
+} from "./image.js"
 export { exportRecording, type ExportRecordingOptions, type ExportRecordingResult } from "./export.js"
 export { appendMark, loadAnnotations, marksPath } from "./marks.js"
 export {

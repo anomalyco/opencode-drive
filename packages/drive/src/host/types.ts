@@ -39,6 +39,9 @@ export interface PrepareContext {
 export interface HostRecordingHandle {
   readonly path: string
   readonly timeline?: string
+  readonly mime?: string
+  /** Known when finish() completes, so the replay video can carry exact duration. */
+  readonly durationMs?: number
   readonly finish: () => Effect.Effect<string, unknown>
 }
 
@@ -61,6 +64,11 @@ export interface HostContext {
   readonly recorder: StepRecorder
   /** Run-level exports selected for this run (for hosts that can record video). */
   readonly exports: ReadonlyArray<ExportKind>
+  /**
+   * Marks the instant this host's video recording began on the replay
+   * recorder's monotonic clock, so observations carry aligned videoAtMs.
+   */
+  readonly markVideoStart?: () => Effect.Effect<void, ReplayStoreError>
   /** Records an endpoint compatibility for RunReport.compatibility. */
   readonly reportCompatibility?: (compatibility: EndpointCompatibility) => void
   /** Keeps a recording across host stops so RunReport.recordings includes it. */
