@@ -1,5 +1,11 @@
 # opencode-drive
 
+## 3.0.1
+
+### Patch Changes
+
+- 1e9b415: Fix `gui()` timing out at startup against Rune builds that show the unified model picker, whose trigger has no provider label.
+
 ## 3.0.0
 
 ### Major Changes
