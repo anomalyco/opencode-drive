@@ -86,6 +86,16 @@ describe("OpenCodeRune", () => {
         viewport: { cols: 1280, rows: 800 },
         display: { scale: 2, theme: "dark" },
       })
+      expect(yield* Effect.promise(() => Bun.file(defaults).json())).not.toHaveProperty("recording")
+      const recording = join(root, "media", "recording-test.mp4")
+      const withRecording = yield* OpenCodeRune.writeManifest(join(root, "registry"), "rune-recording", {
+        endpoints,
+        media: join(root, "media"),
+        recording: { video: recording, fps: 30 },
+      })
+      expect(yield* Effect.promise(() => Bun.file(withRecording).json())).toMatchObject({
+        recording: { video: recording, fps: 30 },
+      })
     })))
 
   it.effect("runs a binary and builds a checkout", () =>
@@ -211,6 +221,19 @@ describe("OpenCodeRune", () => {
         viewport: { cols: 1000, rows: 700 },
         display: { scale: 1, theme: "light" },
       })
+      const recorded = yield* OpenCodeRune.allocate(instance, { id: "recorded", recording: true })
+      expect(recorded.recording).toEqual({
+        video: join(artifacts, "media", "recording-recorded.mp4"),
+        fps: 30,
+      })
+      expect(yield* Effect.promise(() => Bun.file(recorded.manifest).json())).toMatchObject({
+        recording: {
+          video: join(artifacts, "media", "recording-recorded.mp4"),
+          fps: 30,
+        },
+      })
+      const aliceRecording = yield* OpenCodeRune.allocate(instance, { id: "alice", recording: true })
+      expect(aliceRecording.recording?.video.endsWith("recording-alice.mp4")).toBe(true)
     })))
 
   it.effect("rejects host ids that escape or name no host directory", () =>

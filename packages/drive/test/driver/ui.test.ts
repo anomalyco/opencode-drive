@@ -257,6 +257,31 @@ describe("OpenCodeUi", () => {
     })
   })
 
+  it.live("finishes an image frontend's native recording through ui.recording.finish", () => {
+    const peer = startTransportPeer(
+      ({ request, socket }) => {
+        if (request.method === "ui.recording.finish") {
+          sendResult(socket, request, { path: "/tmp/recording-rune.mp4" })
+          return
+        }
+        sendResult(socket, request, state)
+      },
+      { surface: "image" },
+    )
+
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => peer.stop()))
+      const connection = yield* SimulationConnector.ui(peer.url, { surface: "image" })
+      expect(SimulationConnector.supportsUiCapability(connection, "ui.recording.finish")).toBe(true)
+      const ui = OpenCodeUi.makeImage(connection)
+      expect("finishRecording" in ui).toBe(true)
+      expect(yield* ui.finishRecording()).toBe("/tmp/recording-rune.mp4")
+      expect(peer.received.map(({ request }) => request)).toEqual([
+        { jsonrpc: "2.0", id: 1, method: "ui.recording.finish" },
+      ])
+    })
+  })
+
   it.live("treats a handshake without a surface as a terminal that answers ui.capture", () => {
     // An endpoint from before surfaces: no surface field, and it offers whatever was asked, ui.captureImage included.
     const peer = startTransportPeer(({ request, socket }) => sendResult(socket, request, frame), {

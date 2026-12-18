@@ -193,7 +193,11 @@ checkout with `cargo build -p opencode-desktop` when no binary is given,
 connects over the image surface, waits for the composer (and the configured
 model picker when `config.model` is set) before the program starts, reports
 compatibility, and races unexpected exit like other hosts. Its host metadata
-records `viewport`, `scale`, and `theme`; it has no terminal recording.
+records `viewport`, `scale`, and `theme`. For video exports it writes
+`recording: { video, fps: 30 }` into the launch manifest and finishes Rune's
+native recording through `ui.recording.finish` (offered as an optional
+capability); older Rune builds without that capability still boot, and replay
+falls back to `shots/*.png` observations for that host.
 
 ### LLM host
 
@@ -350,7 +354,8 @@ database. The per-run manifest in `<artifacts>/drive/<name>.json` (selected by
 `OPENCODE_DRIVE`) plus `DRIVE_REGISTRY_DIR` is how the TS TUI and Rust TUI
 learn endpoints, viewport, media directory, and recording timeline; Rune hosts
 get their own manifest under `<artifacts>/hosts/<id>/drive/` for the endpoint,
-media, viewport, and display. `ctx.environment` exposes the isolation
+media, viewport, display, and optional native video recording destination.
+`ctx.environment` exposes the isolation
 variables for external processes.
 
 ## Dependency direction

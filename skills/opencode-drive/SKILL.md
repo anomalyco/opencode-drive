@@ -134,7 +134,10 @@ Host kinds:
   actions: numeric `focus`/`click` resolve once against `state()`, and
   `click` also accepts `Element`/`SemanticNode` targets (`focus` accepts
   `Element`). Queries are the same minus `capture`, plus `captureImage()`.
-  No recording.
+  When video is exported, Rune records natively (manifest
+  `recording: { video, fps: 30 }`, finish through `ui.recording.finish`);
+  older Rune builds without that capability still boot and replay falls back to
+  `shots/*.png` observations.
 - **`llm(options?)`** — simulated model service. Queries: `queue`, `send`,
   `serve`, `title`, `calls`, `take`; op `respond` (helper `respond`).
   Options `requestTimeout`, `settlementTimeout`.
@@ -425,10 +428,12 @@ after an `env` stop/start, is `recording-<hostId>-2.mp4`). `run` prints
 `recording: <absolute path>` on stdout for each standalone video.
 `RunReport.recordings` lists every standalone exported video, including hosts
 stopped mid-run. `--export replay` implies video but bundles the MP4 in the
-archive and removes the temporary file. `gui()` hosts poll `ui.captureImage()`
-every 100ms (non-overlapping), deduplicate consecutive identical PNGs with
-exact timestamps, and encode an H.264 `yuv420p` MP4 via ffmpeg with
-`-g 15`/`+faststart`. Scripts have no `recording` option, no `replay: false`,
+archive and removes the temporary file. `gui()` hosts use Rune's native
+recording: the launch manifest includes `recording: { video, fps: 30 }`, Drive
+offers `ui.recording.finish` as an optional capability, and Rune returns the
+already-encoded MP4 `{ path }`. If an older Rune build lacks
+`ui.recording.finish`, `gui()` still boots and replay falls back to
+`shots/*.png` observations for that host. Scripts have no `recording` option, no `replay: false`,
 and no runner options on `OpenCodeDriver.use`; programmatic
 `OpenCodeDriver.make`/`useReport` take `export` (default none).
 

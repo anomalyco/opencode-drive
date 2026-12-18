@@ -85,13 +85,22 @@ export const UiRpcs = RpcGroup.make(
   }),
 )
 
+// Both surfaces finish a native recording through the same RPC tag: the
+// terminal returns its timeline path string, the image surface returns { path }
+// with Rune's already-encoded MP4.
+const RecordingFinish = Schema.Union([
+  Terminal.RecordingFinish,
+  Image.FinishRecordingResponse,
+])
+
 export const TerminalRpcs = RpcGroup.make(
   request("ui.capture", { success: Terminal.CapturedFrame }),
-  request("ui.recording.finish", { success: Terminal.RecordingFinish }),
+  request("ui.recording.finish", { success: RecordingFinish }),
 )
 
 export const ImageRpcs = RpcGroup.make(
   request("ui.captureImage", { success: Image.CapturedFrame }),
+  request(Image.FinishRecordingMethod, { success: RecordingFinish }),
 )
 
 export const BackendRpcs = RpcGroup.make(

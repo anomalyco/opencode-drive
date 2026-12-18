@@ -13,9 +13,9 @@ raw `act({ host, op, args })` action.
 
 ## Requirements
 
-OpenCode Drive requires [Bun](https://bun.sh/) 1.3.14 or newer. MP4 recording
-export also requires `ffmpeg` on `PATH`. Repository development, CI, and
-releases use Bun 1.4.2.
+OpenCode Drive requires [Bun](https://bun.sh/) 1.3.14 or newer. TUI MP4
+recording export also requires `ffmpeg` on `PATH`; Rune records GUI video
+natively. Repository development, CI, and releases use Bun 1.4.2.
 
 Effect programs must use `effect@4.0.1`, Drive's exact peer dependency. The
 exact `@opencode/client` version is pinned in [`package.json`](package.json),
@@ -351,9 +351,13 @@ are the same minus `capture`, plus `captureImage()` returning Rune's PNG frame.
 `screenshot(name?)` saves that image. Coordinates and sizes (mouse, click
 positions, element bounds, resize) are logical points. On macOS the Cmd key is
 `super`; elsewhere Rune maps `ctrl` to the shortcut modifier. Rune renders with
-Mesa lavapipe on Linux when `VK_ICD_FILENAMES` is unset, needs no GPU or display,
-and does not support recording. This is the only desktop host; there is no
-Electron/Playwright desktop path.
+Mesa lavapipe on Linux when `VK_ICD_FILENAMES` is unset and needs no GPU or
+display. When video is exported, `gui()` asks Rune to record natively through
+the launch manifest (`recording: { video, fps: 30 }`) and finishes through
+`ui.recording.finish`; if an older Rune build does not advertise that optional
+capability it still boots and replay falls back to screenshot observations for
+that host. This is the only desktop host; there is no Electron/Playwright
+desktop path.
 
 ```ts
 import { Effect } from "effect"
@@ -893,12 +897,14 @@ next file is `recording-<hostId>-2.mp4`. `run` prints
 
 - `tui()` hosts record the terminal timeline and export H.264 MP4 with
   `-movflags +faststart` and half-second keyframes.
-- `gui()` hosts poll `ui.captureImage()` every 100ms in a background fiber
-  (non-overlapping: capture first, then sleep the remaining interval), stamp
-  each PNG relative to recording start, deduplicate consecutive identical PNGs
-  while preserving the final timestamp, and encode the sequence with ffmpeg's
-  concat demuxer (exact per-frame `duration` lines, `scale=trunc(iw/2)*2:trunc(ih/2)*2`,
-  `libx264 -pix_fmt yuv420p -g 15 -movflags +faststart`).
+- `gui()` hosts use Rune's native video recording: when video is needed the
+  Rune launch manifest includes `recording: { video, fps: 30 }` and Drive offers
+  `ui.recording.finish` as an optional capability. When Rune negotiates it,
+  `ui.recording.finish` returns `{ path }` with Rune's already-encoded MP4 and
+  the recording is wired into `ctx.addRecording`/`settleRecordings` like TUI
+  recordings. If an older Rune build does not advertise `ui.recording.finish`,
+  it still connects and boots; `--export replay` falls back to
+  `shots/*.png` observations for that host.
 
 ```ts
 import { Effect } from "effect"

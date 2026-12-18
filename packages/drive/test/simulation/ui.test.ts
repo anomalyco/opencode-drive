@@ -123,6 +123,7 @@ describe("OpenCode UI simulation transport", () => {
     expect(Schema.decodeUnknownSync(Terminal.Request)({ jsonrpc: "2.0", id: 1, method: "ui.capture" }).method).toBe("ui.capture")
     expect(() => Schema.decodeUnknownSync(Terminal.Request)({ jsonrpc: "2.0", id: 1, method: "ui.captureImage" })).toThrow()
     expect(Schema.decodeUnknownSync(Image.Request)({ jsonrpc: "2.0", id: 1, method: "ui.captureImage" }).method).toBe("ui.captureImage")
+    expect(Schema.decodeUnknownSync(Image.Request)({ jsonrpc: "2.0", id: 1, method: "ui.recording.finish" }).method).toBe("ui.recording.finish")
     expect(() => Schema.decodeUnknownSync(Image.Request)({ jsonrpc: "2.0", id: 1, method: "ui.capture" })).toThrow()
   })
 

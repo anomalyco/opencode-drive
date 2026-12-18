@@ -70,6 +70,8 @@ export interface Instance {
     readonly backend: string
   }
   readonly media: Effect.Effect<string>
+  /** Allocates the next host-named video path (`recording-<hostId>.mp4`, `-2`, ...). */
+  readonly recordingPath: (hostId: string) => Effect.Effect<string>
   /** The chaos network proxy, present when the network option is enabled. */
   readonly network: ChaosProxy | undefined
   readonly tools: Tool.StaticControls
@@ -339,6 +341,9 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     }),
   )
 
+  const recordingPath = (hostId: string) =>
+    Effect.sync(() => recordingPaths(media, hostId, recordingCounts).video)
+
   const launchTui = Effect.fn("OpenCodeInstance.launchTui")(function* (
     name: string,
     tuiOptions: { readonly record?: boolean; readonly viewport?: Viewport } = {},
@@ -509,6 +514,7 @@ export const make = Effect.fn("OpenCodeInstance.make")(function* (
     environment: isolation,
     endpoints,
     media: Effect.sync(() => media),
+    recordingPath,
     network,
     tools: toolController.controls,
     toolNames: toolController.names,

@@ -292,8 +292,11 @@ use their `num` and geometry, and `SemanticNode` clicks require
 Queries are `TuiBaseQueries` without `capture`, plus
 `captureImage(): Effect<Image.CapturedFrame>`. `screenshot` writes Rune's PNG
 as is. Coordinates and sizes are logical points; on macOS Cmd is `super`, and
-elsewhere Rune maps `ctrl` to the shortcut modifier. `gui` hosts do not
-record. Rune connects with the server credential, gets per-host manifest/logs/
+elsewhere Rune maps `ctrl` to the shortcut modifier. When video is exported,
+`gui()` asks Rune to record natively through the launch manifest
+(`recording: { video, fps: 30 }`) and finishes through `ui.recording.finish`;
+older Rune builds without that optional capability still boot and fall back to
+screenshot observations in replay. Rune connects with the server credential, gets per-host manifest/logs/
 directories under `<artifacts>/hosts/<id>/`, skips onboarding, focuses the
 composer before the program starts, and reports endpoint compatibility in the
 run report. Unexpected Rune exit fails the run.
@@ -544,17 +547,18 @@ requested, and no `recording:` line is printed.
 - `tui()` hosts record the terminal timeline and export H.264 MP4 with
   `-movflags +faststart` and half-second keyframes (`-g 30` at 60 fps,
   `-g 15` at 30 fps).
-- `gui()` hosts start a background fiber that polls `ui.captureImage()` every
-  100ms (non-overlapping: wait for capture to finish, then sleep the remaining
-  interval up to 100ms; stops cleanly on close/interrupt). Each captured PNG is
-  stamped `atMs` relative to recording start; consecutive identical PNGs (same
-  byte length and content) are deduplicated while preserving the final
-  timestamp so duration is exact. On finish, ffmpeg encodes the sequence as
-  H.264 `yuv420p` using a concat demuxer file with exact per-frame `duration`
-  lines, `-vf "scale=trunc(iw/2)*2:trunc(ih/2)*2"`,
-  `-c:v libx264 -pix_fmt yuv420p -g 15 -movflags +faststart`.
-  GUI recordings are wired into `ctx.addRecording`/`settleRecordings` like TUI
-  recordings, so both `--export video` and `--export replay` work.
+- `gui()` hosts use Rune's native video recording. When video is needed, the
+  Rune launch manifest written under `<artifacts>/hosts/<id>/drive/` includes
+  `recording: { video: <media>/recording-<hostId>.mp4, fps: 30 }`, and Drive
+  offers `ui.recording.finish` as an optional capability (required capabilities
+  stay limited to `ui.captureImage`, so older Rune builds still connect).
+  When Rune negotiates `ui.recording.finish`, its `ui.recording.finish` returns
+  `{ path }` with the already-encoded MP4, and the recording is wired into
+  `ctx.addRecording`/`settleRecordings` like TUI recordings, so both
+  `--export video` and `--export replay` work. If the connected Rune build does
+  not advertise `ui.recording.finish`, boot still succeeds and
+  `--export replay` falls back to `shots/*.png` screenshot observations for
+  that host instead of video.
 
 `tui()` stages how the video looks:
 

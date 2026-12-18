@@ -225,9 +225,11 @@ export interface TerminalUi extends Ui {
   readonly capture: () => Effect.Effect<Terminal.CapturedFrame, OperationError>
 }
 
-/** An image frontend's UI (OpenCode in Rune): the core plus its pixels. */
+/** An image frontend's UI (OpenCode in Rune): the core plus its pixels and native recording. */
 export interface ImageUi extends Ui {
   readonly captureImage: () => Effect.Effect<Image.CapturedFrame, OperationError>
+  /** Finish Rune's native video recording and return the encoded MP4 path. */
+  readonly finishRecording: () => Effect.Effect<string, OperationError>
 }
 
 interface TerminalControl extends TerminalUi {
@@ -288,7 +290,7 @@ export const make = (connection: UiConnection, options?: Options): TerminalContr
 
 /** The UI of an image endpoint (OpenCode in Rune). */
 export const makeImage = (connection: UiConnection, options?: Options): ImageUi => {
-  const { capture: _, finishRecording: __, ...ui } = build(connection, options, Image.Surface)
+  const { capture: _, ...ui } = build(connection, options, Image.Surface)
   return ui
 }
 
@@ -402,7 +404,9 @@ const build = (
     })
   })
   const finishRecording = Effect.fn("Ui.finishRecording")(() =>
-    call("finishRecording", rpc["ui.recording.finish"]()),
+    Effect.map(call("finishRecording", rpc["ui.recording.finish"]()), (result) =>
+      typeof result === "string" ? result : result.path,
+    ),
   )
   const type = Effect.fn("Ui.type")((text: string) =>
     call("type", rpc["ui.type"]({ text })),

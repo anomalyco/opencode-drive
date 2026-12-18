@@ -7,7 +7,11 @@ import { type Handshake, JsonRpc } from "../protocol.js"
  */
 export const Surface = "image" satisfies Handshake.Surface
 
-export const Capabilities = ["ui.captureImage"] as const satisfies ReadonlyArray<Handshake.Capability>
+export const Capabilities = [
+  "ui.captureImage",
+  /** Rune records its own video; `ui.recording.finish` finishes it and returns the encoded MP4 path. */
+  "ui.recording.finish",
+] as const satisfies ReadonlyArray<Handshake.Capability>
 export type Capability = typeof Capabilities[number]
 
 /** `ui.captureImage`: the frontend's frame as it drew it, `width` by `height` device pixels. */
@@ -21,9 +25,19 @@ export const CapturedFrame = Schema.Struct({
 })
 export interface CapturedFrame extends Schema.Schema.Type<typeof CapturedFrame> {}
 
+/** `ui.recording.finish`: finish Rune's native recording and return its encoded MP4 path. */
+export const FinishRecordingMethod = "ui.recording.finish" as const
+export type FinishRecordingMethod = typeof FinishRecordingMethod
+
+/** `ui.recording.finish`: the finished, Rune-encoded MP4 path. */
+export const FinishRecordingResponse = Schema.Struct({
+  path: Schema.String,
+})
+export interface FinishRecordingResponse extends Schema.Schema.Type<typeof FinishRecordingResponse> {}
+
 export const Request = Schema.Struct({
   ...JsonRpc.RequestFields,
-  method: Schema.Literal("ui.captureImage"),
+  method: Schema.Literals(["ui.captureImage", FinishRecordingMethod]),
 })
 export type Request = Schema.Schema.Type<typeof Request>
 

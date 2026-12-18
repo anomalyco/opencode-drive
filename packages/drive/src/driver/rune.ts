@@ -8,6 +8,7 @@ import { discoverRegistration } from "../instance/discovery.js"
 import { freePort } from "../instance/readiness.js"
 import type * as OpenCodeInstance from "../instance/runtime.js"
 import * as SimulationConnector from "../simulation/connector.js"
+import * as SharedEffect from "./shared.js"
 import * as OpenCodeUi from "./ui.js"
 
 /** Lavapipe, Mesa's CPU Vulkan driver: deterministic pixels with no GPU or display. */
@@ -35,7 +36,12 @@ export interface RuneOptions {
   readonly timeout?: number
   /** How to treat an endpoint that cannot negotiate the image UI protocol. Defaults to `preferred`. */
   readonly compatibility?: SimulationConnector.CompatibilityPolicy
+  /** Ask Rune to record native video and finish it through `ui.recording.finish`. */
+  readonly recording?: boolean
 }
+
+/** Native Rune recordings use 30 fps. */
+export const RuneRecordingFps = 30
 
 export type LaunchOptions = RuneOptions
 
@@ -58,6 +64,18 @@ export interface LaunchedRune {
   readonly compatibility: SimulationConnector.EndpointCompatibility
   /** Stops Rune and its helpers; an expected exit does not fail `failure`. */
   readonly stop: Effect.Effect<void>
+  /**
+   * Rune's native video recording, present only when recording was requested and
+   * the connected endpoint negotiated `ui.recording.finish`. Older Rune builds
+   * that do not advertise it leave this undefined so gui() can fall back to
+   * screenshot observations instead of failing boot.
+   */
+  readonly _recording?: {
+    readonly path: string
+    readonly mime: "video/mp4"
+    /** Finishes the recording while Rune is alive and returns the encoded MP4 path. */
+    readonly finish: () => Effect.Effect<string, OpenCodeUi.OperationError>
+  }
 }
 
 /**
@@ -84,6 +102,7 @@ export const writeManifest = (registry: string, name: string, manifest: {
   readonly viewport?: RuneOptions["viewport"]
   readonly scale?: number
   readonly theme?: RuneOptions["theme"]
+  readonly recording?: { readonly video: string; readonly fps: number }
 }) =>
   Effect.tryPromise({
     try: async () => {
@@ -95,6 +114,7 @@ export const writeManifest = (registry: string, name: string, manifest: {
         media: manifest.media,
         viewport: { cols: viewport.width, rows: viewport.height },
         display: { scale: manifest.scale ?? 2, theme: manifest.theme ?? "dark" },
+        ...(manifest.recording === undefined ? {} : { recording: manifest.recording }),
       }, undefined, 2)}\n`)
       return path
     },
@@ -116,6 +136,7 @@ export interface RuneLaunchLayout {
   readonly endpoint: string
   readonly endpoints: { readonly ui: string; readonly backend: string }
   readonly media: string
+  readonly recording?: { readonly video: string; readonly fps: number }
 }
 
 const launchPaths = (
@@ -146,7 +167,7 @@ const launchPaths = (
 /** Allocates a free UI endpoint and writes the per-host launch manifest under `<artifacts>/hosts/<id>/`. */
 export const allocate = Effect.fn("OpenCodeRune.allocate")(function* (
   instance: OpenCodeInstance.Instance,
-  options: Pick<RuneOptions, "id" | "viewport" | "scale" | "theme"> = {},
+  options: Pick<RuneOptions, "id" | "viewport" | "scale" | "theme" | "recording"> = {},
 ) {
   const paths = yield* launchPaths(instance, options)
   const port = yield* freePort.pipe(Effect.mapError((cause) => error("port", cause)))
@@ -154,12 +175,22 @@ export const allocate = Effect.fn("OpenCodeRune.allocate")(function* (
   const endpoints = { ui: endpoint, backend: instance.endpoints.backend }
   const name = `rune-${crypto.randomUUID()}`
   const media = yield* instance.media
+  let recording: RuneLaunchLayout["recording"]
+  if (options.recording === true) {
+    const video = instance.recordingPath === undefined
+      ? join(media, `recording-${paths.id}.mp4`)
+      : yield* instance.recordingPath(paths.id).pipe(
+          Effect.mapError((cause) => error("recording", cause)),
+        )
+    recording = { video, fps: RuneRecordingFps }
+  }
   const manifest = yield* writeManifest(paths.registry, name, {
     endpoints,
     media,
     viewport: options.viewport,
     scale: options.scale,
     theme: options.theme,
+    ...(recording === undefined ? {} : { recording }),
   })
   return {
     ...paths,
@@ -168,6 +199,7 @@ export const allocate = Effect.fn("OpenCodeRune.allocate")(function* (
     endpoint,
     endpoints,
     media,
+    ...(recording === undefined ? {} : { recording }),
   } satisfies RuneLaunchLayout
 })
 
@@ -255,11 +287,18 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
     surface: "image",
     connectTimeout: Math.max(1, deadline - Date.now()),
     ...(options.compatibility === undefined ? {} : { compatibility: options.compatibility }),
+    ...(layout.recording === undefined
+      ? {}
+      : { optionalCapabilities: ["ui.recording.finish" as const] }),
   }).pipe(
     Effect.mapError((cause) => error("connect", cause)),
     Effect.raceFirst(exited),
   )
   const ui = OpenCodeUi.makeImage(connection, { screenshotDirectory: media })
+  const recording = layout.recording !== undefined &&
+      SimulationConnector.supportsCapability(connection.compatibility, "ui.recording.finish")
+    ? yield* SharedEffect.make(ui.finishRecording())
+    : undefined
   // Connected to Drive's server, in a new session of Drive's project with its composer focused,
   // and the configured model's provider and name resolved from the server's catalog, so the first
   // frame a script captures doesn't depend on how fast the catalog arrived.
@@ -274,7 +313,21 @@ export const launch = Effect.fn("OpenCodeRune.launch")(function* (
     Effect.mapError((cause) => error("ready", cause)),
     Effect.raceFirst(exited),
   )
-  return { ui, failure: exited, compatibility: connection.compatibility, stop } satisfies LaunchedRune
+  return {
+    ui,
+    failure: exited,
+    compatibility: connection.compatibility,
+    stop,
+    ...(layout.recording === undefined || recording === undefined
+      ? {}
+      : {
+          _recording: {
+            path: layout.recording.video,
+            mime: "video/mp4" as const,
+            finish: () => recording,
+          },
+        }),
+  } satisfies LaunchedRune
 })
 
 function isDirectory(path: string) {
