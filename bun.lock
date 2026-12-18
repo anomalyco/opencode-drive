@@ -10,7 +10,7 @@
     },
     "packages/drive": {
       "name": "opencode-drive",
-      "version": "3.0.0",
+      "version": "3.0.1",
       "bin": {
         "opencode-drive": "bin/opencode-drive",
       },
