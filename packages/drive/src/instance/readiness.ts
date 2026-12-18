@@ -3,17 +3,25 @@ import * as Schedule from "effect/Schedule"
 import type * as Process from "./process.js"
 import { instanceError, type OpenCodeInstanceError } from "./error.js"
 
+const allocatedPorts = new Set<number>()
+
 /** Allocates a free localhost port by briefly binding an ephemeral server. */
 export const freePort = Effect.tryPromise({
   try: async () => {
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response(),
-    })
-    const port = server.port
-    await server.stop(true)
-    return port
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () => new Response(),
+      })
+      const port = server.port
+      await server.stop(true)
+      if (port === undefined) continue
+      if (allocatedPorts.has(port)) continue
+      allocatedPorts.add(port)
+      return port
+    }
+    throw new Error("could not allocate a unique free localhost port")
   },
   catch: (cause) => instanceError("allocate port", cause),
 })
