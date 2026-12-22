@@ -71,6 +71,7 @@ class Pipe {
   private lastAt = 0
   private ended = false
   private endSent = false
+  private waitingForDrain = false
   private timer: ReturnType<typeof setTimeout> | undefined
   peer: AnySocket | undefined
 
@@ -94,12 +95,17 @@ class Pipe {
     this.pump()
   }
 
+  drain() {
+    this.waitingForDrain = false
+    this.pump()
+  }
+
   pump() {
     if (this.timer !== undefined) {
       clearTimeout(this.timer)
       this.timer = undefined
     }
-    if (this.endSent) return
+    if (this.endSent || this.waitingForDrain) return
     if (this.state().blackhole) return
     const peer = this.peer
     if (peer === undefined) return
@@ -110,9 +116,18 @@ class Pipe {
         this.timer = setTimeout(() => this.pump(), wait)
         return
       }
-      this.queue.shift()
       try {
-        peer.write(head.chunk)
+        const written = peer.write(head.chunk)
+        if (written < 0) {
+          this.fail()
+          return
+        }
+        if (written < head.chunk.byteLength) {
+          this.queue[0] = { chunk: head.chunk.subarray(written), at: head.at }
+          this.waitingForDrain = true
+          return
+        }
+        this.queue.shift()
       } catch {
         this.fail()
         return
@@ -195,6 +210,9 @@ export function makeChaosProxy(options: Options): ChaosProxy {
           data(_socket, chunk) {
             pair.down.push(chunk, random)
           },
+          drain() {
+            pair.up.drain()
+          },
           close() {
             pair.upstream = undefined
             pair.up.destroy()
@@ -239,6 +257,9 @@ export function makeChaosProxy(options: Options): ChaosProxy {
       },
       data(socket, chunk) {
         socket.data?.up.push(chunk, random)
+      },
+      drain(socket) {
+        socket.data?.down.drain()
       },
       close(socket) {
         const pair = socket.data

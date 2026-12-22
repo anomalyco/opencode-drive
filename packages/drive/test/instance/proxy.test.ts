@@ -1,3 +1,5 @@
+import { once } from "node:events"
+import { createConnection, createServer, type Socket } from "node:net"
 import { afterEach, describe, expect, it } from "vitest"
 import { makeChaosProxy, type ChaosProxy } from "../../src/instance/proxy.js"
 
@@ -70,6 +72,58 @@ describe("chaos proxy", () => {
     expect(await streamed.text()).toBe(
       "chunk-0\nchunk-1\nchunk-2\nchunk-3\nchunk-4\n",
     )
+  })
+
+  it.each(["upstream", "downstream"])("preserves bytes under %s backpressure", async (direction) => {
+    const upstream = createServer()
+    const incoming = once(upstream, "connection") as Promise<[Socket]>
+    upstream.listen(0, "127.0.0.1")
+    cleanups.push(() => upstream.close())
+    await once(upstream, "listening")
+    const address = upstream.address()
+    if (!address || typeof address === "string") throw new Error("No TCP address")
+
+    const proxy = makeProxy(address)
+    proxy.set({ blackhole: true })
+    const client = createConnection({ host: "127.0.0.1", port: proxy.port })
+    cleanups.push(() => client.destroy())
+    await once(client, "connect")
+    const [peer] = await incoming
+    cleanups.push(() => peer.destroy())
+
+    const [sender, receiver] = direction === "upstream" ? [client, peer] : [peer, client]
+    receiver.pause()
+    // Queue enough data to exceed the peer's send buffer while its reads are paused.
+    const payload = Buffer.alloc(16 * 1024 * 1024)
+    for (let index = 0; index < payload.length; index++) payload[index] = index % 251
+    const chunks: Buffer[] = []
+    let total = 0
+    const received = new Promise<Buffer>((resolve, reject) => {
+      receiver.on("data", (chunk: Buffer) => {
+        chunks.push(chunk)
+        total += chunk.length
+        if (total >= payload.length) resolve(Buffer.concat(chunks))
+      })
+      receiver.once("error", reject)
+    })
+
+    await new Promise<void>((resolve, reject) => {
+      sender.write(payload, (error) => (error ? reject(error) : resolve()))
+    })
+    proxy.set({})
+    receiver.resume()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const actual = await Promise.race([
+        received,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Received ${total} of ${payload.length} bytes`)), 10_000)
+        }),
+      ])
+      expect(actual.equals(payload)).toBe(true)
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
   })
 
   it("kills established connections mid-stream", async () => {
